@@ -1,0 +1,14 @@
+[build]
+incremental = true
+
+[net]
+retry = 3
+git-fetch-with-cli = true
+
+[term]
+color = "auto"
+
+[alias]
+lint = "clippy --workspace --all-targets -- -D warnings"
+fmt-check = "fmt --all -- --check"
+test-all = "test --workspace --all-targets"

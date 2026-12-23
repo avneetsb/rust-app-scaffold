@@ -1,0 +1,45 @@
+# Dedicated Ingress Proxy (Caddy 2, Apache-2.0)
+:80 {
+	encode gzip zstd
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	handle /ml/* {
+		uri strip_prefix /ml
+		reverse_proxy ml-service:3001
+	}
+
+	handle /openapi/ml.json {
+		rewrite * /openapi.json
+		reverse_proxy ml-service:3001
+	}
+
+	handle /api/* {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /openapi.json {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /healthz {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /readyz {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /metrics {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle {
+		reverse_proxy ui:8080
+	}
+}

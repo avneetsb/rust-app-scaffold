@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this scaffold in your work, please cite it using the metadata below."
+title: "Enterprise Pure-Rust Application Scaffold"
+type: software
+authors:
+  - name: "Rust Enterprise Scaffold Contributors"
+version: 0.1.0
+date-released: 2026-12-23
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/example/rust-app-scaffold"

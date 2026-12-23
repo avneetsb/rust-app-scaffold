@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Quality, OSS License, Arch, Docs & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Architecture, Docs & Lifecycle Enforcement
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/check-architecture.sh
+          ./scripts/check-docs.sh
+          ./scripts/check-lifecycle.sh
+
+      - name: Rust Format Check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy Lint Gate
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit & Integration Tests
+        run: cargo test --workspace --all-targets
+
+      - name: OSS License & Advisory Audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+
+  docker-build:
+    name: Container Build Verification
+    runs-on: ubuntu-latest
+    needs: checks
+    strategy:
+      matrix:
+        service: [api-gateway, event-worker, ml-service, migrator]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ${{ matrix.service }} image
+        run: |
+          docker build \
+            -f infra/docker/Dockerfile.rust \
+            --build-arg BIN_NAME=${{ matrix.service }} \
+            -t rust-app-scaffold/${{ matrix.service }}:ci .

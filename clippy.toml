@@ -1,0 +1,9 @@
+msrv = "1.95"
+too-many-arguments-threshold = 6
+too-many-lines-threshold = 80
+cognitive-complexity-threshold = 20
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+doc-valid-idents = ["OpenAPI", "OpenBao", "SeaORM", "JetStream", "PostgreSQL", "DuckDB", "Valkey", "CodeGraph", "GitHub", "GitLab", ".."]

@@ -1,0 +1,51 @@
+# Rust build outputs
+/target
+**/*.rs.bk
+Cargo.lock.bak
+
+# Environment & secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+infra/openbao/data/
+infra/openbao/unseal-keys.json
+
+# Data & exports
+/data/
+/exports/
+*.parquet
+*.dump
+*.sql.gz
+
+# CodeGraph local index (regenerated per container/dev session)
+.codegraph/index/
+.codegraph/*.db
+.codegraph/*.db-*
+.codegraph/*.lock
+
+# Beads local runtime locks/temp (keep .beads/config.yaml & metadata tracked)
+.beads/dolt/
+.beads/*.lock
+.beads/*.sock
+.beads/eventsData/
+
+# Benchmarks & coverage
+/coverage/
+/criterion/
+*.profraw
+*.lcov
+
+# UI build artifacts
+ui/node_modules/
+ui/dist/
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*.log
+*.swp
+*~

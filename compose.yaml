@@ -1,0 +1,265 @@
+# Purely containerized enterprise pure-Rust stack (100% free open-source components).
+# Monorepo & microservice names automatically flow from .env into container names, image tags,
+# networks, volumes, OpenAPI titles, logs, and the UI header.
+name: ${PROJECT_NAME:-rust-app-scaffold}
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+  egress_net:
+    driver: bridge
+
+volumes:
+  db_data:
+  db_exports:
+  redis_data:
+  nats_data:
+  openbao_data:
+
+services:
+  # Dedicated Ingress Reverse Proxy (Caddy 2, Apache-2.0)
+  ingress:
+    image: caddy:2-alpine
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-ingress
+    restart: unless-stopped
+    ports:
+      - "${INGRESS_HTTP_PORT:-8080}:80"
+      - "${INGRESS_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./infra/ingress/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+      ml-service:
+        condition: service_healthy
+      ui:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+
+  # Dedicated Egress Forward Proxy (Envoy, Apache-2.0) with strict outbound allowlist
+  egress:
+    image: envoyproxy/envoy:v1.40.0
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-egress
+    restart: unless-stopped
+    command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"]
+    volumes:
+      - ./infra/egress/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    networks:
+      - internal
+      - egress_net
+
+  # Single-machine hybrid DB: PostgreSQL 17 + pgvector (OLTP + Vector + Partitioned Timeseries + OLAP views + Export)
+  db:
+    image: ${PROJECT_NAME:-rust-app-scaffold}/db:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-db
+    build:
+      context: ./infra/db
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-openbao}
+      POSTGRES_DB: ${POSTGRES_DB:-appdb}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - db_exports:/exports
+      - ./infra/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-appdb}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+
+  # Redis-compatible Cache (Valkey 8, BSD-3-Clause — strictly free OSS drop-in)
+  redis:
+    image: valkey/valkey:8-alpine
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-redis
+    restart: unless-stopped
+    command: ["valkey-server", "/etc/valkey/valkey.conf"]
+    volumes:
+      - redis_data:/data
+      - ./infra/redis/valkey.conf:/etc/valkey/valkey.conf:ro
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+
+  # Dedicated Event / Queue Broker (NATS JetStream, Apache-2.0)
+  nats:
+    image: nats:2.15-alpine
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-nats
+    restart: unless-stopped
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    volumes:
+      - nats_data:/data
+      - ./infra/nats/nats-server.conf:/etc/nats/nats-server.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+
+  # Dedicated Secret Manager (OpenBao, MPL-2.0)
+  openbao:
+    image: ghcr.io/openbao/openbao:latest
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-openbao
+    restart: unless-stopped
+    cap_add:
+      - IPC_LOCK
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_TOKEN:-dev-root-token-change-in-prod}
+      BAO_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    command: ["server", "-dev"]
+    volumes:
+      - openbao_data:/openbao/data
+      - ./infra/openbao/config.hcl:/openbao/config/config.hcl:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8200/v1/sys/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+
+  # One-shot Database Migrator
+  migrator:
+    image: ${PROJECT_NAME:-rust-app-scaffold}/${MIGRATOR_NAME:-migrator}:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-${MIGRATOR_NAME:-migrator}
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.rust
+      args:
+        BIN_NAME: migrator
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PROJECT_NAME: ${PROJECT_NAME:-rust-app-scaffold}
+      SERVICE_NAME: ${MIGRATOR_NAME:-migrator}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - internal
+
+  # Primary API Gateway Microservice (OpenAPI 3.1)
+  api-gateway:
+    image: ${PROJECT_NAME:-rust-app-scaffold}/${API_GATEWAY_NAME:-api-gateway}:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-${API_GATEWAY_NAME:-api-gateway}
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.rust
+      args:
+        BIN_NAME: api-gateway
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PROJECT_NAME: ${PROJECT_NAME:-rust-app-scaffold}
+      SERVICE_NAME: ${API_GATEWAY_NAME:-api-gateway}
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      openbao:
+        condition: service_healthy
+      egress:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal
+
+  # Async Queue Consumer & Batched Writer Microservice
+  event-worker:
+    image: ${PROJECT_NAME:-rust-app-scaffold}/${EVENT_WORKER_NAME:-event-worker}:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-${EVENT_WORKER_NAME:-event-worker}
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.rust
+      args:
+        BIN_NAME: event-worker
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PROJECT_NAME: ${PROJECT_NAME:-rust-app-scaffold}
+      SERVICE_NAME: ${EVENT_WORKER_NAME:-event-worker}
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9092/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal
+
+  # Dedicated Machine Learning Flow Microservice
+  ml-service:
+    image: ${PROJECT_NAME:-rust-app-scaffold}/${ML_SERVICE_NAME:-ml-service}:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-${ML_SERVICE_NAME:-ml-service}
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.rust
+      args:
+        BIN_NAME: ml-service
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PROJECT_NAME: ${PROJECT_NAME:-rust-app-scaffold}
+      SERVICE_NAME: ${ML_SERVICE_NAME:-ml-service}
+    depends_on:
+      egress:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal
+
+  # UI Console & shadcn/ui Design System (Static SPA served by Caddy 2, Apache-2.0)
+  ui:
+    image: ${PROJECT_NAME:-rust-app-scaffold}/${UI_NAME:-ui}:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-${UI_NAME:-ui}
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal

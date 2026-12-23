@@ -1,0 +1,21 @@
+# Containerized developer & agentic toolchain (zero host machine dependency).
+services:
+  tools:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.tools
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - cargo_registry:/usr/local/cargo/registry
+      - cargo_git:/usr/local/cargo/git
+    environment:
+      CARGO_HOME: /usr/local/cargo
+    networks:
+      - internal
+      - egress_net
+
+volumes:
+  cargo_registry:
+  cargo_git:

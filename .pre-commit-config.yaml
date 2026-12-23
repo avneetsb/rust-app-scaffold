@@ -1,0 +1,23 @@
+repos:
+  - repo: local
+    hooks:
+      - id: rust-fmt
+        name: Rust format check (container)
+        entry: bash -c 'command -v cargo >/dev/null && cargo fmt --all -- --check || docker compose --profile tools run --rm tools cargo fmt --all -- --check'
+        language: system
+        pass_filenames: false
+      - id: rust-clippy
+        name: Rust clippy check (container)
+        entry: bash -c 'command -v cargo >/dev/null && cargo clippy --workspace --all-targets -- -D warnings || docker compose --profile tools run --rm tools cargo clippy --workspace --all-targets -- -D warnings'
+        language: system
+        pass_filenames: false
+      - id: arch-check
+        name: Architecture & pooling enforcement
+        entry: ./scripts/check-architecture.sh
+        language: system
+        pass_filenames: false
+      - id: docs-check
+        name: Required documentation suite check
+        entry: ./scripts/check-docs.sh
+        language: system
+        pass_filenames: false

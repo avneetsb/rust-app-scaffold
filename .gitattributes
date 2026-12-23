@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.rs text diff=rust
+*.toml text
+*.yml text
+*.yaml text
+*.md text
+*.sh text eol=lf
+*.sql text eol=lf
+*.hcl text eol=lf
+Dockerfile* text eol=lf
+*.png binary
+*.jpg binary
+*.parquet binary

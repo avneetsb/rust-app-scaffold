@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1.7
+FROM rust:1.95-slim-bookworm AS chef
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM chef AS builder
+ARG BIN_NAME
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+COPY services ./services
+RUN cargo build --release --locked --bin "${BIN_NAME}"
+RUN cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home appuser
+COPY --from=builder /usr/local/bin/service /usr/local/bin/service
+USER appuser
+ENTRYPOINT ["/usr/local/bin/service"]

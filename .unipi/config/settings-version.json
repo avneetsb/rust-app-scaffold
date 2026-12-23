@@ -1,0 +1,19 @@
+{
+  "migrated_version": "3.0.0",
+  "finalized": false,
+  "appliedAt": "2026-12-23T13:56:40.833Z",
+  "log": [
+    {
+      "action": "skipped:missing",
+      "from": "/Users/avbindra/Downloads/personal/rust-app-scaffold/.unipi/config/compactor.json"
+    },
+    {
+      "action": "skipped:missing",
+      "from": "/Users/avbindra/Downloads/personal/rust-app-scaffold/.unipi/fusion-preset.json"
+    },
+    {
+      "action": "skipped:missing",
+      "from": "/Users/avbindra/Downloads/personal/rust-app-scaffold/.unipi/config/background-tasks.json"
+    }
+  ]
+}

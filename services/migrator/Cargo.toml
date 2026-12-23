@@ -1,0 +1,20 @@
+[package]
+name = "migrator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+app-config.workspace = true
+app-migrations.workspace = true
+app-pools.workspace = true
+app-telemetry.workspace = true
+sea-orm-migration.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

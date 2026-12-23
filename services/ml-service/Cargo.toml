@@ -1,0 +1,26 @@
+[package]
+name = "ml-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+app-config.workspace = true
+app-http.workspace = true
+app-ml.workspace = true
+app-pools.workspace = true
+app-telemetry.workspace = true
+axum.workspace = true
+metrics-exporter-prometheus.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+
+[lints]
+workspace = true

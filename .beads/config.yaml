@@ -1,0 +1,25 @@
+# Beads (bd) project configuration.
+# Run `make beads-prime` (or `docker compose -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools bd init`)
+# to initialize the local Dolt database inside the containerized toolchain without host dependencies.
+project: rust-app-scaffold
+issue_prefix: ras
+default_priority: 2
+sync:
+  mode: dolt
+  branch: refs/dolt/data
+enforcement:
+  require_research_completed: true
+  max_leaf_minutes: 5
+  unlimited_recursive_breakdown: true
+  required_fields:
+    - Objective
+    - Description
+    - Context
+    - Priority
+    - Dependencies
+    - Predecessors
+    - Impediments
+    - Status
+    - Activity Log
+    - Decisions
+    - Definition of Done

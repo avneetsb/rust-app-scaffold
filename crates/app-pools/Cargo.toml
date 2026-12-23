@@ -1,0 +1,21 @@
+[package]
+name = "app-pools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+app-config.workspace = true
+app-core.workspace = true
+async-nats.workspace = true
+deadpool-redis.workspace = true
+reqwest.workspace = true
+sea-orm.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+metrics.workspace = true
+
+[lints]
+workspace = true

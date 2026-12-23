@@ -1,0 +1,491 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Box,
+  Brain,
+  Database,
+  FileCode2,
+  Moon,
+  Palette,
+  Plus,
+  RefreshCw,
+  Sun,
+  Trash2,
+} from "lucide-react";
+import { DesignSystemView } from "@/components/DesignSystemView";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Textarea } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { api, type EmbedResponse, type HealthStatus, type ItemDto, type PlatformMeta } from "@/lib/api";
+
+export function App() {
+  const [dark, setDark] = useState(false);
+  const [meta, setMeta] = useState<PlatformMeta | null>(null);
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [items, setItems] = useState<ItemDto[]>([]);
+  const [totalItems, setTotalItems] = useState(0);
+  const [models, setModels] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  // Items form
+  const [itemName, setItemName] = useState("");
+  const [itemDesc, setItemDesc] = useState("");
+  const [search, setSearch] = useState("");
+
+  // ML state
+  const [mlTextA, setMlTextA] = useState("rust docker vector database");
+  const [mlTextB, setMlTextB] = useState("containerized rust postgres pgvector");
+  const [embedA, setEmbedA] = useState<EmbedResponse | null>(null);
+  const [similarity, setSimilarity] = useState<number | null>(null);
+
+  // API & metrics preview
+  const [openApiPreview, setOpenApiPreview] = useState<string>("");
+  const [metricsPreview, setMetricsPreview] = useState<string>("");
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [m, h, list, mod] = await Promise.all([
+        api.meta(),
+        api.readyz(),
+        api.listItems(1, 50),
+        api.listModels(),
+      ]);
+      setMeta(m);
+      setHealth(h);
+      setItems(list.items);
+      setTotalItems(list.total);
+      setModels(mod.models);
+      document.title = `${m.project_name} — ${m.services.ui}`;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to contact API gateway");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (i) => i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q),
+    );
+  }, [items, search]);
+
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await api.createItem({ name: itemName, description: itemDesc });
+      setItemName("");
+      setItemDesc("");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create item");
+    }
+  };
+
+  const handleDeleteItem = async (id: string) => {
+    setError(null);
+    try {
+      await api.deleteItem(id);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete item");
+    }
+  };
+
+  const handleRunMl = async () => {
+    setError(null);
+    try {
+      const [a, b] = await Promise.all([
+        api.embed(mlTextA, models[0]),
+        api.embed(mlTextB, models[0]),
+      ]);
+      setEmbedA(a);
+      const sim = await api.similarity(a.embedding, b.embedding);
+      setSimilarity(sim.cosine_similarity);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ML flow failed");
+    }
+  };
+
+  const handleLoadOpenApi = async (path: "/openapi.json" | "/openapi/ml.json") => {
+    setError(null);
+    try {
+      const doc = await api.openApi(path);
+      setOpenApiPreview(JSON.stringify(doc, null, 2));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to fetch OpenAPI spec");
+    }
+  };
+
+  const handleLoadMetrics = async () => {
+    setError(null);
+    try {
+      setMetricsPreview(await api.metricsText());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to fetch metrics");
+    }
+  };
+
+  const projectName = meta?.project_name ?? "rust-app-scaffold";
+
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+          <div className="flex items-center gap-3">
+            <Box className="h-5 w-5" />
+            <span className="font-semibold tracking-tight">{projectName}</span>
+            <Badge variant="secondary">{meta?.environment ?? "dev"}</Badge>
+            <Badge variant={health?.status === "ok" ? "success" : "warning"}>
+              {health?.status ?? "loading"}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Toggle theme"
+              onClick={() => setDark((d) => !d)}
+            >
+              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+        {error && (
+          <Alert variant="destructive">
+            <AlertTitle>Operation Error</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        <Tabs defaultValue="overview">
+          <TabsList className="flex flex-wrap">
+            <TabsTrigger value="overview">
+              <Activity className="h-4 w-4" /> Overview
+            </TabsTrigger>
+            <TabsTrigger value="items">
+              <Database className="h-4 w-4" /> Items ({totalItems})
+            </TabsTrigger>
+            <TabsTrigger value="ml">
+              <Brain className="h-4 w-4" /> ML Flows
+            </TabsTrigger>
+            <TabsTrigger value="api">
+              <FileCode2 className="h-4 w-4" /> API &amp; Metrics
+            </TabsTrigger>
+            <TabsTrigger value="design">
+              <Palette className="h-4 w-4" /> Design System
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="overview" className="space-y-6">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {(health?.checks ?? []).map((chk) => (
+                <Card key={chk.name}>
+                  <CardHeader className="pb-2">
+                    <CardDescription className="uppercase">{chk.name}</CardDescription>
+                    <CardTitle className="flex items-center justify-between text-xl">
+                      <span>{chk.ok ? "Ready" : "Down"}</span>
+                      <Badge variant={chk.ok ? "success" : "destructive"}>
+                        {chk.ok ? "OK" : "ERR"}
+                      </Badge>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-xs text-muted-foreground">{chk.detail ?? "Pooled & healthy"}</p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+
+            <div className="grid gap-6 md:grid-cols-2">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Dynamic Microservice Topology</CardTitle>
+                  <CardDescription>
+                    Container names derive automatically from <code>PROJECT_NAME</code> &amp; service names.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Role</TableHead>
+                        <TableHead>Configured Name</TableHead>
+                        <TableHead>Container</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {meta &&
+                        Object.entries(meta.services).map(([role, name]) => (
+                          <TableRow key={role}>
+                            <TableCell className="font-medium">{role}</TableCell>
+                            <TableCell className="font-mono text-xs">{name}</TableCell>
+                            <TableCell className="font-mono text-xs text-muted-foreground">
+                              {meta.project_name}-{name}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Registered ML Models</CardTitle>
+                  <CardDescription>Served by the isolated pure-Rust ML microservice.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {models.map((m) => (
+                    <div
+                      key={m}
+                      className="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
+                    >
+                      <span className="font-mono">{m}</span>
+                      <Badge variant="success">Active</Badge>
+                    </div>
+                  ))}
+                  {models.length === 0 && (
+                    <p className="text-sm text-muted-foreground">No models loaded.</p>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="items" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Create Item</CardTitle>
+                <CardDescription>
+                  Persists to PostgreSQL, warms Valkey cache, and emits a NATS JetStream event.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={(e) => void handleCreateItem(e)} className="grid gap-4 md:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="item-name">Name</Label>
+                    <Input
+                      id="item-name"
+                      required
+                      value={itemName}
+                      onChange={(e) => setItemName(e.target.value)}
+                      placeholder="edge-node-01"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="item-desc">Description</Label>
+                    <Input
+                      id="item-desc"
+                      value={itemDesc}
+                      onChange={(e) => setItemDesc(e.target.value)}
+                      placeholder="Telemetry ingestion node"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <Button type="submit" className="w-full md:w-auto">
+                      <Plus className="h-4 w-4" /> Create Item
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle>Items ({filteredItems.length})</CardTitle>
+                    <CardDescription>Backed by SeaORM repository + Valkey read-through cache.</CardDescription>
+                  </div>
+                  <Input
+                    className="max-w-xs"
+                    placeholder="Filter items..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Description</TableHead>
+                      <TableHead>ID</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredItems.map((item) => (
+                      <TableRow key={item.id}>
+                        <TableCell className="font-medium">{item.name}</TableCell>
+                        <TableCell className="text-muted-foreground">{item.description}</TableCell>
+                        <TableCell className="font-mono text-xs">{item.id.slice(0, 8)}…</TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleDeleteItem(item.id)}
+                          >
+                            <Trash2 className="h-4 w-4 text-destructive" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {filteredItems.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-center text-muted-foreground">
+                          No items yet. Create one above.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="ml" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Embeddings &amp; Cosine Similarity</CardTitle>
+                <CardDescription>
+                  Executes pure-Rust inference flows through <code>/ml/api/v1/embed</code> and{" "}
+                  <code>/ml/api/v1/similarity</code>.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ml-a">Text A</Label>
+                    <Textarea
+                      id="ml-a"
+                      value={mlTextA}
+                      onChange={(e) => setMlTextA(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ml-b">Text B</Label>
+                    <Textarea
+                      id="ml-b"
+                      value={mlTextB}
+                      onChange={(e) => setMlTextB(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <Button onClick={() => void handleRunMl()}>
+                  <Brain className="h-4 w-4" /> Compute Embeddings &amp; Similarity
+                </Button>
+
+                {similarity !== null && (
+                  <div className="space-y-4 rounded-lg border p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-medium">Cosine Similarity Score</span>
+                      <Badge variant="default" className="font-mono text-sm">
+                        {similarity.toFixed(4)}
+                      </Badge>
+                    </div>
+                    {embedA && (
+                      <div className="space-y-2">
+                        <p className="text-xs text-muted-foreground">
+                          Vector A ({embedA.dimension}d, model: {embedA.model})
+                        </p>
+                        <div className="grid grid-cols-8 gap-1.5 sm:grid-cols-16">
+                          {embedA.embedding.map((val, idx) => (
+                            <div key={idx} className="flex flex-col items-center gap-1">
+                              <div className="flex h-16 w-full items-end rounded bg-muted p-0.5">
+                                <div
+                                  className={`w-full rounded-xs ${val >= 0 ? "bg-primary" : "bg-destructive"}`}
+                                  style={{ height: `${Math.min(100, Math.abs(val) * 140)}%` }}
+                                />
+                              </div>
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {idx}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="api" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>OpenAPI 3.1 Contracts &amp; Prometheus Metrics</CardTitle>
+                <CardDescription>Inspect live machine-readable specs from the running microservices.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" onClick={() => void handleLoadOpenApi("/openapi.json")}>
+                    Load API Gateway OpenAPI
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => void handleLoadOpenApi("/openapi/ml.json")}
+                  >
+                    Load ML Service OpenAPI
+                  </Button>
+                  <Button variant="outline" onClick={() => void handleLoadMetrics()}>
+                    Load /metrics
+                  </Button>
+                </div>
+                {openApiPreview && (
+                  <pre className="max-h-96 overflow-auto rounded-lg border bg-muted p-4 font-mono text-xs">
+                    {openApiPreview}
+                  </pre>
+                )}
+                {metricsPreview && (
+                  <pre className="max-h-72 overflow-auto rounded-lg border bg-muted p-4 font-mono text-xs">
+                    {metricsPreview}
+                  </pre>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="design">
+            <DesignSystemView dark={dark} onToggleDark={setDark} />
+          </TabsContent>
+        </Tabs>
+      </main>
+    </div>
+  );
+}

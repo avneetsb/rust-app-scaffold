@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1.7
+# Containerized developer & agentic toolchain: Rust, clippy, rustfmt, cargo-deny, CodeGraph, Beads, linters.
+FROM rust:1.95-bookworm
+WORKDIR /workspace
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl git jq nodejs npm python3 python3-pip shellcheck \
+      pkg-config libssl-dev unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add rustfmt clippy \
+    && cargo install --locked cargo-deny
+
+# Install CodeGraph (code intelligence & knowledge graph) inside container
+RUN npm install -g @colbymchenry/codegraph || true
+
+# Install Beads (bd) issue/decision/task tracker inside container
+RUN curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash || true
+
+# Install lightweight config/doc linters
+RUN pip3 install --no-cache-dir --break-system-packages yamllint sqlfluff || true
+
+CMD ["bash"]

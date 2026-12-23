@@ -1,0 +1,109 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/app-core",
+    "crates/app-config",
+    "crates/app-telemetry",
+    "crates/app-pools",
+    "crates/app-secrets",
+    "crates/app-db",
+    "crates/app-migrations",
+    "crates/app-cache",
+    "crates/app-events",
+    "crates/app-http",
+    "crates/app-ml",
+    "crates/app-testkit",
+    "services/api-gateway",
+    "services/event-worker",
+    "services/ml-service",
+    "services/migrator",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[workspace.dependencies]
+# Async runtime & concurrency
+tokio = { version = "1.55", features = ["full"] }
+futures = "0.3"
+async-trait = "0.1"
+
+# Web & OpenAPI
+axum = { version = "0.8", features = ["json", "macros"] }
+tower-http = { version = "0.6", features = ["trace", "cors", "timeout", "request-id", "util", "limit"] }
+utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }
+utoipa-axum = "0.3"
+
+# HTTP egress client (pure Rust TLS via rustls)
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+
+# Database ORM & Migrations (PostgreSQL 17 + pgvector + pg_duckdb)
+sea-orm = { version = "2.0", features = ["sqlx-postgres", "runtime-tokio-rustls", "with-chrono", "with-uuid", "with-json"] }
+sea-orm-migration = { version = "2.0", features = ["sqlx-postgres", "runtime-tokio-rustls"] }
+
+# Redis-compatible Cache (Valkey BSD-3-Clause)
+deadpool-redis = { version = "0.23", features = ["rt_tokio_1", "serde"] }
+
+# Queue / Event Streaming (NATS JetStream)
+async-nats = "0.53"
+
+# Configuration & Serialization
+figment = { version = "0.10", features = ["env", "toml"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Error handling & domain types
+thiserror = "2.0"
+anyhow = "1.0"
+uuid = { version = "1.30", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Async Logging & Metrics
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+tracing-appender = "0.2"
+metrics = "0.25"
+metrics-exporter-prometheus = "0.19"
+
+# Optional pure-Rust deep learning framework (enable with `--features burn`)
+burn = { version = "0.22", default-features = false, features = ["std", "ndarray"] }
+
+# Benchmarking & Testing
+criterion = { version = "0.8", features = ["html_reports"] }
+
+# Internal workspace crates
+app-core = { path = "crates/app-core" }
+app-config = { path = "crates/app-config" }
+app-telemetry = { path = "crates/app-telemetry" }
+app-pools = { path = "crates/app-pools" }
+app-secrets = { path = "crates/app-secrets" }
+app-db = { path = "crates/app-db" }
+app-migrations = { path = "crates/app-migrations" }
+app-cache = { path = "crates/app-cache" }
+app-events = { path = "crates/app-events" }
+app-http = { path = "crates/app-http" }
+app-ml = { path = "crates/app-ml" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
