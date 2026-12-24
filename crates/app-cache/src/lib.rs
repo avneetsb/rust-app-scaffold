@@ -1,4 +1,5 @@
-//! Pooled Redis/Valkey cache abstraction with key namespacing and JSON serialization.
+//! Pooled Redis/Valkey cache abstraction with key namespacing, stampede-safe TTL jitter,
+//! payload bounds, observability counters, and JSON serialization.
 
 use app_core::{AppError, AppResult};
 use app_pools::RedisPool;
@@ -6,15 +7,52 @@ use async_trait::async_trait;
 use deadpool_redis::redis::AsyncCommands;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
+
+/// Maximum serialized payload size accepted by [`CacheStore`] writes (1 MiB).
+pub const MAX_CACHE_VALUE_BYTES: usize = 1024 * 1024;
+
+/// Reject unbounded TTL (`0`) and oversized payloads before hitting Redis/Valkey.
+pub fn validate_cache_write(value: &str, ttl_secs: u64) -> AppResult<()> {
+    if ttl_secs == 0 {
+        return Err(AppError::Validation(
+            "cache ttl_secs must be > 0 (unbounded keys are forbidden)".to_string(),
+        ));
+    }
+    if value.len() > MAX_CACHE_VALUE_BYTES {
+        return Err(AppError::Validation(format!(
+            "cache value exceeds {MAX_CACHE_VALUE_BYTES} bytes (got {})",
+            value.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Apply ±10% jitter to a cache TTL to avoid synchronized expiry stampedes (always >= 1s).
+#[must_use]
+pub fn jittered_ttl(base_secs: u64) -> u64 {
+    let base = base_secs.max(1);
+    let spread = base / 10;
+    if spread == 0 {
+        return base;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u64, |d| u64::from(d.subsec_nanos()));
+    let range = spread.saturating_mul(2).saturating_add(1);
+    let offset = nanos % range;
+    base.saturating_sub(spread).saturating_add(offset).max(1)
+}
 
 /// Generic string-key cache interface decoupling services from Redis/Valkey specifics.
 #[async_trait]
 pub trait CacheStore: Send + Sync {
     /// Fetch a raw JSON string value by key.
     async fn get_raw(&self, key: &str) -> AppResult<Option<String>>;
-    /// Set a raw JSON string value with TTL in seconds.
+    /// Set a raw JSON string value with positive TTL in seconds.
     async fn set_raw(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<()>;
     /// Delete a key from cache.
     async fn del(&self, key: &str) -> AppResult<()>;
@@ -35,7 +73,7 @@ pub async fn get_json<T: DeserializeOwned>(
     }
 }
 
-/// Serialize and store a typed value under `key` with TTL in seconds.
+/// Serialize and store a typed value under `key` with positive TTL in seconds.
 pub async fn set_json<T: Serialize + Sync>(
     cache: &dyn CacheStore,
     key: &str,
@@ -45,6 +83,40 @@ pub async fn set_json<T: Serialize + Sync>(
     let raw = serde_json::to_string(value)
         .map_err(|e| AppError::Cache(format!("cache serialize failed for '{key}': {e}")))?;
     cache.set_raw(key, &raw, ttl_secs).await
+}
+
+/// Cache-aside helper with metrics, graceful read/write degradation, and stampede-safe jittered TTL.
+pub async fn get_or_load_json<T, F, Fut>(
+    cache: &dyn CacheStore,
+    key: &str,
+    base_ttl_secs: u64,
+    loader: F,
+) -> AppResult<T>
+where
+    T: Serialize + DeserializeOwned + Sync,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<T>>,
+{
+    match get_json::<T>(cache, key).await {
+        Ok(Some(hit)) => {
+            metrics::counter!("cache_ops_total", "op" => "get", "result" => "hit").increment(1);
+            return Ok(hit);
+        }
+        Ok(None) => {
+            metrics::counter!("cache_ops_total", "op" => "get", "result" => "miss").increment(1);
+        }
+        Err(err) => {
+            metrics::counter!("cache_ops_total", "op" => "get", "result" => "error").increment(1);
+            tracing::warn!(error = %err, key, "cache read failed; falling back to source loader");
+        }
+    }
+
+    let value = loader().await?;
+    let ttl = jittered_ttl(base_ttl_secs);
+    if let Err(err) = set_json(cache, key, &value, ttl).await {
+        tracing::warn!(error = %err, key, ttl, "cache populate failed; returning source value");
+    }
+    Ok(value)
 }
 
 /// Production Redis/Valkey cache backed by the enforced [`RedisPool`].
@@ -73,27 +145,56 @@ impl PooledRedisCache {
 impl CacheStore for PooledRedisCache {
     async fn get_raw(&self, key: &str) -> AppResult<Option<String>> {
         let mut conn = self.pool.get().await?;
-        conn.get(self.key(key))
-            .await
-            .map_err(|e| AppError::Cache(format!("redis GET failed: {e}")))
+        let res: Result<Option<String>, _> = conn.get(self.key(key)).await;
+        match res {
+            Ok(Some(v)) => {
+                metrics::counter!("cache_ops_total", "op" => "get", "result" => "hit").increment(1);
+                Ok(Some(v))
+            }
+            Ok(None) => {
+                metrics::counter!("cache_ops_total", "op" => "get", "result" => "miss")
+                    .increment(1);
+                Ok(None)
+            }
+            Err(e) => {
+                metrics::counter!("cache_ops_total", "op" => "get", "result" => "error")
+                    .increment(1);
+                Err(AppError::Cache(format!("redis GET failed: {e}")))
+            }
+        }
     }
 
     async fn set_raw(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<()> {
+        validate_cache_write(value, ttl_secs)?;
         let mut conn = self.pool.get().await?;
-        let _: () = conn
-            .set_ex(self.key(key), value, ttl_secs)
-            .await
-            .map_err(|e| AppError::Cache(format!("redis SETEX failed: {e}")))?;
-        Ok(())
+        let res: Result<(), _> = conn.set_ex(self.key(key), value, ttl_secs).await;
+        match res {
+            Ok(()) => {
+                metrics::counter!("cache_ops_total", "op" => "set", "result" => "ok").increment(1);
+                Ok(())
+            }
+            Err(e) => {
+                metrics::counter!("cache_ops_total", "op" => "set", "result" => "error")
+                    .increment(1);
+                Err(AppError::Cache(format!("redis SETEX failed: {e}")))
+            }
+        }
     }
 
     async fn del(&self, key: &str) -> AppResult<()> {
         let mut conn = self.pool.get().await?;
-        let _: () = conn
-            .del(self.key(key))
-            .await
-            .map_err(|e| AppError::Cache(format!("redis DEL failed: {e}")))?;
-        Ok(())
+        let res: Result<(), _> = conn.del(self.key(key)).await;
+        match res {
+            Ok(()) => {
+                metrics::counter!("cache_ops_total", "op" => "del", "result" => "ok").increment(1);
+                Ok(())
+            }
+            Err(e) => {
+                metrics::counter!("cache_ops_total", "op" => "del", "result" => "error")
+                    .increment(1);
+                Err(AppError::Cache(format!("redis DEL failed: {e}")))
+            }
+        }
     }
 
     async fn ping(&self) -> AppResult<()> {
@@ -112,23 +213,34 @@ impl CacheStore for PooledRedisCache {
     }
 }
 
-/// Thread-safe in-memory cache implementation for fast unit tests.
+/// Thread-safe in-memory cache implementation enforcing TTL expiry for fast unit tests.
 #[derive(Default, Clone)]
 pub struct InMemoryCache {
-    data: Arc<RwLock<HashMap<String, String>>>,
+    data: Arc<RwLock<HashMap<String, (String, Instant)>>>,
 }
 
 #[async_trait]
 impl CacheStore for InMemoryCache {
     async fn get_raw(&self, key: &str) -> AppResult<Option<String>> {
-        Ok(self.data.read().await.get(key).cloned())
+        let now = Instant::now();
+        let mut guard = self.data.write().await;
+        match guard.get(key) {
+            Some((_, expires_at)) if *expires_at <= now => {
+                guard.remove(key);
+                Ok(None)
+            }
+            Some((value, _)) => Ok(Some(value.clone())),
+            None => Ok(None),
+        }
     }
 
-    async fn set_raw(&self, key: &str, value: &str, _ttl_secs: u64) -> AppResult<()> {
+    async fn set_raw(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<()> {
+        validate_cache_write(value, ttl_secs)?;
+        let expires_at = Instant::now() + Duration::from_secs(ttl_secs);
         self.data
             .write()
             .await
-            .insert(key.to_string(), value.to_string());
+            .insert(key.to_string(), (value.to_string(), expires_at));
         Ok(())
     }
 
@@ -146,6 +258,7 @@ impl CacheStore for InMemoryCache {
 mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Sample {
@@ -170,5 +283,66 @@ mod tests {
             get_json::<Sample>(&cache, "item:7").await.ok().flatten(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_zero_ttl_and_oversized_payload() {
+        let cache = InMemoryCache::default();
+        assert!(cache.set_raw("k", "v", 0).await.is_err());
+        let big = "x".repeat(MAX_CACHE_VALUE_BYTES + 1);
+        assert!(cache.set_raw("big", &big, 60).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn in_memory_cache_expires_after_ttl() {
+        let cache = InMemoryCache::default();
+        assert!(cache.set_raw("ephemeral", "val", 1).await.is_ok());
+        assert_eq!(
+            cache.get_raw("ephemeral").await.ok().flatten().as_deref(),
+            Some("val")
+        );
+        tokio::time::sleep(Duration::from_millis(1050)).await;
+        assert_eq!(cache.get_raw("ephemeral").await.ok().flatten(), None);
+    }
+
+    #[test]
+    fn jittered_ttl_stays_within_bounds() {
+        for _ in 0..32 {
+            let j = jittered_ttl(100);
+            assert!((90..=110).contains(&j), "unexpected jittered ttl: {j}");
+        }
+        assert_eq!(jittered_ttl(0), 1);
+        assert_eq!(jittered_ttl(5), 5);
+    }
+
+    #[tokio::test]
+    async fn get_or_load_json_caches_and_recovers_on_miss() {
+        let cache = InMemoryCache::default();
+        let loads = Arc::new(AtomicUsize::new(0));
+
+        let l1 = Arc::clone(&loads);
+        let first: Sample = get_or_load_json(&cache, "sample:1", 60, || async move {
+            l1.fetch_add(1, Ordering::SeqCst);
+            Ok(Sample {
+                id: 1,
+                label: "loaded".to_string(),
+            })
+        })
+        .await
+        .expect("first load ok");
+
+        let l2 = Arc::clone(&loads);
+        let second: Sample = get_or_load_json(&cache, "sample:1", 60, || async move {
+            l2.fetch_add(1, Ordering::SeqCst);
+            Ok(Sample {
+                id: 99,
+                label: "should-not-run".to_string(),
+            })
+        })
+        .await
+        .expect("second load hits cache");
+
+        assert_eq!(first, second);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
 }

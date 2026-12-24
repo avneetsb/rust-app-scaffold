@@ -9,12 +9,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     name: Quality, OSS License, Arch, Docs & Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -24,12 +31,20 @@ jobs:
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
 
-      - name: Architecture, Docs & Lifecycle Enforcement
+      - name: Architecture, Docs, Freshness & Lifecycle Enforcement
         run: |
-          chmod +x scripts/*.sh
+          chmod +x scripts/*.sh .githooks/*
           ./scripts/check-architecture.sh
           ./scripts/check-docs.sh
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            ./scripts/check-docs-freshness.sh --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            ./scripts/check-docs-freshness.sh
+          fi
           ./scripts/check-lifecycle.sh
+
+      - name: Validate Docker Compose Configs
+        run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.tools.yaml -f compose.llm.yaml config --quiet
 
       - name: Rust Format Check
         run: cargo fmt --all -- --check
@@ -39,6 +54,12 @@ jobs:
 
       - name: Unit & Architecture Tests
         run: cargo test --workspace --all-targets
+
+      - name: Benchmark Compilation Check
+        run: cargo check --workspace --benches
+
+      - name: Environment Template Sync Check
+        run: cargo factory env-sync --check
 
       - name: OpenAPI Contract Drift Check
         run: |
@@ -50,13 +71,43 @@ jobs:
         with:
           command: check advisories bans licenses sources
 
+  lint-infra:
+    name: Shell, YAML & Dockerfile Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: ShellCheck
+        run: shellcheck --severity=warning scripts/*.sh .githooks/*
+
+      - name: YAML Lint
+        run: |
+          python3 -m pip install --quiet yamllint
+          yamllint -c .yamllint.yml \
+            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml \
+            .github/workflows/*.yml \
+            infra/observability/prometheus/*.yml \
+            infra/observability/alertmanager/*.yml \
+            infra/observability/tempo/*.yaml \
+            infra/egress/*.yaml
+
+      - name: Hadolint (Dockerfiles)
+        run: |
+          for df in infra/docker/Dockerfile.rust infra/docker/Dockerfile.tools infra/db/Dockerfile ui/Dockerfile; do
+            echo "=== Linting ${df} ==="
+            docker run --rm -i -v "${PWD}/.hadolint.yaml:/.hadolint.yaml:ro" \
+              hadolint/hadolint hadolint --config /.hadolint.yaml - < "${df}"
+          done
+
   ui-build:
     name: UI Typecheck, Lint, Build & Image
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -76,12 +127,13 @@ jobs:
   docker-build:
     name: Container Build Verification
     runs-on: ubuntu-latest
-    needs: [checks, ui-build]
+    timeout-minutes: 25
+    needs: [checks, lint-infra, ui-build]
     strategy:
       matrix:
         service: [api-gateway, event-worker, ml-service, migrator, scaffold-demo]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build ${{ matrix.service }} image
         run: |

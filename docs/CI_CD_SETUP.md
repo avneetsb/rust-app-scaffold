@@ -29,13 +29,17 @@ flowchart LR
 
 ## Workflows
 
-- **`ci.yml`:** Runs architecture, docs (incl. Mermaid + relative link checks), lifecycle, `rustfmt`, `clippy -D warnings`, workspace tests (incl. `env_example_covers_all_app_config_fields`), `cargo-deny` OSS license/advisory audit, OpenAPI drift check (`contracts/openapi/`), UI typecheck/lint/build/image, and builds all 5 Rust microservice Docker images.
+- **`ci.yml`:** Runs three parallel jobs (`checks`, `lint-infra` with `shellcheck`/`yamllint`/`hadolint`, and `ui-build`), followed by the 5-service `docker-build` matrix (`api-gateway`, `event-worker`, `ml-service`, `migrator`, `scaffold-demo`). `checks` includes `check-docs-freshness.sh`, `cargo check --workspace --benches`, `cargo factory env-sync --check`, OpenAPI drift, and `cargo-deny`.
+- **`security.yml`:** Runs on push/PR/weekly schedule — `cargo-deny` (`all-features`), `cargo check --workspace --all-features --locked`, UI `npm audit --omit=dev --audit-level=high`, secret scan, and Compose security posture checks.
+- **`wiki-sync.yml`:** Publishes `docs/wiki/*.md` (excluding `README.md`) to the remote GitHub Wiki on pushes to `main` touching `docs/wiki/**`.
 - **`release.yml`:** Triggered on `v*` tags; executes full validation and release build.
+- **`.github/dependabot.yml` & `.github/CODEOWNERS`:** Grouped weekly dependency updates across Cargo, npm, Docker, and GitHub Actions plus default ownership.
 
 ## Local Parity
 
 ```bash
-make check                                      # All Rust/arch/docs/lifecycle/deny gates
+make install-hooks                              # Enable .githooks/pre-commit (docs freshness + secret guard)
+make check                                      # All Rust/arch/docs/freshness/lifecycle/deny gates
 make contracts                                  # Regenerate OpenAPI JSON + TS types
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.tools.yaml -f compose.llm.yaml config --quiet
 ```

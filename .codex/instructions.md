@@ -7,5 +7,5 @@ Canonical policy: [../AGENTS.md](../AGENTS.md).
 - Never bypass `crates/app-pools` for DB, Redis, HTTP, NATS, async concurrency, batched writes, or logging; reuse `app-auth`, `app-jobs`, `app-storage`, `app-notify`, `app-resilience`, and `app_http::shutdown_signal`.
 - Prefer extending existing helpers over creating new abstractions (DRY / KISS / YAGNI / SOLID).
 - Keep `.env.example` / `AppConfig` synced (`cargo factory env-sync`), regenerate OpenAPI/TS contracts (`make contracts`), and use `--profile obs` / `--profile llm` for optional stacks.
-- Follow structured Markdown + Mermaid diagram standards enforced by `./scripts/check-docs.sh`.
+- Follow `docs/ENGINEERING_GUIDELINES.md` and update docs in the same commit as code/config/infra changes (enforced by `./scripts/check-docs-freshness.sh` and `.githooks/pre-commit`).
 - Use `bd` (Beads) for issue/decision tracking and `codegraph` for pre-edit discovery and impact analysis; validate with `./scripts/check-all.sh` and `cargo factory verify --json`.

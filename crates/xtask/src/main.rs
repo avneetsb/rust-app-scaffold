@@ -338,6 +338,7 @@ fn cmd_verify(root: &Path, json_out: bool, max_errors: usize, include_ui: bool) 
     }
 
     if !report.all_ok {
+        #[allow(clippy::exit)]
         std::process::exit(1);
     }
     Ok(())
@@ -881,6 +882,7 @@ fn cmd_env_sync(root: &Path, check_only: bool, require_env: bool) -> Result<()> 
             eprintln!("  - {k}");
         }
         eprintln!("Run `cargo factory env-sync` to append them non-destructively.");
+        #[allow(clippy::exit)]
         std::process::exit(1);
     }
 

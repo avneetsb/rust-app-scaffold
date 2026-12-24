@@ -4,7 +4,8 @@ Interact exclusively through the **Caddy ingress container** (`http://127.0.0.1:
 
 ## UI Console Tabs (`http://127.0.0.1:8080/`)
 
-- **Owner Sign-In:** Protects every `/api/*` workflow via `app-auth` session cookie.
+- **UI Theme:** Defaults to **dark mode** (with an inline anti-FOUC script and `localStorage` persistence). Toggle between dark and light anytime from the top header bar or the **Design System** tab.
+- **Owner Sign-In:** Protects every `/api/*` workflow via `app-auth` session cookie. Use `OWNER_USERNAME` and `OWNER_PASSWORD` from `.env`.
 - **Overview & Platform Meta:** Displays dynamic monorepo/service naming and live readiness probes.
 - **Items:** Full CRUD over PostgreSQL OLTP with Valkey cache warming and JetStream events.
 - **ML Flows:** Embedding generation and cosine similarity via `ml-service`.

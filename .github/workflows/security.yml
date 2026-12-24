@@ -1,0 +1,65 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Dependency, Secret & Posture Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: OSS License & Advisory Audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+
+      - name: Verify All-Features Locked Build
+        run: cargo check --workspace --all-features --locked
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: UI Production Dependency Audit
+        working-directory: ui
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Secret Hygiene & Container Security Posture
+        run: |
+          if git ls-files | grep -E '^\.env(\.local)?$|\.pem$|\.key$'; then
+            echo "[SECURITY ERROR] Tracked secret/env file detected!" >&2
+            exit 1
+          fi
+          if grep -rnE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' crates services ui infra docs 2>/dev/null; then
+            echo "[SECURITY ERROR] Private key material detected!" >&2
+            exit 1
+          fi
+          grep -q 'no-new-privileges:true' compose.yaml
+          grep -q 'internal: true' compose.yaml
+          grep -q 'cap_drop:' compose.yaml
+          grep -q 'USER appuser' infra/docker/Dockerfile.rust
+          echo "[SECURITY OK] Secret hygiene and Docker hardening posture verified."

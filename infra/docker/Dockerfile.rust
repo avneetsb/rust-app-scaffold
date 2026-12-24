@@ -9,8 +9,8 @@ ARG BIN_NAME
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY services ./services
-RUN cargo build --release --locked --bin "${BIN_NAME}"
-RUN cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
+RUN cargo build --release --locked --bin "${BIN_NAME}" \
+    && cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \

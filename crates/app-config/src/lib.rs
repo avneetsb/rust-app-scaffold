@@ -226,7 +226,7 @@ impl Default for DefaultConfig<'static> {
             scaffold_demo_bind: "0.0.0.0:3002",
             otel_exporter_otlp_endpoint: None,
             database_url: "postgres://app:change-me-in-openbao@db:5432/appdb",
-            db_pool_max_connections: 24,
+            db_pool_max_connections: 16,
             db_pool_min_connections: 4,
             db_pool_connect_timeout_secs: 5,
             db_pool_acquire_timeout_secs: 5,
@@ -302,6 +302,23 @@ impl AppConfig {
         if self.db_pool_max_connections == 0 {
             return Err(AppError::Config(
                 "db_pool_max_connections must be > 0".to_string(),
+            ));
+        }
+        if self.db_pool_max_connections > 64 {
+            return Err(AppError::Config(
+                "db_pool_max_connections must be <= 64 to protect single-machine PostgreSQL max_connections=100"
+                    .to_string(),
+            ));
+        }
+        if self.db_pool_connect_timeout_secs == 0
+            || self.db_pool_acquire_timeout_secs == 0
+            || self.redis_pool_timeout_secs == 0
+            || self.redis_default_ttl_secs == 0
+            || self.http_connect_timeout_secs == 0
+            || self.http_request_timeout_secs == 0
+        {
+            return Err(AppError::Config(
+                "pool timeouts and default TTLs must be > 0 seconds".to_string(),
             ));
         }
         if self.db_pool_min_connections > self.db_pool_max_connections {
@@ -420,6 +437,25 @@ mod tests {
 
         let mut c = base();
         c.database_url = "postgres://app:change-me-in-openbao@db:5432/appdb".to_string();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_excessive_db_pool_and_zero_timeouts() {
+        let mut c = AppConfig::from_env().expect("default config");
+        c.db_pool_max_connections = 65;
+        assert!(c.validate().is_err());
+
+        let mut c = AppConfig::from_env().expect("default config");
+        c.db_pool_acquire_timeout_secs = 0;
+        assert!(c.validate().is_err());
+
+        let mut c = AppConfig::from_env().expect("default config");
+        c.redis_default_ttl_secs = 0;
+        assert!(c.validate().is_err());
+
+        let mut c = AppConfig::from_env().expect("default config");
+        c.http_request_timeout_secs = 0;
         assert!(c.validate().is_err());
     }
 }

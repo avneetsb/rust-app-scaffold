@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Repository pre-commit guardrail (install via `make install-hooks`).
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "${ROOT_DIR}"
+
+# 1. Block committing .env or private key files
+STAGED="$(git diff --cached --name-only 2>/dev/null || true)"
+if [[ -n "${STAGED}" ]]; then
+  while IFS= read -r f; do
+    [[ -z "${f}" ]] && continue
+    case "${f}" in
+      .env|.env.local|*.pem|*.key|id_rsa|id_ed25519)
+        echo "[PRE-COMMIT ERROR] Refusing to commit secret/env file: ${f}" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "${STAGED}"
+fi
+
+# 2. Enforce documentation freshness, structural checks, Mermaid diagrams & safe-edit policy
+./scripts/check-docs-freshness.sh --staged
+./scripts/check-docs.sh
+./scripts/policy-proxy.sh

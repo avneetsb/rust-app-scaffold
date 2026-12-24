@@ -6,6 +6,7 @@ cd "${ROOT_DIR}"
 
 ./scripts/check-architecture.sh
 ./scripts/check-docs.sh
+./scripts/check-docs-freshness.sh
 ./scripts/check-lifecycle.sh
 
 cargo fmt --all -- --check

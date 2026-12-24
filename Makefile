@@ -3,14 +3,15 @@ COMPOSE := docker compose
 TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools
 FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
-.PHONY: help bootstrap init-project up up-obs up-llm up-dev down logs ps build \
+.PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev down logs ps build \
         fmt clippy test deny check arch docs bench export-db backup restore \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
 
 help:
 	@echo "Container-first targets (only Docker required on host):"
-	@echo "  make bootstrap        Sync .env from .env.example and start the lean stack"
+	@echo "  make bootstrap        Sync .env from .env.example, install hooks, and start lean stack"
+	@echo "  make install-hooks    Enable .githooks/pre-commit (docs-freshness + secret guard)"
 	@echo "  make init-project     Rename monorepo & microservices (PROJECT=... API=... WORKER=... ML=... MIGRATOR=... UI=... DEMO=...)"
 	@echo "  make up               Start lean core containerized stack"
 	@echo "  make up-obs           Start stack + Prometheus/Grafana/Tempo/Alertmanager (--profile obs)"
@@ -49,6 +50,9 @@ help:
 
 bootstrap:
 	./scripts/bootstrap.sh
+
+install-hooks:
+	git config core.hooksPath .githooks && chmod +x .githooks/pre-commit && echo "[HOOKS OK] core.hooksPath set to .githooks"
 
 init-project:
 	./scripts/init-project.sh --project "$(PROJECT)" $(if $(API),--api "$(API)") $(if $(WORKER),--worker "$(WORKER)") $(if $(ML),--ml "$(ML)") $(if $(MIGRATOR),--migrator "$(MIGRATOR)") $(if $(UI),--ui "$(UI)") $(if $(DEMO),--demo "$(DEMO)")

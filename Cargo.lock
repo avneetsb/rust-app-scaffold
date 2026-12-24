@@ -252,6 +252,7 @@ dependencies = [
  "app-pools",
  "async-trait",
  "deadpool-redis",
+ "metrics",
  "serde",
  "serde_json",
  "tokio",

@@ -1,0 +1,24 @@
+# Software Factory & 18-Stage Lifecycle
+
+This repository operates as a **Solo Autonomous Software Factory** supporting Pi, Codex, Claude Code, Antigravity, GitHub Copilot, DeepSeek Harness, and OpenHands.
+
+## Autonomous Loop
+
+```mermaid
+flowchart LR
+  Idea["Plain-English Goal"] --> Tier{"Risk Tier"}
+  Tier --> Ctx["cargo factory context --budget 4000"]
+  Ctx --> Cards[".agent/cards/*.md + PITFALLS_LEDGER"]
+  Cards --> Build["Build (crates/* -> services/*)"]
+  Build --> Hook[".githooks/pre-commit (docs freshness + secret guard)"]
+  Hook --> Verify["cargo factory verify --json"]
+  Verify --> Contracts["make contracts & make env-sync"]
+```
+
+## Key Tools
+
+- **`cargo factory` (`crates/xtask`):** `context`, `env-sync`, `openapi-export`, `codegen-ts`, `scaffold-job`, `scaffold-entity`, `snapshot`, `undo`, `verify`, `doctor`.
+- **CodeGraph:** Query AST impact before editing (`make codegraph-init` / `make codegraph-status`).
+- **Beads (`bd`):** Recursive atomic task breakdown (< 5 min leaf tasks) with all required fields (`make beads-ready`).
+- **Pre-Commit Documentation Rule:** `.githooks/pre-commit` runs `scripts/check-docs-freshness.sh --staged` so every code/config/infra commit also keeps documentation, indexes, and Mermaid diagrams accurate.
+- **Harness Configs:** `.harnesses/{pi,deepseek,openhands}/` + optional local Ollama (`make up-llm`).

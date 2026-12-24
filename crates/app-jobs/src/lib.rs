@@ -12,7 +12,7 @@ use app_pools::{AsyncTaskPool, DbPool};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use cron::Schedule;
-use sea_orm::{ConnectionTrait, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -744,6 +744,12 @@ impl JobStore for SeaOrmJobStore {
             JobStatus::Succeeded.as_str()
         };
 
+        let tx = self
+            .db
+            .conn()
+            .begin()
+            .await
+            .map_err(|e| AppError::Database(format!("begin complete job tx failed: {e}")))?;
         let run_stmt = Statement::from_sql_and_values(
             backend,
             "UPDATE job_runs SET status = $1, output = $2, finished_at = $3 WHERE id = $4",
@@ -759,9 +765,7 @@ impl JobStore for SeaOrmJobStore {
                 run_id.into(),
             ],
         );
-        self.db
-            .conn()
-            .execute_raw(run_stmt)
+        tx.execute_raw(run_stmt)
             .await
             .map_err(|e| AppError::Database(format!("update job run failed: {e}")))?;
 
@@ -786,11 +790,12 @@ impl JobStore for SeaOrmJobStore {
                 job.id.into(),
             ],
         );
-        self.db
-            .conn()
-            .execute_raw(job_stmt)
+        tx.execute_raw(job_stmt)
             .await
             .map_err(|e| AppError::Database(format!("complete job failed: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit complete job tx failed: {e}")))?;
         Ok(())
     }
 
@@ -803,14 +808,18 @@ impl JobStore for SeaOrmJobStore {
     ) -> AppResult<()> {
         let backend = self.db.conn().get_database_backend();
         let now = Utc::now();
+        let tx = self
+            .db
+            .conn()
+            .begin()
+            .await
+            .map_err(|e| AppError::Database(format!("begin fail job tx failed: {e}")))?;
         let run_stmt = Statement::from_sql_and_values(
             backend,
             "UPDATE job_runs SET status = 'failed', error_message = $1, finished_at = $2 WHERE id = $3",
             [error.to_string().into(), now.into(), run_id.into()],
         );
-        self.db
-            .conn()
-            .execute_raw(run_stmt)
+        tx.execute_raw(run_stmt)
             .await
             .map_err(|e| AppError::Database(format!("fail job run failed: {e}")))?;
 
@@ -838,11 +847,12 @@ impl JobStore for SeaOrmJobStore {
                 job.id.into(),
             ],
         );
-        self.db
-            .conn()
-            .execute_raw(job_stmt)
+        tx.execute_raw(job_stmt)
             .await
             .map_err(|e| AppError::Database(format!("fail job update failed: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit fail job tx failed: {e}")))?;
         Ok(())
     }
 

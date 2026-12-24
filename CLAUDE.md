@@ -15,5 +15,5 @@ Follow [AGENTS.md](AGENTS.md) as the canonical rule set for this repository.
 - Query CodeGraph before adding any code to prevent redundancy.
 - Use `app-pools` for all DB/Redis/HTTP/NATS/async/write/log pooling and reuse `app-auth`, `app-jobs`, `app-storage`, `app-notify`, and `app-resilience`.
 - Use `app_http::observe_router` and `app_http::shutdown_signal` in every HTTP microservice.
-- Enforce structured Markdown headings, valid relative links, and detailed Mermaid diagrams in core docs (`./scripts/check-docs.sh`).
+- Enforce structured Markdown, Mermaid diagrams, and **same-commit documentation freshness** (`./scripts/check-docs-freshness.sh --staged` via `make install-hooks`) plus [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md).
 - Track all work and decisions in Beads using [docs/templates/BEAD_TEMPLATE.md](docs/templates/BEAD_TEMPLATE.md) and follow [docs/lifecycle/AGENTIC_LIFECYCLE.md](docs/lifecycle/AGENTIC_LIFECYCLE.md).

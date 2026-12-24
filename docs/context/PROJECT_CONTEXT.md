@@ -14,7 +14,7 @@
 | `app-secrets` | OpenBao KVv2 secrets | `SecretProvider`, `OpenBaoClient`, `InMemorySecretProvider` |
 | `app-db` | SeaORM entities & transactional export helpers | `ItemRepository`, `TelemetryRow`, `insert_telemetry_batch` (tx), `format_vector_literal`, `ExportTable` |
 | `app-migrations` | Governed schema migrations | `m0001_items` .. `m0005_jobs_tables` |
-| `app-cache` | Pooled Valkey/Redis cache | `CacheStore`, `PooledRedisCache`, `InMemoryCache`, `get_json`/`set_json` |
+| `app-cache` | Pooled Valkey/Redis cache | `CacheStore`, `PooledRedisCache`, `InMemoryCache` (TTL), `get_or_load_json`, `jittered_ttl`, `cache_ops_total` |
 | `app-events` | NATS JetStream event bus | `EventPublisher`, `JetStreamPublisher`, `EventEnvelope`, `subjects::dead_letter`, `RecordingPublisher` |
 | `app-http` | Shared HTTP + auto observability + shutdown | `ApiError`, `ErrorBody`, `observe_router` (body limit + security headers), `shutdown_signal` (`SIGINT`+`SIGTERM`), `render_metrics` |
 | `app-ml` | Pure-Rust ML flows | `Embedder`, `ModelRegistry`, `cosine_similarity`, optional `burn` feature |

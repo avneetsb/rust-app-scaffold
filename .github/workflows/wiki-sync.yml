@@ -1,0 +1,50 @@
+name: Wiki Sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/wiki/**"
+      - ".github/workflows/wiki-sync.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync docs/wiki to GitHub Wiki
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Push docs/wiki pages to remote Wiki repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          WIKI_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.wiki.git"
+          if ! git ls-remote "${WIKI_URL}" >/dev/null 2>&1; then
+            echo "[WIKI INFO] Remote wiki repository is not initialized yet. Create the first page at https://github.com/${{ github.repository }}/wiki to enable automated syncing."
+            exit 0
+          fi
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+          git clone "${WIKI_URL}" "${WORK_DIR}/wiki"
+          rm -f "${WORK_DIR}/wiki"/*.md
+          for f in docs/wiki/*.md; do
+            base="$(basename "${f}")"
+            [[ "${base}" == "README.md" ]] && continue
+            cp -f "${f}" "${WORK_DIR}/wiki/${base}"
+          done
+          cd "${WORK_DIR}/wiki"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "[WIKI OK] Remote wiki is already up to date."
+            exit 0
+          fi
+          git commit -m "docs(wiki): sync from docs/wiki (${GITHUB_SHA::7})"
+          git push origin HEAD
+          echo "[WIKI OK] Synced docs/wiki to GitHub Wiki."

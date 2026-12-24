@@ -99,12 +99,36 @@ mod tests {
                 "service '{svc}' must attach app_http::observe_router"
             );
             assert!(
+                src.contains("require_auth"),
+                "service '{svc}' must enforce app_auth::require_auth on /api/*"
+            );
+            assert!(
+                src.contains("shutdown_signal"),
+                "service '{svc}' must wire app_http::shutdown_signal"
+            );
+            assert!(
+                src.contains("app_telemetry::init"),
+                "service '{svc}' must initialize app_telemetry::init"
+            );
+            assert!(
                 src.contains("--dump-openapi"),
                 "service '{svc}' must support --dump-openapi for offline contract export"
             );
             assert!(
                 src.contains("/metrics"),
                 "service '{svc}' must expose /metrics"
+            );
+        }
+        let worker_rs = root.join("services/event-worker/src/main.rs");
+        if worker_rs.exists() {
+            let src = fs::read_to_string(&worker_rs).expect("read event-worker main.rs");
+            assert!(
+                src.contains("shutdown_signal"),
+                "event-worker must wire app_http::shutdown_signal"
+            );
+            assert!(
+                src.contains("app_telemetry::init"),
+                "event-worker must initialize app_telemetry::init"
             );
         }
     }
@@ -114,15 +138,207 @@ mod tests {
         let root = workspace_root();
         for dir in ["crates", "services"] {
             visit_rs(&root.join(dir), &mut |path| {
+                let norm = path.to_string_lossy();
+                if norm.contains("/crates/arch-tests/") {
+                    return;
+                }
                 let src = fs::read_to_string(path).expect("read rs");
+                let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
                 assert!(
-                    !src.contains(
-                        "Statement::from_sql_and_values(\n            backend,\n            format!"
-                    ),
+                    !compact.contains("Statement::from_sql_and_values(backend,format!"),
                     "Potential SQL injection via format! in {}",
                     path.display()
                 );
+                if !norm.contains("/crates/app-migrations/") && !norm.contains("/crates/xtask/") {
+                    assert!(
+                        !src.contains("execute_unprepared("),
+                        "execute_unprepared is restricted to crates/app-migrations/: {}",
+                        path.display()
+                    );
+                }
             });
+        }
+    }
+
+    #[test]
+    fn no_raw_env_var_outside_config() {
+        let root = workspace_root();
+        for dir in ["crates", "services"] {
+            visit_rs(&root.join(dir), &mut |path| {
+                let norm = path.to_string_lossy();
+                if norm.contains("/crates/app-config/")
+                    || norm.contains("/crates/xtask/")
+                    || norm.contains("/crates/arch-tests/")
+                {
+                    return;
+                }
+                let src = fs::read_to_string(path).expect("read rs");
+                let prod_src = src.split("#[cfg(test)]").next().unwrap_or(&src);
+                assert!(
+                    !prod_src.contains("std::env::var"),
+                    "Read config via app-config (not std::env::var) in {}",
+                    path.display()
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn no_dangerous_redis_commands() {
+        let root = workspace_root();
+        for dir in ["crates", "services"] {
+            visit_rs(&root.join(dir), &mut |path| {
+                let norm = path.to_string_lossy();
+                if norm.contains("/crates/arch-tests/") {
+                    return;
+                }
+                let src = fs::read_to_string(path).expect("read rs");
+                for banned in ["FLUSHALL", "FLUSHDB", "cmd(\"KEYS\")"] {
+                    assert!(
+                        !src.contains(banned),
+                        "Dangerous Redis command '{banned}' forbidden in {}",
+                        path.display()
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn all_workspace_crates_set_publish_false() {
+        let root = workspace_root();
+        for dir in ["crates", "services"] {
+            let Ok(entries) = fs::read_dir(root.join(dir)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let manifest = entry.path().join("Cargo.toml");
+                if manifest.exists() {
+                    let src = fs::read_to_string(&manifest).expect("read Cargo.toml");
+                    assert!(
+                        src.contains("publish = false"),
+                        "Internal workspace manifest must set `publish = false`: {}",
+                        manifest.display()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_migrations_registered_and_reversible() {
+        let root = workspace_root();
+        let mig_dir = root.join("crates/app-migrations/src");
+        let lib_src = fs::read_to_string(mig_dir.join("lib.rs")).expect("read migrations lib.rs");
+        let Ok(entries) = fs::read_dir(&mig_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('m') && name.ends_with(".rs") {
+                let stem = name.trim_end_matches(".rs");
+                assert!(
+                    lib_src.contains(&format!("mod {stem};")),
+                    "Migration '{name}' is not declared in crates/app-migrations/src/lib.rs"
+                );
+                assert!(
+                    lib_src.contains(&format!("{stem}::Migration")),
+                    "Migration '{name}' is not registered in Migrator::migrations()"
+                );
+                let src = fs::read_to_string(entry.path()).expect("read migration");
+                assert!(
+                    src.contains("async fn up(") && src.contains("async fn down("),
+                    "Migration '{name}' must implement both up() and down()"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compose_env_vars_exist_in_env_example() {
+        let root = workspace_root();
+        let compose = fs::read_to_string(root.join("compose.yaml")).expect("read compose.yaml");
+        let env_example = fs::read_to_string(root.join(".env.example")).expect("read .env.example");
+        let mut missing = Vec::new();
+        let bytes = compose.as_bytes();
+        let mut i = 0;
+        while i + 2 < bytes.len() {
+            if bytes[i] == b'$' && bytes[i + 1] == b'{' {
+                let mut j = i + 2;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > i + 2 {
+                    let var = String::from_utf8_lossy(&bytes[i + 2..j]).to_string();
+                    let pat = format!("{var}=");
+                    let present = env_example.lines().any(|l| {
+                        let t = l.trim();
+                        t.starts_with(&pat)
+                            || t.strip_prefix('#')
+                                .is_some_and(|c| c.trim().starts_with(&pat))
+                    });
+                    if !present && !missing.contains(&var) {
+                        missing.push(var);
+                    }
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            ".env.example is missing variables referenced by compose.yaml: {}",
+            missing.join(", ")
+        );
+    }
+
+    #[test]
+    fn all_library_crates_contain_unit_tests() {
+        let root = workspace_root();
+        let Ok(entries) = fs::read_dir(root.join("crates")) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("app-")
+                || name == "app-migrations"
+                || name == "app-testkit"
+                || name == "app-telemetry"
+            {
+                continue;
+            }
+            let mut has_test = false;
+            visit_rs(&entry.path().join("src"), &mut |path| {
+                let src = fs::read_to_string(path).expect("read rs");
+                if src.contains("#[cfg(test)]") {
+                    has_test = true;
+                }
+            });
+            assert!(
+                has_test,
+                "Library crate '{name}' must contain unit tests (#[cfg(test)])"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_components_do_not_call_raw_fetch() {
+        let root = workspace_root();
+        let dir = root.join("ui/src/components");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|e| e == "tsx") {
+                let src = fs::read_to_string(&p).expect("read tsx");
+                assert!(
+                    !src.contains("fetch("),
+                    "UI component must use typed ui/src/lib/api.ts instead of raw fetch(): {}",
+                    p.display()
+                );
+            }
         }
     }
 

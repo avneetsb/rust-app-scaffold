@@ -40,6 +40,7 @@ REQUIRED_FILES=(
   "docs/SCAFFOLD_DEMO.md"
   "docs/SECURITY_AND_SECRETS.md"
   "docs/JOBS_AND_SCHEDULER.md"
+  "docs/ENGINEERING_GUIDELINES.md"
   "docs/factory/SOFTWARE_FACTORY.md"
   "docs/factory/HEXAGONAL_ARCHITECTURE.md"
   "docs/context/PROJECT_CONTEXT.md"
@@ -97,6 +98,7 @@ MERMAID_REQUIRED = [
     "docs/MIGRATION.md",
     "docs/CI_CD_SETUP.md",
     "docs/TESTING.md",
+    "docs/ENGINEERING_GUIDELINES.md",
 ]
 
 VALID_MERMAID_PREFIXES = (
@@ -133,10 +135,12 @@ for path in md_files:
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
 
-    if not any(line.startswith("# ") for line in lines):
-        errors.append(f"{rel}: missing top-level '# ' H1 heading")
-    if not any(line.startswith("## ") for line in lines):
-        errors.append(f"{rel}: missing at least one '## ' H2 section heading")
+    is_wiki_partial = rel in {"docs/wiki/_Sidebar.md", "docs/wiki/_Footer.md"}
+    if not is_wiki_partial:
+        if not any(line.startswith("# ") for line in lines):
+            errors.append(f"{rel}: missing top-level '# ' H1 heading")
+        if not any(line.startswith("## ") for line in lines):
+            errors.append(f"{rel}: missing at least one '## ' H2 section heading")
 
     # Track code fences and validate mermaid blocks
     in_fence = False

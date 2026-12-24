@@ -38,12 +38,14 @@ An architecture test (`env_example_covers_all_app_config_fields` in `crates/arch
 | **Data & Pools** | `DATABASE_URL`, `DB_POOL_*`, `REDIS_URL`, `REDIS_POOL_*`, `NATS_URL`, `NATS_POOL_SIZE`, `WRITE_POOL_*`, `ASYNC_POOL_MAX_CONCURRENCY` | All enforced by `crates/app-pools` |
 | **Auth & Secrets** | `OPENBAO_ADDR`, `OPENBAO_TOKEN`, `OWNER_USERNAME`, `OWNER_PASSWORD`, `OWNER_API_KEY`, `AUTH_SIGNING_KEY`, `AUTH_SESSION_TTL_SECS` | Production rejects all 5 default dev values |
 | **Storage & Notify** | `STORAGE_LOCAL_DIR`, `NOTIFY_NTFY_URL`, `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | `blobs_data` mounted at `/data/blobs` |
-| **Observability** | `OTEL_EXPORTER_OTLP_ENDPOINT` (empty in lean mode), `GRAFANA_ADMIN_PASSWORD`, `APP_LOG_*` | Enabled automatically by `make up-obs` |
+| **Observability** | `OTEL_EXPORTER_OTLP_ENDPOINT` (empty in lean mode), `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `APP_LOG_*` | Enabled automatically by `make up-obs` |
 
 ## Startup Validation Invariants
 
-- `db_pool_max_connections >= db_pool_min_connections > 0`
+- `0 < db_pool_min_connections <= db_pool_max_connections <= 64` (protects single-machine PG `max_connections=100`; default `16`)
+- `db_pool_connect_timeout_secs > 0`, `db_pool_acquire_timeout_secs > 0`, `redis_pool_timeout_secs > 0`, `redis_default_ttl_secs > 0`, `http_connect_timeout_secs > 0`, `http_request_timeout_secs > 0`
 - `redis_pool_max_size > 0`, `nats_pool_size > 0`
 - `app_log_buffer_lines > 0`, `async_pool_max_concurrency > 0`
 - `write_pool_channel_capacity > 0`, `write_pool_batch_size > 0`
 - `APP_ENV=production` rejects all default dev secrets (`OPENBAO_TOKEN`, `OWNER_PASSWORD`, `OWNER_API_KEY`, `AUTH_SIGNING_KEY`, and `DATABASE_URL` containing `change-me-in-openbao`).
+- Every `${VAR}` referenced in `compose.yaml` and every `AppConfig` field must appear in `.env.example` (enforced by `crates/arch-tests`).

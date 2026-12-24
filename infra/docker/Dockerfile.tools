@@ -11,13 +11,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN rustup component add rustfmt clippy \
     && cargo install --locked cargo-deny
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # Install CodeGraph (code intelligence & knowledge graph) inside container
+# hadolint ignore=DL3016
 RUN npm install -g @colbymchenry/codegraph || true
 
 # Install Beads (bd) issue/decision/task tracker inside container
 RUN curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash || true
 
 # Install lightweight config/doc linters
+# hadolint ignore=DL3013
 RUN pip3 install --no-cache-dir --break-system-packages yamllint sqlfluff || true
 
 CMD ["bash"]

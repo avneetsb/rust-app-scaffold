@@ -50,10 +50,8 @@ Follow [docs/factory/HEXAGONAL_ARCHITECTURE.md](docs/factory/HEXAGONAL_ARCHITECT
   `HEALTHCHECK`, `internal: true` network, `cap_drop: [ALL]`, `no-new-privileges:true`, log
   rotation, `stop_grace_period: 30s`, `app_http::shutdown_signal` (`SIGINT` + `SIGTERM`),
   zero committed secrets, `SecretString` redaction, and OpenBao KVv2 for runtime secrets.
-- **Structured Markdown & Mermaid Diagrams:** Every documentation file MUST use structured headings
-  (`#` + `##`), valid relative links, and balanced code fences; core architecture, lifecycle, API,
-  security, observability, jobs, migration, testing, and CI/CD docs MUST carry detailed Mermaid
-  diagrams (quoted node labels for parentheses/brackets). Enforced by `./scripts/check-docs.sh`.
+- **Structured Markdown, Mermaid Diagrams & Mandatory Docs Freshness:** Every documentation file MUST use structured headings (`#` + `##`), valid relative links, and balanced code fences; core docs (incl. `docs/ENGINEERING_GUIDELINES.md`) MUST carry detailed Mermaid diagrams (quoted node labels for parentheses/brackets). Whenever code, config, schema, or infra changes, **documentation MUST be updated in the same commit** — enforced automatically by `.githooks/pre-commit`, `./scripts/check-docs-freshness.sh`, and CI.
+- **Engineering Guidelines & Pitfall Rules:** Follow [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md) for caching (`get_or_load_json`, TTL jitter, `<= 1 MiB`), pooling (`DB_POOL_MAX_CONNECTIONS <= 64`, no raw clients), SQL transactions, config drift prevention, testing, refactoring, and benchmarking.
 
 ## 2. Enforced 18-Stage Agentic Development Lifecycle
 Every non-trivial change MUST progress through:

@@ -37,10 +37,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, type EmbedResponse, type HealthStatus, type ItemDto, type PlatformMeta } from "@/lib/api";
 
 export function App() {
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("theme") !== "light";
+    } catch {
+      return true;
+    }
+  });
   const [authedUser, setAuthedUser] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [loginUser, setLoginUser] = useState("owner");
+  const [loginUser, setLoginUser] = useState("");
   const [loginPass, setLoginPass] = useState("");
   const [meta, setMeta] = useState<PlatformMeta | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
@@ -67,6 +73,11 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
+    try {
+      localStorage.setItem("theme", dark ? "dark" : "light");
+    } catch {
+      // Ignore storage errors (private browsing / strict policies).
+    }
   }, [dark]);
 
   const refresh = useCallback(async () => {
@@ -215,6 +226,7 @@ export function App() {
                   id="login-user"
                   value={loginUser}
                   onChange={(e) => setLoginUser(e.target.value)}
+                  placeholder="OWNER_USERNAME from .env"
                   required
                 />
               </div>

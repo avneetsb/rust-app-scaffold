@@ -10,5 +10,6 @@ Follow [AGENTS.md](../AGENTS.md) for all architecture, lifecycle, pooling, docum
 - All HTTP endpoints MUST be OpenAPI 3.1 compliant via `utoipa` and `utoipa-axum`; run `make contracts` when routes change.
 - No `unwrap()`, `expect()`, or `panic!()` in production code; return `AppResult<T>` / `ApiError`.
 - Keep `.env.example` synced with `AppConfig` and sync local `.env` non-destructively via `cargo factory env-sync`.
-- Follow structured Markdown + Mermaid diagram standards enforced by `./scripts/check-docs.sh`; use `--profile obs` / `--profile llm` for optional stacks.
+- Follow [docs/ENGINEERING_GUIDELINES.md](../docs/ENGINEERING_GUIDELINES.md) (caching jitter/bounds, PG pool budget, SQL transactions, no raw `std::env::var` or UI `fetch()`).
+- Always update docs in the same commit as code/config/infra changes (enforced by `./scripts/check-docs-freshness.sh` + `.githooks/pre-commit`).
 - Research existing symbols via CodeGraph before writing new code; track tasks in Beads (`bd`).

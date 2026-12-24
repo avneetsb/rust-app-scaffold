@@ -9,6 +9,9 @@ default:
 bootstrap:
     ./scripts/bootstrap.sh
 
+install-hooks:
+    git config core.hooksPath .githooks && chmod +x .githooks/pre-commit && echo "[HOOKS OK] core.hooksPath set to .githooks"
+
 init-project project api="api-gateway" worker="event-worker" ml="ml-service" migrator="migrator" ui="ui" demo="scaffold-demo":
     ./scripts/init-project.sh --project "{{project}}" --api "{{api}}" --worker "{{worker}}" --ml "{{ml}}" --migrator "{{migrator}}" --ui "{{ui}}" --demo "{{demo}}"
 

@@ -55,10 +55,20 @@ scan_forbidden() {
 }
 
 scan_forbidden 'reqwest::Client::new\(' 'Direct reqwest::Client::new() forbidden; use app_pools::HttpClientPool'
+scan_forbidden 'reqwest::Client::builder\(' 'Direct reqwest::Client::builder() forbidden; use app_pools::HttpClientPool'
+scan_forbidden 'reqwest::get\(' 'Direct reqwest::get() forbidden; use app_pools::HttpClientPool'
+scan_forbidden 'reqwest::blocking::' 'Blocking reqwest forbidden inside async workspace; use app_pools::HttpClientPool'
 scan_forbidden 'Database::connect\(' 'Direct Database::connect() forbidden; use app_pools::DbPool'
+scan_forbidden 'PgPoolOptions::new\(' 'Direct PgPoolOptions::new() forbidden; use app_pools::DbPool'
 scan_forbidden 'async_nats::connect\(' 'Direct async_nats::connect() forbidden; use app_pools::QueuePool'
 scan_forbidden 'redis::Client::open\(' 'Direct redis::Client::open() forbidden; use app_pools::RedisPool'
+scan_forbidden 'deadpool_redis::Config::from_url\(' 'Direct deadpool_redis pool forbidden; use app_pools::RedisPool'
 scan_forbidden 'sqlx::PgPool::connect' 'Direct PgPool::connect forbidden; use app_pools::DbPool'
+
+# 3b. Ensure UI components use typed api.* client instead of raw fetch()
+if grep -rnE 'fetch\(' ui/src/components/*.tsx 2>/dev/null; then
+  fail "Raw fetch() forbidden in ui/src/components/*.tsx; use typed helpers in ui/src/lib/api.ts"
+fi
 
 # 4. Ensure services only depend on crates/* (never cross-import another service)
 if grep -rnE 'services/' services/*/Cargo.toml >/dev/null 2>&1; then

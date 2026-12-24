@@ -31,9 +31,7 @@ make bench                                 # Criterion benchmarks (crates/app-ml
 
 ## Testing Layers
 
-- **Unit tests:** Co-located in `crates/*` using in-memory fakes (`InMemoryCache`, `RecordingPublisher`, `InMemoryBlobStore`, `InMemoryJobStore`, `NoopNotifier`).
-- **Architecture & Sync tests (`crates/arch-tests`):** Enforces crate layering rules and guarantees `.env.example` covers every field of `AppConfig`.
-- **Policy gates (`scripts/check-*.sh`):** Enforces connection pooling, `observe_router`, non-empty structured Markdown, valid relative links, balanced code fences, and detailed Mermaid diagrams.
-- **Contract tests:** `cargo factory openapi-export` + CI `git diff --exit-code contracts/openapi/`.
-- **E2E verification:** `POST /demo/api/v1/demo/run-e2e` exercises OpenBao, PostgreSQL OLTP, time-series, Valkey cache, NATS JetStream, `app-ml`, and `LocalFsBlobStore` (`blobs_data`).
-- **Agent Evals (`evals/`):** Evaluates harness prompts and solo factory workflows.
+- **Unit tests:** Co-located in every `crates/app-*` library crate (enforced by `arch-tests::all_library_crates_contain_unit_tests`) using TTL-enforcing in-memory fakes (`InMemoryCache`, `RecordingPublisher`, `InMemoryBlobStore`, `InMemoryJobStore`, `RecordingNotifier`).
+- **Architecture & Sync tests (`crates/arch-tests`):** Enforces crate DAG purity, service wiring (`observe_router`, `require_auth`, `shutdown_signal`, `app_telemetry::init`), SQL safety, no raw `std::env::var`, no dangerous Redis commands, `publish = false`, registered reversible migrations, `AppConfig` & `compose.yaml` coverage in `.env.example`, and no raw UI `fetch()`.
+- **Policy gates (`scripts/check-*.sh`):** Enforces connection pooling, non-empty structured Markdown, valid relative links, balanced code fences, detailed Mermaid diagrams, and docs freshness (`scripts/check-docs-freshness.sh`).
+- **Benchmarks & E2E:** `cargo check --workspace --benches`, `POST /demo/api/v1/demo/run-e2e` (7 live steps incl. `local-blob-storage`), and `evals/`.
