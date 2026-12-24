@@ -15,7 +15,9 @@ RUN cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --no-create-home appuser
+    && useradd --system --uid 10001 --no-create-home appuser \
+    && mkdir -p /data/blobs \
+    && chown -R appuser:appuser /data/blobs
 COPY --from=builder /usr/local/bin/service /usr/local/bin/service
 USER appuser
 ENTRYPOINT ["/usr/local/bin/service"]

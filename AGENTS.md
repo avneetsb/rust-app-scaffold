@@ -35,10 +35,25 @@ Follow [docs/factory/HEXAGONAL_ARCHITECTURE.md](docs/factory/HEXAGONAL_ARCHITECT
 - **Dynamic Naming:** Never hardcode monorepo or microservice names in Docker containers, logs, or
   OpenAPI titles. Always configure via `PROJECT_NAME` and `<SERVICE>_NAME` (or `./scripts/init-project.sh`).
 - **Automatic Observability & Distributed Tracing:** Every HTTP microservice MUST wrap its Axum
-  router with `app_http::observe_router`, expose `/metrics`, export OTLP traces to Tempo via
-  `app_telemetry::init`, and register a scrape target in `infra/observability/prometheus/prometheus.yml`.
-- **Docker & Secret Standards:** Multi-stage non-root images, explicit `HEALTHCHECK`, `internal: true`
-  network, zero committed secrets, `SecretString` redaction, and OpenBao KVv2 for runtime secrets.
+  router with `app_http::observe_router` (which also enforces body limits, security headers, and
+  correlation IDs), expose `/metrics`, export OTLP traces via `app_telemetry::init` when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`--profile obs`), and register a scrape target in
+  `infra/observability/prometheus/prometheus.yml`.
+- **Solo Factory Platform Crates:** Always reuse `app-auth` (enforced on all `/api/*` routes in
+  all environments), `app-jobs` (durable background & scheduled jobs with stale-lock recovery),
+  `app-storage` (`BlobStore` / `LocalFsBlobStore` on `blobs_data`), `app-notify` (optional ntfy/webhook
+  alerts), and `app-resilience` (`RateLimiter`, `CircuitBreaker`, idempotency keys).
+- **Profiles & `.env` Sync:** Keep core runtime lean; observability runs via `--profile obs`
+  (`make up-obs`) and local LLM inference via `--profile llm` (`make up-llm`). Never edit `.env`
+  destructively — use `cargo factory env-sync` (and keep `AppConfig` synced with `.env.example`).
+- **Docker, Graceful Shutdown & Secret Standards:** Multi-stage non-root images, explicit
+  `HEALTHCHECK`, `internal: true` network, `cap_drop: [ALL]`, `no-new-privileges:true`, log
+  rotation, `stop_grace_period: 30s`, `app_http::shutdown_signal` (`SIGINT` + `SIGTERM`),
+  zero committed secrets, `SecretString` redaction, and OpenBao KVv2 for runtime secrets.
+- **Structured Markdown & Mermaid Diagrams:** Every documentation file MUST use structured headings
+  (`#` + `##`), valid relative links, and balanced code fences; core architecture, lifecycle, API,
+  security, observability, jobs, migration, testing, and CI/CD docs MUST carry detailed Mermaid
+  diagrams (quoted node labels for parentheses/brackets). Enforced by `./scripts/check-docs.sh`.
 
 ## 2. Enforced 18-Stage Agentic Development Lifecycle
 Every non-trivial change MUST progress through:
@@ -56,6 +71,7 @@ See [docs/lifecycle/AGENTIC_LIFECYCLE.md](docs/lifecycle/AGENTIC_LIFECYCLE.md).
 Before closing any bead or opening a PR:
 1. Run CodeGraph impact check to confirm zero redundancy and safe call-graph changes.
 2. Verify edge cases, graceful errors, async logging, performance, and accuracy.
-3. Run `./scripts/check-all.sh` (or `make check` inside the tools container).
-4. Update required docs/ADR/RFC/SPEC/CHANGELOG if contracts or architecture changed.
-5. Do not commit or push without explicit approval from the user or active workflow profile.
+3. Run `./scripts/check-all.sh` (or `make check` inside the tools container) and `cargo factory verify --json`.
+4. If HTTP contracts or `.env.example` changed, run `make contracts` (`openapi-export` + `codegen-ts`) and `make env-sync`.
+5. Update required docs (with Mermaid diagrams where required), ADR/RFC/SPEC/CHANGELOG, and `docs/context/PITFALLS_LEDGER.md` when fixing a novel bug.
+6. Do not commit or push without explicit approval from the user or active workflow profile.

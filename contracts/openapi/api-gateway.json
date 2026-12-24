@@ -428,7 +428,8 @@
           "event_worker",
           "ml_service",
           "migrator",
-          "ui"
+          "ui",
+          "scaffold_demo"
         ],
         "properties": {
           "api_gateway": {
@@ -441,6 +442,9 @@
             "type": "string"
           },
           "ml_service": {
+            "type": "string"
+          },
+          "scaffold_demo": {
             "type": "string"
           },
           "ui": {

@@ -1,27 +1,46 @@
 # Container-first Makefile — zero host toolchain dependencies required.
 COMPOSE := docker compose
 TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools
+FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
-.PHONY: help bootstrap init-project up up-obs up-llm up-dev down logs ps build fmt clippy test deny check arch docs bench export-db codegraph-init codegraph-status beads-ready beads-prime shell ui-check verify doctor snapshot undo
+.PHONY: help bootstrap init-project up up-obs up-llm up-dev down logs ps build \
+        fmt clippy test deny check arch docs bench export-db backup restore \
+        env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
+        codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
 
 help:
 	@echo "Container-first targets (only Docker required on host):"
-	@echo "  make bootstrap        Create .env if missing and start the full stack"
-	@echo "  make init-project     Rename monorepo & microservices (PROJECT=... API=... WORKER=... ML=... UI=...)"
-	@echo "  make up               Start production-like containerized stack"
-	@echo "  make up-dev           Start stack with dev overlay"
-	@echo "  make down             Stop stack (keeps volumes)"
+	@echo "  make bootstrap        Sync .env from .env.example and start the lean stack"
+	@echo "  make init-project     Rename monorepo & microservices (PROJECT=... API=... WORKER=... ML=... MIGRATOR=... UI=... DEMO=...)"
+	@echo "  make up               Start lean core containerized stack"
+	@echo "  make up-obs           Start stack + Prometheus/Grafana/Tempo/Alertmanager (--profile obs)"
+	@echo "  make up-llm           Start stack + optional local Ollama LLM (--profile llm)"
+	@echo "  make up-dev           Start stack with localhost inspection ports overlay"
+	@echo "  make down             Stop stack (keeps persistent volumes)"
 	@echo "  make logs             Follow service logs"
+	@echo "  make ps               List container status"
 	@echo "  make build            Build all container images"
+	@echo "  make env-sync         Non-destructively append missing .env.example keys into .env"
+	@echo "  make verify           Run compact Software Factory verifier (arch/docs/lifecycle/fmt/clippy/test)"
+	@echo "  make doctor           Run plain-English stack & .env health diagnosis"
+	@echo "  make snapshot         Create reversible Git + DB safety snapshot"
+	@echo "  make undo             Dry-run undo to latest snapshot (pass TAG=... APPLY=1 to apply)"
+	@echo "  make contracts        Export OpenAPI 3.1 specs & regenerate TypeScript client types"
+	@echo "  make refresh-context  Regenerate .context/repo-snapshot.md for agents"
+	@echo "  make visual-qa        Capture desktop & mobile UI screenshots via Playwright container"
+	@echo "  make ui-check         Run UI typecheck, lint, and build inside node:22-alpine"
+	@echo "  make backup           Create DB + blob-storage backup archive under backups/"
+	@echo "  make restore          Restore DB + blob-storage archive (ARCHIVE=backups/...)"
+	@echo "  make export-db        Export DB CSVs & pg_dump inside DB container"
+	@echo "  make remove-demo      Dry-run removal of throwaway Scaffold Demo (APPLY=1 to apply)"
 	@echo "  make fmt              Check Rust formatting inside tools container"
 	@echo "  make clippy           Run Clippy with -D warnings inside tools container"
 	@echo "  make deny             Run cargo-deny OSS license & advisory audit"
 	@echo "  make test             Run workspace tests inside tools container"
 	@echo "  make bench            Run Criterion benchmarks inside tools container"
-	@echo "  make arch             Enforce repo structure & connection-pooling rules"
-	@echo "  make docs             Enforce full required documentation suite"
-	@echo "  make check            Run all quality, license, arch, docs, and test gates"
-	@echo "  make export-db        Export DB tables to Parquet/CSV inside DB container"
+	@echo "  make arch             Enforce repo structure, pooling, observability & secret rules"
+	@echo "  make docs             Enforce required docs suite, links & Mermaid diagrams"
+	@echo "  make check            Run all quality, license, arch, docs, lifecycle & test gates"
 	@echo "  make codegraph-init   Build CodeGraph index inside tools container"
 	@echo "  make codegraph-status Show CodeGraph index status inside tools container"
 	@echo "  make beads-ready      List ready Beads issues inside tools container"
@@ -32,40 +51,19 @@ bootstrap:
 	./scripts/bootstrap.sh
 
 init-project:
-	./scripts/init-project.sh --project "$(PROJECT)" $(if $(API),--api "$(API)") $(if $(WORKER),--worker "$(WORKER)") $(if $(ML),--ml "$(ML)") $(if $(MIGRATOR),--migrator "$(MIGRATOR)") $(if $(UI),--ui "$(UI)")
+	./scripts/init-project.sh --project "$(PROJECT)" $(if $(API),--api "$(API)") $(if $(WORKER),--worker "$(WORKER)") $(if $(ML),--ml "$(ML)") $(if $(MIGRATOR),--migrator "$(MIGRATOR)") $(if $(UI),--ui "$(UI)") $(if $(DEMO),--demo "$(DEMO)")
 
 ui-check:
-	docker run --rm -v "$(PWD)/ui:/app" -w /app node:22-alpine sh -c "npm install --no-audit --no-fund && npm run typecheck && npm run lint && npm run build"
+	docker run --rm -v "$(PWD)/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm run build"
 
 up:
 	$(COMPOSE) up -d --build
 
 up-obs:
-	$(COMPOSE) --profile obs up -d --build
+	OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318/v1/traces $(COMPOSE) --profile obs up -d --build
 
 up-llm:
 	$(COMPOSE) -f compose.yaml -f compose.llm.yaml --profile llm up -d
-
-verify:
-	cargo factory verify
-
-doctor:
-	cargo factory doctor
-
-snapshot:
-	cargo factory snapshot
-
-undo:
-	cargo factory undo
-
-contracts:
-	cargo factory openapi-export && cargo factory codegen-ts
-
-backup:
-	./scripts/backup.sh
-
-restore:
-	./scripts/restore.sh "$(ARCHIVE)"
 
 up-dev:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up -d --build
@@ -81,6 +79,39 @@ ps:
 
 build:
 	$(COMPOSE) build
+
+env-sync:
+	$(FACTORY) env-sync
+
+verify:
+	$(FACTORY) verify
+
+doctor:
+	$(FACTORY) doctor
+
+snapshot:
+	$(FACTORY) snapshot
+
+undo:
+	$(FACTORY) undo $(if $(TAG),--tag "$(TAG)") $(if $(filter 1 true yes,$(APPLY)),--apply)
+
+contracts:
+	$(FACTORY) openapi-export && $(FACTORY) codegen-ts
+
+refresh-context:
+	./scripts/refresh-context.sh
+
+visual-qa:
+	./scripts/visual-qa.sh
+
+backup:
+	./scripts/backup.sh
+
+restore:
+	./scripts/restore.sh "$(ARCHIVE)"
+
+remove-demo:
+	./scripts/remove-demo.sh $(if $(filter 1 true yes,$(APPLY)),--apply,--dry-run)
 
 fmt:
 	$(TOOLS) cargo fmt --all -- --check

@@ -28,37 +28,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
-interface DemoStepResult {
-  component: string;
-  ok: boolean;
-  latency_ms: number;
-  detail: string;
-}
-
-interface DemoE2eResponse {
-  service: string;
-  correlation_id: string;
-  all_passed: boolean;
-  total_ms: number;
-  steps: DemoStepResult[];
-}
-
-interface JobDto {
-  id: string;
-  name: string;
-  kind: string;
-  status: string;
-  schedule: string;
-  progress_pct: number;
-  progress_message: string;
-  attempts: number;
-  max_attempts: number;
-  cancel_requested: boolean;
-  last_error: string | null;
-  next_run_at: string | null;
-  last_run_at: string | null;
-}
+import {
+  api,
+  type CreateJobPayload,
+  type DemoE2eResponse,
+  type JobDto,
+} from "@/lib/api";
 
 const ACCENTS = [
   {
@@ -101,8 +76,7 @@ export function ScaffoldDemoView({
 
   const loadJobs = useCallback(async () => {
     try {
-      const res = await fetch("/demo/api/v1/demo/jobs");
-      if (res.ok) setJobs((await res.json()) as JobDto[]);
+      setJobs(await api.demoListJobs());
     } catch {
       // keep silent during background polling
     }
@@ -118,9 +92,7 @@ export function ScaffoldDemoView({
     setRunning(true);
     setError(null);
     try {
-      const res = await fetch("/demo/api/v1/demo/run-e2e", { method: "POST" });
-      if (!res.ok) throw new Error(`Demo endpoint failed (${res.status})`);
-      setReport((await res.json()) as DemoE2eResponse);
+      setReport(await api.demoRunE2e());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to run Scaffold Demo");
     } finally {
@@ -130,7 +102,7 @@ export function ScaffoldDemoView({
 
   const enqueueJob = async (kind: "long" | "interval" | "cron") => {
     setError(null);
-    const body =
+    const body: CreateJobPayload =
       kind === "long"
         ? {
             name: "Demo Long Task (5 steps)",
@@ -154,12 +126,7 @@ export function ScaffoldDemoView({
               payload: {},
             };
     try {
-      const res = await fetch("/demo/api/v1/demo/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) throw new Error(`Failed to enqueue job (${res.status})`);
+      await api.demoCreateJob(body);
       await loadJobs();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Job enqueue failed");
@@ -169,7 +136,7 @@ export function ScaffoldDemoView({
   const cancelJob = async (id: string) => {
     setError(null);
     try {
-      await fetch(`/demo/api/v1/demo/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+      await api.demoCancelJob(id);
       await loadJobs();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Cancel failed");
@@ -179,12 +146,7 @@ export function ScaffoldDemoView({
   const toggleAlert = async (next: boolean) => {
     setError(null);
     try {
-      const res = await fetch("/demo/api/v1/demo/alert", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active: next }),
-      });
-      if (!res.ok) throw new Error(`Alert toggle failed (${res.status})`);
+      await api.demoSetAlert(next);
       setAlertActive(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to toggle demo alert");

@@ -1,5 +1,7 @@
 # Historical Decision Ledger
 
+## Decision Index
+
 Compact chronological index of *why* architectural decisions were made. Always read this before proposing structural changes so resolved decisions are not accidentally revisited.
 
 | ID | Date | Decision | Rationale | Status |
@@ -16,3 +18,5 @@ Compact chronological index of *why* architectural decisions were made. Always r
 | `MILESTONE-04` | 2026-12-24 | OpenBao `disable_mlock` removed; `\COPY (SELECT ...)` for partitioned tables | Fixes caught during live Docker E2E verification | Active |
 | `MILESTONE-05` | 2026-12-24 | `crates/app-jobs` hexagonal background & cron job engine | Durable long-running/scheduled jobs with `FOR UPDATE SKIP LOCKED`, progress, retries, cancel | Active |
 | `MILESTONE-06` | 2026-12-24 | Risk-tiered Software Factory (`refresh-context.sh`, `new-feature.sh`) | Full current + historical context without unnecessary gates | Active |
+| `MILESTONE-07` | 2026-12-24 | Solo Autonomous Software Factory Phases 1–4 | Opt-in `--profile obs` & `--profile llm`, enforced `app-auth` on `/api/*`, `app-storage`, `app-notify`, `app-resilience`, `cargo factory`, `arch-tests`, OpenAPI/TS codegen, Factory Studio UI | Active |
+| `MILESTONE-08` | 2026-12-24 | Resilience, Sync & Flagship Docs Hardening | Non-destructive `env-sync`, `AppConfig` vs `.env.example` test, `SIGTERM` shutdown, JetStream DLQ routing, stale job recovery, transactional batches, login rate limit, `blobs_data` backups, container hardening, Mermaid-validated docs | Active |

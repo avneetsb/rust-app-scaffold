@@ -37,21 +37,49 @@ jobs:
       - name: Clippy Lint Gate
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Unit & Integration Tests
+      - name: Unit & Architecture Tests
         run: cargo test --workspace --all-targets
+
+      - name: OpenAPI Contract Drift Check
+        run: |
+          cargo factory openapi-export
+          git diff --exit-code contracts/openapi/
 
       - name: OSS License & Advisory Audit (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans licenses sources
 
+  ui-build:
+    name: UI Typecheck, Lint, Build & Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install, Typecheck, Lint & Build UI
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm run build
+
+      - name: Build UI Container Image
+        run: docker build -t rust-app-scaffold/ui:ci ./ui
+
   docker-build:
     name: Container Build Verification
     runs-on: ubuntu-latest
-    needs: checks
+    needs: [checks, ui-build]
     strategy:
       matrix:
-        service: [api-gateway, event-worker, ml-service, migrator]
+        service: [api-gateway, event-worker, ml-service, migrator, scaffold-demo]
     steps:
       - uses: actions/checkout@v4
 

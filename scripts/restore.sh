@@ -7,6 +7,16 @@ if [[ $# -lt 1 ]]; then
   exit 1
 fi
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT_DIR}"
+
+if [[ -f .env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .env
+  set +a
+fi
+
 ARCHIVE="$1"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -20,4 +30,14 @@ else
 fi
 
 docker compose exec -T db pg_restore -U "${POSTGRES_USER:-app}" -d "${POSTGRES_DB:-appdb}" --clean --if-exists < "${WORK_DIR}/appdb.dump"
-echo "[RESTORE OK] Restored database from ${ARCHIVE}"
+
+PROJ="${PROJECT_NAME:-rust-app-scaffold}"
+BLOBS_VOL="${PROJ}_blobs_data"
+if [[ -f "${WORK_DIR}/blobs.tar.gz" ]]; then
+  docker volume create "${BLOBS_VOL}" >/dev/null
+  docker run --rm -v "${BLOBS_VOL}:/data" -v "${WORK_DIR}:/backup:ro" alpine \
+    sh -c "rm -rf /data/* && tar -xzf /backup/blobs.tar.gz -C /data"
+  echo "[RESTORE OK] Restored database and blobs volume '${BLOBS_VOL}' from ${ARCHIVE}"
+else
+  echo "[RESTORE OK] Restored database from ${ARCHIVE} (no blobs.tar.gz in archive)"
+fi

@@ -22,6 +22,7 @@ app-jobs.workspace = true
 app-ml.workspace = true
 app-pools.workspace = true
 app-secrets.workspace = true
+app-storage.workspace = true
 app-telemetry.workspace = true
 async-trait.workspace = true
 axum.workspace = true

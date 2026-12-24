@@ -212,6 +212,7 @@ dependencies = [
  "app-events",
  "app-http",
  "app-pools",
+ "app-resilience",
  "app-secrets",
  "app-telemetry",
  "axum",
@@ -314,6 +315,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "serde",
+ "tokio",
  "tracing",
  "utoipa",
  "uuid",
@@ -3337,12 +3339,11 @@ dependencies = [
  "app-pools",
  "app-telemetry",
  "axum",
- "chrono",
  "futures",
+ "metrics",
  "serde_json",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -6785,6 +6786,7 @@ dependencies = [
  "app-ml",
  "app-pools",
  "app-secrets",
+ "app-storage",
  "app-telemetry",
  "async-trait",
  "axum",

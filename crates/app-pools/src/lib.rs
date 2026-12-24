@@ -31,7 +31,7 @@ pub struct DbPool {
 }
 
 impl DbPool {
-    /// Connect and initialize a bounded PostgreSQL pool from [`AppConfig`].
+    /// Connect and initialize a bounded PostgreSQL pool from [`AppConfig`] with startup retries.
     pub async fn connect(config: &AppConfig) -> AppResult<Self> {
         let mut opts = ConnectOptions::new(config.database_url.clone());
         opts.max_connections(config.db_pool_max_connections)
@@ -42,19 +42,34 @@ impl DbPool {
             .max_lifetime(Duration::from_secs(config.db_pool_max_lifetime_secs))
             .sqlx_logging(false);
 
-        let conn = Database::connect(opts)
-            .await
-            .map_err(|e| AppError::Database(format!("pool connect failed: {e}")))?;
-
-        tracing::info!(
-            max_connections = config.db_pool_max_connections,
-            min_connections = config.db_pool_min_connections,
-            "database pool initialized"
-        );
-        Ok(Self {
-            conn,
-            max_connections: config.db_pool_max_connections,
-        })
+        let mut last_err = String::new();
+        for attempt in 1..=3_u64 {
+            match Database::connect(opts.clone()).await {
+                Ok(conn) => {
+                    tracing::info!(
+                        max_connections = config.db_pool_max_connections,
+                        min_connections = config.db_pool_min_connections,
+                        attempt,
+                        "database pool initialized"
+                    );
+                    return Ok(Self {
+                        conn,
+                        max_connections: config.db_pool_max_connections,
+                    });
+                }
+                Err(err) => {
+                    last_err = err.to_string();
+                    if attempt < 3 {
+                        let backoff_ms = 500 * attempt;
+                        tracing::warn!(attempt, backoff_ms, error = %err, "database connect failed; retrying");
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                }
+            }
+        }
+        Err(AppError::Database(format!(
+            "pool connect failed after 3 attempts: {last_err}"
+        )))
     }
 
     /// Borrow the pooled [`DatabaseConnection`].
@@ -149,8 +164,10 @@ impl HttpClientPool {
         if let Some(proxy_url) = config.egress_proxy_url.as_deref()
             && !proxy_url.trim().is_empty()
         {
+            let internal_hosts = "openbao,api-gateway,ml-service,scaffold-demo,event-worker,tempo,prometheus,alertmanager,ui,db,redis,nats,localhost,127.0.0.1";
             let proxy = reqwest::Proxy::all(proxy_url)
-                .map_err(|e| AppError::Config(format!("invalid egress proxy url: {e}")))?;
+                .map_err(|e| AppError::Config(format!("invalid egress proxy url: {e}")))?
+                .no_proxy(reqwest::NoProxy::from_string(internal_hosts));
             builder = builder.proxy(proxy);
             proxied = true;
         }
@@ -188,13 +205,33 @@ pub struct QueuePool {
 }
 
 impl QueuePool {
-    /// Open `nats_pool_size` managed connections to NATS JetStream.
+    /// Open `nats_pool_size` managed connections to NATS JetStream with startup retries.
     pub async fn connect(config: &AppConfig) -> AppResult<Self> {
         let mut clients = Vec::with_capacity(config.nats_pool_size);
         for idx in 0..config.nats_pool_size {
-            let client = async_nats::connect(&config.nats_url)
-                .await
-                .map_err(|e| AppError::Queue(format!("nats connection {idx} failed: {e}")))?;
+            let mut connected = None;
+            let mut last_err = String::new();
+            for attempt in 1..=3_u64 {
+                match async_nats::connect(&config.nats_url).await {
+                    Ok(client) => {
+                        connected = Some(client);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = err.to_string();
+                        if attempt < 3 {
+                            let backoff_ms = 500 * attempt;
+                            tracing::warn!(idx, attempt, backoff_ms, error = %err, "nats connect failed; retrying");
+                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        }
+                    }
+                }
+            }
+            let client = connected.ok_or_else(|| {
+                AppError::Queue(format!(
+                    "nats connection {idx} failed after 3 attempts: {last_err}"
+                ))
+            })?;
             clients.push(client);
         }
         tracing::info!(pool_size = clients.len(), "nats queue pool initialized");
@@ -394,5 +431,13 @@ mod tests {
         assert!(pool.shutdown().await.is_ok());
         let values = flushed.lock().map(|g| g.clone()).unwrap_or_default();
         assert_eq!(values, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn http_client_pool_builds_with_egress_proxy_and_no_proxy() {
+        let mut cfg = AppConfig::from_env().expect("default config");
+        cfg.egress_proxy_url = Some("http://egress:3128".to_string());
+        let pool = HttpClientPool::build(&cfg).expect("http pool builds");
+        assert!(pool.is_proxied());
     }
 }

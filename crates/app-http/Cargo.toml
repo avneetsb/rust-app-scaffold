@@ -12,6 +12,7 @@ axum.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 serde.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true

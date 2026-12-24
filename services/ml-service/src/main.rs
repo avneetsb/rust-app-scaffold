@@ -132,10 +132,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&config.ml_service_bind).await?;
     tracing::info!(bind = %config.ml_service_bind, "ml-service listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("shutdown signal received for ml-service");
-        })
+        .with_graceful_shutdown(app_http::shutdown_signal(service_name.clone()))
         .await?;
     Ok(())
 }

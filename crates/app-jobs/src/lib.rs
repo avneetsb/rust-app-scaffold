@@ -286,6 +286,8 @@ pub trait JobStore: Send + Sync {
     ) -> AppResult<()>;
     /// Mark a job cancelled cooperatively.
     async fn request_cancel(&self, id: Uuid) -> AppResult<bool>;
+    /// Recover jobs stuck in `running` longer than `stale_before` (e.g. after worker crash).
+    async fn recover_stale_running(&self, stale_before: DateTime<Utc>) -> AppResult<u64>;
     /// Insert the opening `running` record for an attempt.
     async fn start_run(&self, job_id: Uuid, attempt: i32) -> AppResult<Uuid>;
     /// List recent execution runs for a job.
@@ -407,18 +409,50 @@ impl JobEngine {
         Ok(count)
     }
 
-    /// Spawn a background polling loop until the process terminates.
+    /// Recover jobs stuck in `running` longer than `stale_timeout`.
+    pub async fn recover_stale(&self, stale_timeout: Duration) -> AppResult<u64> {
+        let delta = i64::try_from(stale_timeout.as_secs()).unwrap_or(300);
+        let cutoff = Utc::now() - ChronoDuration::seconds(delta);
+        let count = self.store.recover_stale_running(cutoff).await?;
+        if count > 0 {
+            tracing::warn!(recovered = count, "recovered stale running background jobs");
+        }
+        Ok(count)
+    }
+
+    /// Spawn a background polling loop that recovers stale jobs and shuts down cleanly on signal.
     pub fn spawn_scheduler(
         self,
         poll_interval: Duration,
         max_batch: u64,
+        stale_timeout: Duration,
+        mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
+            if let Err(err) = self.recover_stale(stale_timeout).await {
+                tracing::error!(error = %err, "initial stale job recovery failed");
+            }
             let mut interval = tokio::time::interval(poll_interval);
+            let mut ticks: u64 = 0;
             loop {
-                interval.tick().await;
-                if let Err(err) = self.poll_once(max_batch).await {
-                    tracing::error!(error = %err, "job scheduler poll cycle failed");
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            tracing::info!("job scheduler received shutdown signal");
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {
+                        ticks = ticks.wrapping_add(1);
+                        if ticks.is_multiple_of(30)
+                            && let Err(err) = self.recover_stale(stale_timeout).await
+                        {
+                            tracing::error!(error = %err, "periodic stale job recovery failed");
+                        }
+                        if let Err(err) = self.poll_once(max_batch).await {
+                            tracing::error!(error = %err, "job scheduler poll cycle failed");
+                        }
+                    }
                 }
             }
         })
@@ -834,6 +868,30 @@ impl JobStore for SeaOrmJobStore {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn recover_stale_running(&self, stale_before: DateTime<Utc>) -> AppResult<u64> {
+        let backend = self.db.conn().get_database_backend();
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            r#"
+            UPDATE background_jobs
+            SET status = CASE WHEN attempts + 1 < max_attempts THEN 'pending' ELSE 'failed' END,
+                attempts = attempts + 1,
+                last_error = 'recovered stale running job after worker restart',
+                next_run_at = CASE WHEN attempts + 1 < max_attempts THEN NOW() ELSE NULL END,
+                updated_at = NOW()
+            WHERE status = 'running' AND updated_at < $1
+            "#,
+            [stale_before.into()],
+        );
+        let res = self
+            .db
+            .conn()
+            .execute_raw(stmt)
+            .await
+            .map_err(|e| AppError::Database(format!("recover stale jobs failed: {e}")))?;
+        Ok(res.rows_affected())
+    }
+
     async fn start_run(&self, job_id: Uuid, attempt: i32) -> AppResult<Uuid> {
         let id = Uuid::now_v7();
         let backend = self.db.conn().get_database_backend();
@@ -1009,6 +1067,29 @@ impl JobStore for InMemoryJobStore {
         Ok(false)
     }
 
+    async fn recover_stale_running(&self, stale_before: DateTime<Utc>) -> AppResult<u64> {
+        let mut guard = self.jobs.write().await;
+        let mut recovered = 0_u64;
+        let now = Utc::now();
+        for job in guard.values_mut() {
+            if job.status == JobStatus::Running && job.updated_at < stale_before {
+                job.attempts += 1;
+                job.last_error =
+                    Some("recovered stale running job after worker restart".to_string());
+                if job.attempts < job.max_attempts {
+                    job.status = JobStatus::Pending;
+                    job.next_run_at = Some(now);
+                } else {
+                    job.status = JobStatus::Failed;
+                    job.next_run_at = None;
+                }
+                job.updated_at = now;
+                recovered += 1;
+            }
+        }
+        Ok(recovered)
+    }
+
     async fn start_run(&self, job_id: Uuid, attempt: i32) -> AppResult<Uuid> {
         let id = Uuid::now_v7();
         self.runs.write().await.push(JobRunRecord {
@@ -1103,5 +1184,47 @@ mod tests {
                 .next_run_after(now)
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn recovers_stale_running_jobs_and_shuts_down_cleanly() {
+        let store = Arc::new(InMemoryJobStore::default());
+        let mut registry = JobRegistry::new();
+        registry.register(Arc::new(DummyHandler));
+        let engine = JobEngine::new(store.clone(), Arc::new(registry), AsyncTaskPool::new(2));
+
+        let job = engine
+            .enqueue(JobSpec {
+                name: "stale-test".into(),
+                kind: "demo.echo".into(),
+                schedule: JobSchedule::Once,
+                payload: serde_json::json!({}),
+                max_attempts: 3,
+            })
+            .await
+            .expect("enqueue");
+
+        // Simulate crash mid-run with stale timestamp
+        {
+            let mut guard = store.jobs.write().await;
+            if let Some(j) = guard.get_mut(&job.id) {
+                j.status = JobStatus::Running;
+                j.updated_at = Utc::now() - ChronoDuration::seconds(600);
+            }
+        }
+
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let handle = engine.clone().spawn_scheduler(
+            Duration::from_millis(20),
+            5,
+            Duration::from_secs(60),
+            rx,
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = tx.send(true);
+        assert!(handle.await.is_ok());
+
+        let recovered = engine.get(job.id).await.ok().flatten().expect("exists");
+        assert_eq!(recovered.status, JobStatus::Succeeded);
     }
 }

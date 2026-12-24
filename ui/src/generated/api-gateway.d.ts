@@ -180,6 +180,7 @@ export interface components {
             event_worker: string;
             migrator: string;
             ml_service: string;
+            scaffold_demo: string;
             ui: string;
         };
     };

@@ -16,6 +16,7 @@ export interface ServiceNames {
   ml_service: string;
   migrator: string;
   ui: string;
+  scaffold_demo: string;
 }
 
 export interface PlatformMeta {
@@ -56,6 +57,49 @@ export interface AuthStatus {
   subject: string;
   method: string;
 }
+
+// DEMO_BEGIN
+export interface DemoStepResult {
+  component: string;
+  ok: boolean;
+  latency_ms: number;
+  detail: string;
+}
+
+export interface DemoE2eResponse {
+  service: string;
+  correlation_id: string;
+  all_passed: boolean;
+  total_ms: number;
+  steps: DemoStepResult[];
+}
+
+export interface JobDto {
+  id: string;
+  name: string;
+  kind: string;
+  status: string;
+  schedule: string;
+  progress_pct: number;
+  progress_message: string;
+  attempts: number;
+  max_attempts: number;
+  cancel_requested: boolean;
+  last_error: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+}
+
+export interface CreateJobPayload {
+  name: string;
+  kind: string;
+  schedule_type: "once" | "interval" | "cron";
+  interval_secs?: number;
+  cron_expr?: string;
+  payload?: Record<string, unknown>;
+  max_attempts?: number;
+}
+// DEMO_END
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -110,4 +154,26 @@ export const api = {
   openApi: (path: "/openapi.json" | "/openapi/ml.json") =>
     requestJson<Record<string, unknown>>(path),
   metricsText: async () => (await fetch("/metrics")).text(),
+  // DEMO_BEGIN
+  demoRunE2e: () => requestJson<DemoE2eResponse>("/demo/api/v1/demo/run-e2e", { method: "POST" }),
+  demoListJobs: () => requestJson<JobDto[]>("/demo/api/v1/demo/jobs"),
+  demoCreateJob: (payload: CreateJobPayload) =>
+    requestJson<JobDto>("/demo/api/v1/demo/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  demoCancelJob: (id: string) =>
+    requestJson<{ id: string; cancelled: boolean }>(
+      `/demo/api/v1/demo/jobs/${encodeURIComponent(id)}/cancel`,
+      { method: "POST" },
+    ),
+  demoSetAlert: (active: boolean) =>
+    requestJson<{ alert_name: string; active: boolean; gauge_value: number }>(
+      "/demo/api/v1/demo/alert",
+      {
+        method: "POST",
+        body: JSON.stringify({ active }),
+      },
+    ),
+  // DEMO_END
 };

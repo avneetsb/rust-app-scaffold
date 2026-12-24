@@ -8,6 +8,7 @@ use app_db::ItemRepository;
 use app_events::{EventPublisher, JetStreamPublisher, publish_event, subjects};
 use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metrics};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
+use app_resilience::RateLimiter;
 use app_secrets::OpenBaoClient;
 use axum::{
     Extension, Json, Router,
@@ -36,6 +37,7 @@ struct AppState {
     cache: Arc<dyn CacheStore>,
     events: Arc<dyn EventPublisher>,
     secrets: OpenBaoClient,
+    login_limiter: RateLimiter,
     async_pool: AsyncTaskPool,
     metrics: PrometheusHandle,
 }
@@ -93,6 +95,7 @@ struct ServiceNamesDto {
     ml_service: String,
     migrator: String,
     ui: String,
+    scaffold_demo: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -181,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
         cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
         events: Arc::new(publisher),
         secrets: OpenBaoClient::new(&config, http),
+        login_limiter: RateLimiter::new(10, std::time::Duration::from_secs(60)),
         async_pool: AsyncTaskPool::new(config.async_pool_max_concurrency),
         metrics: _log_guard.metrics.clone(),
     };
@@ -221,7 +225,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&config.api_gateway_bind).await?;
     tracing::info!(bind = %config.api_gateway_bind, "api-gateway listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(app_http::shutdown_signal(service_name.clone()))
         .await?;
     Ok(())
 }
@@ -278,6 +282,7 @@ async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    state.login_limiter.check(&req.username).await?;
     let (token, principal) = state.auth.login(&req.username, &req.password)?;
     let cookie = format!(
         "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
@@ -340,6 +345,7 @@ async fn platform_meta(State(state): State<AppState>) -> Json<PlatformMetaDto> {
             ml_service: state.config.ml_service_name.clone(),
             migrator: state.config.migrator_name.clone(),
             ui: state.config.ui_name.clone(),
+            scaffold_demo: state.config.scaffold_demo_name.clone(),
         },
     })
 }
@@ -493,9 +499,4 @@ async fn delete_item(
     }
     let _ = state.cache.del(&format!("item:{id}")).await;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    tracing::info!("shutdown signal received for api-gateway");
 }

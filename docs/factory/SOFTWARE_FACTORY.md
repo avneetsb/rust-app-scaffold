@@ -1,27 +1,56 @@
-# Software Factory Guide (Non-Technical Friendly, Engineering-Grade Output)
+# Software Factory Guide (Solo Autonomous Operator)
 
-This repository is designed to operate as an **autonomous Software Factory**: a non-technical builder can describe an outcome in plain English, and any supported coding agent (Pi, Codex, Claude Code, Antigravity, GitHub Copilot) delivers tested, observable, scalable, well-documented software while preserving full current and historical context.
+This repository operates as a **Solo Autonomous Software Factory**: a single non-technical builder describes an outcome in plain English, and local or low-cost coding agents (Pi, Codex, Claude Code, Antigravity, GitHub Copilot, DeepSeek Harness, OpenHands) deliver tested, authenticated, observable, durable, well-documented software while preserving full current and historical context.
+
+## Autonomous Delivery Loop
+
+```mermaid
+flowchart LR
+  Idea["Plain-English Request"] --> Tier{"Risk Tier Classifier"}
+  Tier -- "Tier 1: Fast" --> Ctx["cargo factory context (--budget 4000)"]
+  Tier -- "Tier 2: Standard" --> Ctx
+  Tier -- "Tier 3: Architectural" --> Spec["RFC + SPEC + ADR"]
+  Spec --> Ctx
+  Ctx --> Cards["Read .agent/cards/*.md + PITFALLS_LEDGER"]
+  Cards --> Build["Scaffold / Edit (crates/* -> services/*)"]
+  Build --> Policy["./scripts/policy-proxy.sh"]
+  Policy --> Verify["cargo factory verify --json"]
+  Verify -- "fail" --> Fix["Repair Using Structured Diagnostics"]
+  Fix --> Policy
+  Verify -- "pass" --> Contracts["make contracts & make env-sync"]
+  Contracts --> Ship["Backup / Deploy / Notify Owner"]
+```
 
 ## Risk-Tiered Fast Tracks (All 18 Stages, Zero Unnecessary Gates)
 
-Every request maps to the lightest tier that preserves correctness and architecture:
-
 | Tier | Example Change | Required Stages (Lightweight vs Full) |
 |------|----------------|----------------------------------------|
-| **Tier 1 — Fast Track** | Typo, copy tweak, small bugfix, config tune | `intake → research (CodeGraph) → build → test → verify → close` (auto-collapses RFC/SPEC/prototype/benchmark!) |
-| **Tier 2 — Standard Feature** | New API endpoint, UI screen, background job | Full 18 stages using lightweight inline Bead notes; RFC/SPEC required only if contracts change |
+| **Tier 1 — Fast Track** | Typo, copy tweak, small bugfix, config tune | `intake -> research (CodeGraph) -> build -> test -> verify -> close` |
+| **Tier 2 — Standard Feature** | New API endpoint, UI screen, background job | Full 18 stages using lightweight inline Bead notes; contracts regenerated via `make contracts` |
 | **Tier 3 — Architectural** | New microservice, DB engine change, auth/security model | Full 18 stages with written RFC, SPEC, ADR, prototype spike, benchmark, and explicit review |
 
 ## Keeping Context Fresh Without Token Bloat
-Every agent starts any session by reading just **three tiny files**:
+
+Every agent starts a session by reading compact, high-signal artifacts:
 1. [AGENTS.md](../../AGENTS.md) — non-negotiable rules.
 2. [PROJECT_CONTEXT.md](../context/PROJECT_CONTEXT.md) — live map of crates, services, DB, routes, and metrics.
 3. [DECISION_LEDGER.md](../context/DECISION_LEDGER.md) — compact history of *why* decisions were made.
+4. [PITFALLS_LEDGER.md](../context/PITFALLS_LEDGER.md) — previously solved bugs so agents never repeat them.
+5. Task recipes in `.agent/cards/*.md` (`add-endpoint`, `add-entity`, `add-job`, `add-ui-component`, `fix-clippy`, `safe-migration`).
 
-Run `./scripts/refresh-context.sh` (or `make refresh-context`) after structural changes to regenerate `.context/repo-snapshot.md` automatically.
+## Factory CLI (`crates/xtask`)
 
-## Plain-English Feature Intake
-```bash
-./scripts/new-feature.sh "Add CSV invoice export scheduled every night" --tier standard
-```
-This prepares a structured starter prompt and optional RFC/SPEC stub without slowing down delivery.
+| Command | Description |
+|---------|-------------|
+| `cargo factory context --task "<goal>" --budget 4000` | Emit token-budgeted context bundle |
+| `cargo factory env-sync [--check] [--require-env]` | Non-destructively sync `.env` from `.env.example` |
+| `cargo factory openapi-export` | Dump OpenAPI 3.1 JSON snapshots into `contracts/openapi/` |
+| `cargo factory codegen-ts` | Generate TypeScript types in `ui/src/generated/*.d.ts` |
+| `cargo factory scaffold-job <name>` | Scaffold a hexagonal `JobHandler` |
+| `cargo factory scaffold-entity <name>` | Scaffold SeaORM entity + migration stub |
+| `cargo factory verify --json` | Machine-readable gate summary for agents |
+| `cargo factory doctor` | Check Docker, containers, `.env` drift, and contracts |
+
+## Harness Profiles & Local LLM Mode
+
+Ready-to-use harness configs live in `.harnesses/{pi,deepseek,openhands}/`. Launch optional local Ollama inference via `make up-llm` (`compose.llm.yaml`, `--profile llm`) and manage the stack visually in the **Factory Studio** tab of the UI Console.

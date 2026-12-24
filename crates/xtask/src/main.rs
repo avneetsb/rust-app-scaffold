@@ -101,6 +101,15 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Non-destructively sync missing active keys from .env.example into .env.
+    EnvSync {
+        /// Check for drift without modifying .env (exits non-zero when keys are missing).
+        #[arg(long)]
+        check: bool,
+        /// With --check, fail if .env does not exist (default allows missing .env in CI).
+        #[arg(long)]
+        require_env: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -148,6 +157,7 @@ fn main() -> Result<()> {
             fields,
             dry_run,
         } => cmd_scaffold_entity(&root, &name, &fields, dry_run),
+        Commands::EnvSync { check, require_env } => cmd_env_sync(&root, check, require_env),
     }
 }
 
@@ -517,15 +527,25 @@ fn cmd_doctor(root: &Path) -> Result<()> {
         }
     );
 
-    let env_ok = root.join(".env").exists();
-    println!(
-        "2. Environment   : {}",
-        if env_ok {
-            "OK (.env present)"
+    let env_path = root.join(".env");
+    let example_path = root.join(".env.example");
+    if env_path.exists() {
+        let missing = compute_missing_env_entries(&example_path, &env_path)?;
+        if missing.is_empty() {
+            println!("2. Environment   : OK (.env present and synced with .env.example)");
         } else {
-            "MISSING .env -> Run `cp .env.example .env` or `make bootstrap`"
+            let keys: Vec<String> = missing.iter().map(|(k, _)| k.clone()).collect();
+            println!(
+                "2. Environment   : DRIFT ({} missing key(s) vs .env.example: {}) -> Run `cargo factory env-sync`",
+                keys.len(),
+                keys.join(", ")
+            );
         }
-    );
+    } else {
+        println!(
+            "2. Environment   : MISSING .env -> Run `cargo factory env-sync` or `make bootstrap`"
+        );
+    }
 
     let compose_ok = Command::new("docker")
         .args(["compose", "config", "--quiet"])
@@ -782,6 +802,106 @@ impl MigrationTrait for Migration {{
     Ok(())
 }
 
+fn parse_active_env_lines(content: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cleaned = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+        if let Some((key, _val)) = cleaned.split_once('=') {
+            let k = key.trim();
+            if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                entries.push((k.to_string(), line.to_string()));
+            }
+        }
+    }
+    entries
+}
+
+fn find_missing_env_entries(example_content: &str, env_content: &str) -> Vec<(String, String)> {
+    let existing_keys: std::collections::HashSet<String> = parse_active_env_lines(env_content)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    parse_active_env_lines(example_content)
+        .into_iter()
+        .filter(|(k, _)| !existing_keys.contains(k))
+        .collect()
+}
+
+fn compute_missing_env_entries(
+    example_path: &Path,
+    env_path: &Path,
+) -> Result<Vec<(String, String)>> {
+    let example = fs::read_to_string(example_path)
+        .with_context(|| format!("failed to read {}", example_path.display()))?;
+    let env = fs::read_to_string(env_path)
+        .with_context(|| format!("failed to read {}", env_path.display()))?;
+    Ok(find_missing_env_entries(&example, &env))
+}
+
+fn cmd_env_sync(root: &Path, check_only: bool, require_env: bool) -> Result<()> {
+    let example_path = root.join(".env.example");
+    let env_path = root.join(".env");
+
+    if !example_path.exists() {
+        anyhow::bail!("Missing {}", example_path.display());
+    }
+
+    if !env_path.exists() {
+        if check_only {
+            if require_env {
+                anyhow::bail!(".env does not exist (run `cargo factory env-sync`)");
+            }
+            println!("[ENV-SYNC OK] .env not present (skipped; pass --require-env to enforce).");
+            return Ok(());
+        }
+        fs::copy(&example_path, &env_path).with_context(|| {
+            format!(
+                "failed to copy {} to {}",
+                example_path.display(),
+                env_path.display()
+            )
+        })?;
+        println!("[ENV-SYNC OK] Created .env from .env.example.");
+        return Ok(());
+    }
+
+    let missing = compute_missing_env_entries(&example_path, &env_path)?;
+    if missing.is_empty() {
+        println!("[ENV-SYNC OK] .env contains all active keys from .env.example.");
+        return Ok(());
+    }
+
+    if check_only {
+        eprintln!("[ENV-SYNC DRIFT] Missing {} key(s) in .env:", missing.len());
+        for (k, _) in &missing {
+            eprintln!("  - {k}");
+        }
+        eprintln!("Run `cargo factory env-sync` to append them non-destructively.");
+        std::process::exit(1);
+    }
+
+    let mut content = fs::read_to_string(&env_path)?;
+    if !content.ends_with('\n') {
+        content.push('\n');
+    }
+    let stamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    content.push_str(&format!("\n# Synced from .env.example ({stamp})\n"));
+    for (_, raw_line) in &missing {
+        content.push_str(raw_line);
+        content.push('\n');
+    }
+    fs::write(&env_path, content)?;
+    println!(
+        "[ENV-SYNC OK] Appended {} missing key(s) to .env without modifying existing values.",
+        missing.len()
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,5 +920,16 @@ mod tests {
             sanitize_label("Before Auth Feature!"),
             "before-auth-feature-"
         );
+    }
+
+    #[test]
+    fn find_missing_env_entries_ignores_comments_and_existing_keys() {
+        let example = "# Comment\nA=1\n# OPTIONAL=2\nB=hello\nC=\n";
+        let current = "A=custom_override\n";
+        let missing = find_missing_env_entries(example, current);
+        let keys: Vec<&str> = missing.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["B", "C"]);
+        assert_eq!(missing[0].1, "B=hello");
+        assert_eq!(missing[1].1, "C=");
     }
 }

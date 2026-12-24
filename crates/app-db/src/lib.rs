@@ -5,7 +5,7 @@ use app_pools::DbPool;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set, Statement,
+    QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -136,12 +136,17 @@ impl ItemRepository {
     }
 }
 
-/// Insert a batch of time-series telemetry rows inside a single parameterized statement loop.
+/// Insert a batch of time-series telemetry rows inside a single atomic DB transaction.
 pub async fn insert_telemetry_batch(db: &DbPool, rows: &[TelemetryRow]) -> AppResult<u64> {
     if rows.is_empty() {
         return Ok(0);
     }
     let backend = db.conn().get_database_backend();
+    let tx = db
+        .conn()
+        .begin()
+        .await
+        .map_err(|e| AppError::Database(format!("begin telemetry tx failed: {e}")))?;
     let mut inserted = 0_u64;
     for row in rows {
         let stmt = Statement::from_sql_and_values(
@@ -156,12 +161,14 @@ pub async fn insert_telemetry_batch(db: &DbPool, rows: &[TelemetryRow]) -> AppRe
                 row.recorded_at.into(),
             ],
         );
-        db.conn()
-            .execute_raw(stmt)
+        tx.execute_raw(stmt)
             .await
             .map_err(|e| AppError::Database(format!("telemetry insert failed: {e}")))?;
         inserted += 1;
     }
+    tx.commit()
+        .await
+        .map_err(|e| AppError::Database(format!("commit telemetry tx failed: {e}")))?;
     Ok(inserted)
 }
 

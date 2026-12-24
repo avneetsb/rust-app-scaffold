@@ -9,11 +9,72 @@ default:
 bootstrap:
     ./scripts/bootstrap.sh
 
+init-project project api="api-gateway" worker="event-worker" ml="ml-service" migrator="migrator" ui="ui" demo="scaffold-demo":
+    ./scripts/init-project.sh --project "{{project}}" --api "{{api}}" --worker "{{worker}}" --ml "{{ml}}" --migrator "{{migrator}}" --ui "{{ui}}" --demo "{{demo}}"
+
 up:
     docker compose up -d --build
 
+up-obs:
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318/v1/traces docker compose --profile obs up -d --build
+
+up-llm:
+    docker compose -f compose.yaml -f compose.llm.yaml --profile llm up -d
+
+up-dev:
+    docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+
 down:
     docker compose down
+
+logs:
+    docker compose logs -f --tail=100
+
+ps:
+    docker compose ps
+
+build:
+    docker compose build
+
+env-sync:
+    command -v cargo >/dev/null && cargo factory env-sync || {{tools}} cargo factory env-sync
+
+verify:
+    command -v cargo >/dev/null && cargo factory verify || {{tools}} cargo factory verify
+
+doctor:
+    command -v cargo >/dev/null && cargo factory doctor || {{tools}} cargo factory doctor
+
+snapshot label="manual":
+    command -v cargo >/dev/null && cargo factory snapshot --label "{{label}}" || {{tools}} cargo factory snapshot --label "{{label}}"
+
+undo tag="" apply="false":
+    if [[ "{{apply}}" == "true" ]]; then \
+      command -v cargo >/dev/null && cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }} --apply || {{tools}} cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }} --apply; \
+    else \
+      command -v cargo >/dev/null && cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }} || {{tools}} cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }}; \
+    fi
+
+contracts:
+    command -v cargo >/dev/null && (cargo factory openapi-export && cargo factory codegen-ts) || {{tools}} sh -c "cargo factory openapi-export && cargo factory codegen-ts"
+
+refresh-context:
+    ./scripts/refresh-context.sh
+
+visual-qa:
+    ./scripts/visual-qa.sh
+
+ui-check:
+    docker run --rm -v "{{justfile_directory()}}/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm run build"
+
+backup:
+    ./scripts/backup.sh
+
+restore archive:
+    ./scripts/restore.sh "{{archive}}"
+
+remove-demo apply="false":
+    if [[ "{{apply}}" == "true" ]]; then ./scripts/remove-demo.sh --apply; else ./scripts/remove-demo.sh --dry-run; fi
 
 check:
     {{tools}} ./scripts/check-all.sh
@@ -27,14 +88,32 @@ clippy:
 test:
     {{tools}} cargo test --workspace --all-targets
 
+bench:
+    {{tools}} cargo bench --workspace
+
+arch:
+    {{tools}} ./scripts/check-architecture.sh
+
+docs:
+    {{tools}} ./scripts/check-docs.sh
+
 deny:
     {{tools}} cargo deny check advisories bans licenses sources
 
 codegraph-init:
     {{tools}} codegraph init .
 
+codegraph-status:
+    {{tools}} codegraph status .
+
 beads-ready:
     {{tools}} bd ready
 
+beads-prime:
+    {{tools}} bd prime
+
 export-db:
     ./scripts/export-db.sh
+
+shell:
+    {{tools}} bash

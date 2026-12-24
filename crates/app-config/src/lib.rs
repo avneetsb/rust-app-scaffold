@@ -335,12 +335,33 @@ impl AppConfig {
         if self.ml_embedding_dim == 0 {
             return Err(AppError::Config("ml_embedding_dim must be > 0".to_string()));
         }
-        if self.app_env == "production"
-            && self.openbao_token.expose() == "dev-root-token-change-in-prod"
-        {
-            return Err(AppError::Config(
-                "production environment requires a non-default OPENBAO_TOKEN".to_string(),
-            ));
+        if self.app_env == "production" {
+            if self.openbao_token.expose() == "dev-root-token-change-in-prod" {
+                return Err(AppError::Config(
+                    "production environment requires a non-default OPENBAO_TOKEN".to_string(),
+                ));
+            }
+            if self.owner_password.expose() == "change-me-owner-pass" {
+                return Err(AppError::Config(
+                    "production environment requires a non-default OWNER_PASSWORD".to_string(),
+                ));
+            }
+            if self.owner_api_key.expose() == "dev-owner-api-key-change-me" {
+                return Err(AppError::Config(
+                    "production environment requires a non-default OWNER_API_KEY".to_string(),
+                ));
+            }
+            if self.auth_signing_key.expose() == "dev-auth-signing-key-change-in-prod" {
+                return Err(AppError::Config(
+                    "production environment requires a non-default AUTH_SIGNING_KEY".to_string(),
+                ));
+            }
+            if self.database_url.contains("change-me-in-openbao") {
+                return Err(AppError::Config(
+                    "production environment requires a non-default DATABASE_URL password"
+                        .to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -369,5 +390,36 @@ mod tests {
         let mut cfg = AppConfig::from_env().expect("default config should load");
         cfg.app_env = "production".to_string();
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn production_rejects_all_default_dev_secrets() {
+        let base = || {
+            let mut cfg = AppConfig::from_env().expect("default config");
+            cfg.app_env = "production".to_string();
+            cfg.openbao_token = SecretString::new("real-openbao-token");
+            cfg.owner_password = SecretString::new("real-owner-pass");
+            cfg.owner_api_key = SecretString::new("real-api-key");
+            cfg.auth_signing_key = SecretString::new("real-signing-key");
+            cfg.database_url = "postgres://app:real-db-pass@db:5432/appdb".to_string();
+            cfg
+        };
+        assert!(base().validate().is_ok());
+
+        let mut c = base();
+        c.owner_password = SecretString::new("change-me-owner-pass");
+        assert!(c.validate().is_err());
+
+        let mut c = base();
+        c.owner_api_key = SecretString::new("dev-owner-api-key-change-me");
+        assert!(c.validate().is_err());
+
+        let mut c = base();
+        c.auth_signing_key = SecretString::new("dev-auth-signing-key-change-in-prod");
+        assert!(c.validate().is_err());
+
+        let mut c = base();
+        c.database_url = "postgres://app:change-me-in-openbao@db:5432/appdb".to_string();
+        assert!(c.validate().is_err());
     }
 }

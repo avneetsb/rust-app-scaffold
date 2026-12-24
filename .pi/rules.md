@@ -2,8 +2,9 @@
 
 Canonical policy: [../AGENTS.md](../AGENTS.md).
 
-- Run all commands container-first via `make` / `docker compose -f compose.yaml -f compose.tools.yaml --profile tools`.
-- Enforce the 18-stage lifecycle documented in `docs/lifecycle/AGENTIC_LIFECYCLE.md`.
-- Enforce recursive atomic Beads decomposition (< 5 min leaf tasks, full mandatory fields).
-- Query CodeGraph before writing code; never duplicate helpers across `services/*`.
-- Close no task until `./scripts/check-all.sh` passes and edge cases/logging/errors/perf are reviewed.
+- Bootstrap with `cargo factory context --task "<goal>" --budget 4000`, `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
+- Run all commands container-first via `make` / `docker compose -f compose.yaml -f compose.tools.yaml --profile tools` (`--profile obs` for monitoring, `--profile llm` for local Ollama).
+- Reuse `app-pools`, `app-auth`, `app-jobs`, `app-storage`, `app-notify`, `app-resilience`, `app_http::observe_router`, and `app_http::shutdown_signal`.
+- Enforce the 18-stage lifecycle (`docs/lifecycle/AGENTIC_LIFECYCLE.md`) and recursive atomic Beads decomposition (< 5 min leaf tasks).
+- Keep `.env.example` / `AppConfig` / OpenAPI contracts synced (`make env-sync`, `make contracts`) and document core changes with structured Markdown + Mermaid diagrams (`./scripts/check-docs.sh`).
+- Query CodeGraph before writing code; close no task until `./scripts/check-all.sh` and `cargo factory verify --json` pass.

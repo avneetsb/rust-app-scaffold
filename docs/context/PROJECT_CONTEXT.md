@@ -1,38 +1,46 @@
 # Living Project Context (Single-Read Agent Orientation)
 
-> Read this file + [DECISION_LEDGER.md](DECISION_LEDGER.md) at session start before exploring files.
-> Refresh the auto-generated structural snapshot anytime with `./scripts/refresh-context.sh`.
+> Read this file + [DECISION_LEDGER.md](DECISION_LEDGER.md) + [PITFALLS_LEDGER.md](PITFALLS_LEDGER.md) at session start before exploring files.
+> Refresh the auto-generated structural snapshot anytime with `make refresh-context` (`./scripts/refresh-context.sh`).
 
 ## Workspace Crates (`crates/*`)
+
 | Crate | Responsibility | Key Exports / Ports |
 |-------|---------------|---------------------|
 | `app-core` | Zero-I/O domain primitives | `AppError`, `AppResult`, `SecretString`, `RequestContext`, `PageRequest`, `HealthCheck` |
-| `app-config` | Validated layered config | `AppConfig` (defaults → TOML → env → OpenBao) |
-| `app-telemetry` | Async logs + OTel tracing + metrics | `init`, `LogPoolGuard`, OTLP exporter to Tempo |
-| `app-pools` | **Sole pool constructor** | `DbPool`, `RedisPool`, `HttpClientPool`, `QueuePool`, `AsyncTaskPool`, `WritePool<T>` |
+| `app-config` | Validated layered config | `AppConfig` (defaults -> TOML -> `.env` -> OpenBao; prod rejects all 5 default dev secrets) |
+| `app-telemetry` | Async logs + OTel tracing + metrics | `init`, `LogPoolGuard`, opt-in OTLP exporter to Tempo |
+| `app-pools` | **Sole pool constructor** | `DbPool` (startup retry), `RedisPool`, `HttpClientPool` (`no_proxy`), `QueuePool` (startup retry), `AsyncTaskPool`, `WritePool<T>` |
 | `app-secrets` | OpenBao KVv2 secrets | `SecretProvider`, `OpenBaoClient`, `InMemorySecretProvider` |
-| `app-db` | SeaORM entities & export helpers | `ItemRepository`, `TelemetryRow`, `format_vector_literal`, `ExportTable` |
+| `app-db` | SeaORM entities & transactional export helpers | `ItemRepository`, `TelemetryRow`, `insert_telemetry_batch` (tx), `format_vector_literal`, `ExportTable` |
 | `app-migrations` | Governed schema migrations | `m0001_items` .. `m0005_jobs_tables` |
 | `app-cache` | Pooled Valkey/Redis cache | `CacheStore`, `PooledRedisCache`, `InMemoryCache`, `get_json`/`set_json` |
-| `app-events` | NATS JetStream event bus | `EventPublisher`, `JetStreamPublisher`, `EventEnvelope`, `RecordingPublisher` |
-| `app-http` | Shared HTTP + auto observability | `ApiError`, `ErrorBody`, `observe_router`, `render_metrics` |
+| `app-events` | NATS JetStream event bus | `EventPublisher`, `JetStreamPublisher`, `EventEnvelope`, `subjects::dead_letter`, `RecordingPublisher` |
+| `app-http` | Shared HTTP + auto observability + shutdown | `ApiError`, `ErrorBody`, `observe_router` (body limit + security headers), `shutdown_signal` (`SIGINT`+`SIGTERM`), `render_metrics` |
 | `app-ml` | Pure-Rust ML flows | `Embedder`, `ModelRegistry`, `cosine_similarity`, optional `burn` feature |
-| `app-jobs` | Background & cron job engine | `JobStore`, `JobHandler`, `JobEngine`, `SeaOrmJobStore`, `InMemoryJobStore` |
-| `app-auth` | Single-owner auth (0 containers) | `AuthProvider`, `SingleOwnerAuth`, `AuthPrincipal`, `require_auth` middleware |
-| `app-storage` | Local-volume blob storage | `BlobStore`, `LocalFsBlobStore`, `InMemoryBlobStore` (S3 swap-ready) |
+| `app-jobs` | Background & cron job engine | `JobStore` (`recover_stale_running`), `JobHandler`, `JobEngine`, `SeaOrmJobStore`, `InMemoryJobStore` |
+| `app-auth` | Single-owner auth (0 containers) | `AuthProvider`, `SingleOwnerAuth`, `AuthPrincipal`, `require_auth` (enforced on all `/api/*`) |
+| `app-storage` | Local-volume blob storage | `BlobStore`, `LocalFsBlobStore` (`blobs_data`), `InMemoryBlobStore` (S3 swap-ready) |
 | `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier` |
-| `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter`, `CircuitBreaker`, `check_or_store_idempotency` |
-| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify`, `context`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `scaffold-*` |
-| `arch-tests` | Executable hexagonal DAG tests | `cargo metadata` + SQL/observability/purity fitness checks |
+| `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
+| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify`, `context`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `scaffold-*` |
+| `arch-tests` | Executable fitness tests | Hexagonal DAG + SQL/observability/purity + `env_example_covers_all_app_config_fields` |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 
 ## Microservices (`services/*`)
-- `api-gateway` (`:3000`) — Items CRUD, `/api/v1/meta`, `/healthz`, `/readyz`, `/metrics`, `/openapi.json`
-- `event-worker` (`:9092`) — NATS JetStream consumer + batched `WritePool<TelemetryRow>`
-- `ml-service` (`:3001`) — `/api/v1/models`, `/api/v1/embed`, `/api/v1/similarity`, `/openapi.json`
+
+- `api-gateway` (`:3000`) — Auth login/logout/me (rate-limited), Items CRUD, `/api/v1/meta` (incl. `scaffold_demo`), `/healthz`, `/readyz`, `/metrics`, `/openapi.json`
+- `event-worker` (`:9092`) — NATS JetStream consumer + DLQ routing (`event_worker_dlq_total`) + batched `WritePool<TelemetryRow>`
+- `ml-service` (`:3001`) — Authenticated `/api/v1/models`, `/api/v1/embed`, `/api/v1/similarity`, `/openapi.json`
 - `migrator` — One-shot SeaORM migration runner
-- `scaffold-demo` (`:3002`, **throwaway**) — Full E2E runner, background/cron job demo, demo alert toggle; remove via `./scripts/remove-demo.sh`
-- `ui` (`:8080`) — React 19 + Vite + Tailwind v4 + `shadcn/ui` + `allshadcn.com`
+- `scaffold-demo` (`:3002`, **throwaway**) — 7-step E2E runner (incl. `local-blob-storage`), background/cron job demo (graceful scheduler shutdown), demo alert toggle; remove via `./scripts/remove-demo.sh --apply`
+- `ui` (`:8080`) — React 19 + Vite + Tailwind v4 + `shadcn/ui` + `allshadcn.com` + Owner Sign-In + Factory Studio + typed API client (`ui/src/generated/*.d.ts`)
 
 ## Infrastructure Containers
-`ingress` (Caddy 2) · `egress` (Envoy 1.40) · `db` (PostgreSQL 17 + `pgvector`) · `redis` (Valkey 8) · `nats` (JetStream 2.15) · `openbao` (MPL-2.0) · `prometheus` · `alertmanager` · `tempo` · `grafana`
+
+- **Lean default:** `ingress` (Caddy 2) · `egress` (Envoy 1.40) · `db` (PostgreSQL 17 + `pgvector`) · `redis` (Valkey 8) · `nats` (JetStream 2.15) · `openbao` (MPL-2.0)
+- **Opt-in `--profile obs` (`make up-obs`):** `prometheus` · `alertmanager` · `tempo` · `grafana`
+- **Opt-in `--profile llm` (`make up-llm`):** `ollama` (`compose.llm.yaml`)
+- **Tooling `--profile tools`:** `tools` (`compose.tools.yaml`)
+
+All long-running services include explicit `HEALTHCHECK`, log rotation (`json-file 10m × 3`), and Rust services enforce `cap_drop: [ALL]`, `no-new-privileges:true`, `stop_grace_period: 30s`, and `blobs_data` mount where needed.

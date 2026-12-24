@@ -3,7 +3,7 @@
 use app_core::AppError;
 use axum::{
     Json, Router,
-    extract::{MatchedPath, Request, State},
+    extract::{DefaultBodyLimit, MatchedPath, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -134,8 +134,40 @@ pub fn render_metrics(handle: &PrometheusHandle) -> impl IntoResponse + use<> {
     )
 }
 
+/// Maximum default HTTP request body size enforced by [`observe_router`] (2 MiB).
+pub const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Wait for `SIGINT` (Ctrl-C) or `SIGTERM` (Docker/Kubernetes stop) for graceful shutdown.
+pub async fn shutdown_signal(service: String) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                let _ = sig.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, service = %service, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => tracing::info!(service = %service, "SIGINT received; starting graceful shutdown"),
+        () = terminate => tracing::info!(service = %service, "SIGTERM received; starting graceful shutdown"),
+    }
+}
+
 /// Attach automatic API observability (Prometheus request counters, latency histograms,
-/// in-flight gauge, correlation ID echo, and distributed tracing spans) to any Axum [`Router`].
+/// in-flight gauge, correlation ID echo, security headers, body limit, and distributed
+/// tracing spans) to any Axum [`Router`].
 ///
 /// Enforced by `scripts/check-architecture.sh` so every microservice API automatically populates
 /// the Grafana API Observability dashboard and Tempo distributed traces.
@@ -144,7 +176,9 @@ where
     S: Clone + Send + Sync + 'static,
 {
     let svc = Arc::new(service_name.into());
-    router.layer(middleware::from_fn_with_state(svc, observe_middleware))
+    router
+        .layer(DefaultBodyLimit::max(DEFAULT_MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(svc, observe_middleware))
 }
 
 async fn observe_middleware(
@@ -153,6 +187,7 @@ async fn observe_middleware(
     next: Next,
 ) -> Response {
     let method = req.method().as_str().to_string();
+    let is_api_path = req.uri().path().starts_with("/api/");
     let route = req
         .extensions()
         .get::<MatchedPath>()
@@ -204,6 +239,14 @@ async fn observe_middleware(
 
     if let Ok(header_val) = HeaderValue::from_str(&correlation_id) {
         resp.headers_mut().insert("x-request-id", header_val);
+    }
+    resp.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    if is_api_path {
+        resp.headers_mut()
+            .insert("cache-control", HeaderValue::from_static("no-store"));
     }
     resp
 }

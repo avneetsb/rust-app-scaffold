@@ -16,6 +16,7 @@ use app_jobs::{
 use app_ml::{MlFlowRequest, ModelRegistry, cosine_similarity};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
 use app_secrets::OpenBaoClient;
+use app_storage::{BlobStore, LocalFsBlobStore};
 use async_trait::async_trait;
 use axum::{
     Json, Router,
@@ -47,6 +48,7 @@ struct DemoState {
     cache: Arc<dyn CacheStore>,
     events: Arc<dyn EventPublisher>,
     secrets: OpenBaoClient,
+    storage: LocalFsBlobStore,
     ml: Arc<ModelRegistry>,
     jobs: JobEngine,
     async_pool: AsyncTaskPool,
@@ -280,6 +282,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let config = Arc::new(AppConfig::from_env()?);
+    let bind = config.scaffold_demo_bind.clone();
     let service_name = if config.service_name == "app" {
         config.scaffold_demo_name.clone()
     } else {
@@ -303,14 +306,22 @@ async fn main() -> anyhow::Result<()> {
     }));
     let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
     let jobs = JobEngine::new(job_store, Arc::new(job_registry), async_pool.clone());
-    let _scheduler_handle = jobs.clone().spawn_scheduler(Duration::from_secs(1), 10);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let scheduler_handle = jobs.clone().spawn_scheduler(
+        Duration::from_secs(1),
+        10,
+        Duration::from_secs(300),
+        shutdown_rx,
+    );
 
+    let storage = LocalFsBlobStore::new(&config.storage_local_dir);
     let state = DemoState {
         items: ItemRepository::new(db.clone()),
         db,
         cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
         events: Arc::new(publisher),
         secrets: OpenBaoClient::new(&config, http),
+        storage,
         ml: Arc::new(ModelRegistry::with_baseline(
             config.ml_model_default.clone(),
             config.ml_embedding_dim,
@@ -358,15 +369,13 @@ async fn main() -> anyhow::Result<()> {
 
     let app = observe_router(app, service_name.clone());
 
-    let bind = std::env::var("SCAFFOLD_DEMO_BIND").unwrap_or_else(|_| "0.0.0.0:3002".to_string());
     let listener = TcpListener::bind(&bind).await?;
     tracing::info!(service = %service_name, bind = %bind, "Scaffold Demo listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("shutdown signal received for scaffold-demo");
-        })
+        .with_graceful_shutdown(app_http::shutdown_signal(service_name.clone()))
         .await?;
+    let _ = shutdown_tx.send(true);
+    let _ = scheduler_handle.await;
     Ok(())
 }
 
@@ -390,7 +399,7 @@ async fn metrics_handler(State(state): State<DemoState>) -> impl IntoResponse {
 async fn run_e2e(State(state): State<DemoState>) -> Result<Json<DemoE2eResponse>, ApiError> {
     let total_start = Instant::now();
     let ctx = RequestContext::new(&state.service_name);
-    let mut steps = Vec::with_capacity(6);
+    let mut steps = Vec::with_capacity(7);
 
     // 1. OpenBao secret manager health
     let t = Instant::now();
@@ -525,6 +534,30 @@ async fn run_e2e(State(state): State<DemoState>) -> Result<Json<DemoE2eResponse>
         latency_ms: t.elapsed().as_millis() as u64,
         detail: match ml_res {
             Ok((dim, sim)) => format!("dim={dim}, cosine_similarity={sim:.4}"),
+            Err(e) => e.public_message(),
+        },
+    });
+
+    // 7. Local-volume BlobStore round-trip (put -> get -> delete)
+    let t = Instant::now();
+    let blob_key = format!("e2e/{}.txt", ctx.correlation_id);
+    let payload_bytes = format!("scaffold-demo-{}", ctx.correlation_id).into_bytes();
+    let blob_res = async {
+        state.storage.put(&blob_key, payload_bytes.clone()).await?;
+        let fetched = state.storage.get(&blob_key).await?;
+        let deleted = state.storage.delete(&blob_key).await?;
+        Ok::<_, app_core::AppError>(fetched.as_deref() == Some(payload_bytes.as_slice()) && deleted)
+    }
+    .await;
+    steps.push(DemoStepResult {
+        component: "local-blob-storage".to_string(),
+        ok: matches!(blob_res, Ok(true)),
+        latency_ms: t.elapsed().as_millis() as u64,
+        detail: match blob_res {
+            Ok(ok) => format!(
+                "put -> get match -> delete ({ok}) on {}",
+                state.config.storage_local_dir
+            ),
             Err(e) => e.public_message(),
         },
     });

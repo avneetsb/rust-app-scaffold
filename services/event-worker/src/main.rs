@@ -2,16 +2,14 @@
 
 use app_config::AppConfig;
 use app_db::{TelemetryRow, insert_telemetry_batch};
-use app_events::{EventEnvelope, JetStreamPublisher, subjects};
+use app_events::{EventEnvelope, EventPublisher, JetStreamPublisher, subjects};
 use app_http::render_metrics;
 use app_pools::{DbPool, QueuePool, WritePool};
 use axum::{Router, routing::get};
-use chrono::Utc;
 use futures::StreamExt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -26,6 +24,7 @@ async fn main() -> anyhow::Result<()> {
     let db = DbPool::connect(&config).await?;
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
+    let dlq_publisher = publisher.clone();
     let consumer = publisher
         .ensure_pull_consumer(
             &config.nats_stream_name,
@@ -73,10 +72,12 @@ async fn main() -> anyhow::Result<()> {
         "event-worker consuming messages"
     );
 
+    let shutdown = app_http::shutdown_signal(service_name.clone());
+    tokio::pin!(shutdown);
+
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("shutdown signal received for event-worker");
+            () = &mut shutdown => {
                 break;
             }
             maybe_msg = messages.next() => {
@@ -93,15 +94,24 @@ async fn main() -> anyhow::Result<()> {
                                 recorded_at: env.occurred_at,
                             },
                             Err(err) => {
-                                tracing::warn!(error = %err, subject = %msg.subject, "malformed event payload");
-                                TelemetryRow {
-                                    id: Uuid::now_v7(),
-                                    event_name: msg.subject.to_string(),
-                                    service: service_name.clone(),
-                                    value: 0.0,
-                                    tags: serde_json::json!({ "parse_error": true }),
-                                    recorded_at: Utc::now(),
+                                let dlq_subject = subjects::dead_letter(&msg.subject);
+                                tracing::warn!(
+                                    error = %err,
+                                    subject = %msg.subject,
+                                    dlq_subject = %dlq_subject,
+                                    "malformed event payload; routing to dead-letter queue"
+                                );
+                                metrics::counter!("event_worker_dlq_total", "subject" => msg.subject.to_string()).increment(1);
+                                if let Err(pub_err) = dlq_publisher
+                                    .publish_raw(&dlq_subject, msg.payload.to_vec())
+                                    .await
+                                {
+                                    tracing::error!(error = %pub_err, dlq_subject = %dlq_subject, "DLQ publish failed; nacking message");
+                                    let _ = msg.ack_with(app_pools::async_nats::jetstream::AckKind::Nak(None)).await;
+                                } else if let Err(ack_err) = msg.ack().await {
+                                    tracing::warn!(error = %ack_err, "failed to ack malformed message after DLQ publish");
                                 }
+                                continue;
                             }
                         };
 

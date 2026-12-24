@@ -126,6 +126,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn env_example_covers_all_app_config_fields() {
+        let root = workspace_root();
+        let cfg_src = fs::read_to_string(root.join("crates/app-config/src/lib.rs"))
+            .expect("read app-config lib.rs");
+        let env_example = fs::read_to_string(root.join(".env.example")).expect("read .env.example");
+
+        let start = cfg_src
+            .find("pub struct AppConfig {")
+            .expect("AppConfig struct found");
+        let body = &cfg_src[start..];
+        let end = body.find('}').expect("AppConfig closing brace found");
+        let struct_body = &body[..end];
+
+        let mut missing = Vec::new();
+        for line in struct_body.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("pub ")
+                && let Some((field, _ty)) = rest.split_once(':')
+            {
+                let field_name = field.trim();
+                // SERVICE_NAME is injected per container by Compose (`environment:`), not stored in .env.
+                if field_name == "service_name" {
+                    continue;
+                }
+                let env_key = field_name.to_ascii_uppercase();
+                let active_pat = format!("{env_key}=");
+                let present = env_example.lines().any(|l| {
+                    let t = l.trim();
+                    t.starts_with(&active_pat)
+                        || t.strip_prefix('#')
+                            .is_some_and(|c| c.trim().starts_with(&active_pat))
+                });
+                if !present {
+                    missing.push(env_key);
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            ".env.example is missing AppConfig keys: {}",
+            missing.join(", ")
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

@@ -1,5 +1,7 @@
 # Episodic Pitfalls Ledger (Small-Model Failure Memory)
 
+## Recorded Pitfalls
+
 > Read before debugging or editing. Add new solved failures via:
 > `cargo factory pitfall --symptom "..." --cause "..." --fix "..."`
 
@@ -11,3 +13,7 @@
 | 2026-12-24 | PostgreSQL `\COPY public.telemetry_events TO ...` fails | Partitioned tables cannot be copied directly by table name | Always use `\COPY (SELECT * FROM public.<table>) TO ... WITH CSV HEADER`. |
 | 2026-12-24 | Grafana Tempo 3.x fails to parse `tempo.yaml` | Top-level `ingester:` and `compactor:` removed in Tempo 3 config schema | Keep `infra/observability/tempo/tempo.yaml` minimal (`server`, `distributor`, `storage`). |
 | 2026-12-24 | Clippy / tracing bug holding `span.enter()` across `.await` | Entered span guard is `!Send` and leaks across tasks | Always attach spans to futures with `tracing::Instrument::instrument(fut, span)`. |
+| 2026-12-24 | `.env` drifts behind `.env.example` after new phases | Bootstrap only copied `.env.example` when `.env` was missing | Run `cargo factory env-sync` (non-destructive append) via `bootstrap.sh`/`init-project.sh`/`make env-sync`; verified by `arch-tests`. |
+| 2026-12-24 | `envoyproxy/envoy:v1.40.0` healthcheck fails with `curl`/`wget` or HTTP/1.0 `426 Upgrade Required` | Envoy minimal image lacks `curl`/`wget` and admin rejects HTTP/1.0 | Use Bash `/dev/tcp/127.0.0.1/9901` with `GET /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`. |
+| 2026-12-24 | Internal service calls routed through Envoy egress proxy when `HTTP_PROXY` is set | `reqwest` honors `HTTP_PROXY` unless `no_proxy` is configured | Always set `.no_proxy(...)` for internal Compose DNS names inside `HttpClientPool::build`. |
+| 2026-12-24 | `docker compose restart` hangs for 10s then SIGKILLs Rust service | Service only listened for `SIGINT` (`ctrl_c`), ignoring `SIGTERM` | Always pass `app_http::shutdown_signal(&service_name)` to Axum and `event-worker`. |
