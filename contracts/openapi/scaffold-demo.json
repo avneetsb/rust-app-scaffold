@@ -1,0 +1,529 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Scaffold Demo — Throwaway End-to-End Microservice",
+    "description": "Demonstrates PostgreSQL, pgvector, Valkey cache, NATS JetStream, OpenBao, ML, Pools, Metrics & Tracing end-to-end. Remove via ./scripts/remove-demo.sh.",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/demo/alert": {
+      "get": {
+        "operationId": "get_alert_status",
+        "responses": {
+          "200": {
+            "description": "Current demo alert state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoAlertResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "set_alert_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoAlertRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Toggle provisional demo alert gauge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoAlertResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/demo/jobs": {
+      "get": {
+        "operationId": "list_jobs",
+        "responses": {
+          "200": {
+            "description": "Recent background and scheduled jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "create_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Enqueued background/scheduled job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/demo/jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancel_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Job UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancellation request result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/demo/jobs/{id}/runs": {
+      "get": {
+        "operationId": "list_job_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Job UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Job execution run history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobRunDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/demo/run-e2e": {
+      "post": {
+        "operationId": "run_e2e",
+        "responses": {
+          "200": {
+            "description": "Full end-to-end component verification report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoE2eResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CreateJobRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "cron_expr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interval_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payload": {},
+          "schedule_type": {
+            "type": "string"
+          }
+        }
+      },
+      "DemoAlertRequest": {
+        "type": "object",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DemoAlertResponse": {
+        "type": "object",
+        "required": [
+          "alert_name",
+          "active",
+          "gauge_value"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "alert_name": {
+            "type": "string"
+          },
+          "gauge_value": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "DemoE2eResponse": {
+        "type": "object",
+        "required": [
+          "service",
+          "correlation_id",
+          "all_passed",
+          "total_ms",
+          "steps"
+        ],
+        "properties": {
+          "all_passed": {
+            "type": "boolean"
+          },
+          "correlation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "service": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoStepResult"
+            }
+          },
+          "total_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "DemoStepResult": {
+        "type": "object",
+        "required": [
+          "component",
+          "ok",
+          "latency_ms",
+          "detail"
+        ],
+        "properties": {
+          "component": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DependencyStatus": {
+        "type": "object",
+        "description": "Per-dependency readiness result.",
+        "required": [
+          "name",
+          "ok"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional redacted error summary."
+          },
+          "name": {
+            "type": "string",
+            "description": "Dependency name (e.g. `db`, `redis`, `nats`, `openbao`)."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when dependency passed readiness check."
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "Standard API error payload returned across all HTTP microservices.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable error code."
+          },
+          "correlation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional correlation ID for tracing logs."
+          },
+          "message": {
+            "type": "string",
+            "description": "Redacted human-readable message."
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "object",
+        "description": "Health endpoint payload.",
+        "required": [
+          "service",
+          "status",
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyStatus"
+            },
+            "description": "Individual dependency readiness details."
+          },
+          "service": {
+            "type": "string",
+            "description": "Service name."
+          },
+          "status": {
+            "type": "string",
+            "description": "Liveness/readiness status (`ok` or `degraded`)."
+          }
+        }
+      },
+      "JobCancelResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "cancelled"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "JobDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "status",
+          "schedule",
+          "progress_pct",
+          "progress_message",
+          "attempts",
+          "max_attempts",
+          "cancel_requested"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "progress_message": {
+            "type": "string"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "JobRunDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "status",
+          "attempt",
+          "output",
+          "started_at"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "output": {},
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

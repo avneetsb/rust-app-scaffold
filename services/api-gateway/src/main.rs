@@ -128,8 +128,18 @@ fn resolve_service_name(config: &AppConfig) -> String {
 )]
 struct ApiDoc;
 
+#[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|a| a == "--dump-openapi") {
+        let (_, api) = OpenApiRouter::<AppState>::with_openapi(ApiDoc::openapi())
+            .routes(routes!(platform_meta))
+            .routes(routes!(list_items, create_item))
+            .routes(routes!(get_item, delete_item))
+            .split_for_parts();
+        println!("{}", serde_json::to_string_pretty(&api)?);
+        return Ok(());
+    }
     let config = Arc::new(AppConfig::from_env()?);
     let service_name = resolve_service_name(&config);
     let _log_guard = app_telemetry::init(&service_name, &config)?;

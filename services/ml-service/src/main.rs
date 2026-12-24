@@ -69,8 +69,18 @@ struct SimilarityResponse {
 )]
 struct MlApiDoc;
 
+#[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|a| a == "--dump-openapi") {
+        let (_, api) = OpenApiRouter::<MlState>::with_openapi(MlApiDoc::openapi())
+            .routes(routes!(list_models))
+            .routes(routes!(embed_text))
+            .routes(routes!(compute_similarity))
+            .split_for_parts();
+        println!("{}", serde_json::to_string_pretty(&api)?);
+        return Ok(());
+    }
     let config = Arc::new(AppConfig::from_env()?);
     let service_name = if config.service_name == "app" {
         config.ml_service_name.clone()

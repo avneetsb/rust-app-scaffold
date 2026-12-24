@@ -76,6 +76,31 @@ enum Commands {
         #[arg(long)]
         fix: String,
     },
+    /// Export offline OpenAPI 3.1 contracts from all HTTP microservices into contracts/openapi/.
+    OpenapiExport,
+    /// Generate @generated TypeScript types in ui/src/generated/ from contracts/openapi/ via Docker.
+    CodegenTs,
+    /// Deterministically scaffold a hexagonal JobHandler + unit test stub (zero LLM boilerplate).
+    ScaffoldJob {
+        /// Snake-case job name (e.g. `nightly_summary`).
+        #[arg(long)]
+        name: String,
+        /// Print generated file without writing to disk.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Deterministically scaffold a reversible SeaORM migration for a new entity.
+    ScaffoldEntity {
+        /// Snake-case singular entity name (e.g. `expense`).
+        #[arg(long)]
+        name: String,
+        /// Comma-separated `field:type` specs (types: string,text,i64,f64,bool,json).
+        #[arg(long)]
+        fields: String,
+        /// Print generated migration without writing to disk.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +140,14 @@ fn main() -> Result<()> {
             cause,
             fix,
         } => cmd_pitfall(&root, &symptom, &cause, &fix),
+        Commands::OpenapiExport => cmd_openapi_export(&root),
+        Commands::CodegenTs => cmd_codegen_ts(&root),
+        Commands::ScaffoldJob { name, dry_run } => cmd_scaffold_job(&root, &name, dry_run),
+        Commands::ScaffoldEntity {
+            name,
+            fields,
+            dry_run,
+        } => cmd_scaffold_entity(&root, &name, &fields, dry_run),
     }
 }
 
@@ -545,6 +578,208 @@ fn sanitize_label(raw: &str) -> String {
         })
         .take(32)
         .collect()
+}
+
+fn cmd_openapi_export(root: &Path) -> Result<()> {
+    let out_dir = root.join("contracts/openapi");
+    fs::create_dir_all(&out_dir)?;
+
+    for svc in ["api-gateway", "ml-service", "scaffold-demo"] {
+        if !root.join("services").join(svc).exists() {
+            continue;
+        }
+        let out = Command::new("cargo")
+            .args(["run", "--quiet", "--bin", svc, "--", "--dump-openapi"])
+            .current_dir(root)
+            .output()
+            .with_context(|| format!("failed to export OpenAPI for {svc}"))?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "OpenAPI dump failed for {svc}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let dest = out_dir.join(format!("{svc}.json"));
+        fs::write(&dest, out.stdout)?;
+        println!("[OPENAPI OK] Wrote {}", dest.display());
+    }
+    Ok(())
+}
+
+fn cmd_codegen_ts(root: &Path) -> Result<()> {
+    let contracts_dir = root.join("contracts/openapi");
+    if !contracts_dir.exists() {
+        cmd_openapi_export(root)?;
+    }
+    let gen_dir = root.join("ui/src/generated");
+    fs::create_dir_all(&gen_dir)?;
+
+    let mount = format!("{}:/work", root.display());
+    let script = r#"
+set -e
+for spec in /work/contracts/openapi/*.json; do
+  base=$(basename "$spec" .json)
+  out="/work/ui/src/generated/${base}.d.ts"
+  echo "// @generated — DO NOT EDIT. Regenerate via \`cargo factory codegen-ts\`." > "$out"
+  npx --yes openapi-typescript@7 "$spec" >> "$out"
+done
+"#;
+    let status = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "-v",
+            &mount,
+            "-w",
+            "/work",
+            "node:22-alpine",
+            "sh",
+            "-c",
+            script,
+        ])
+        .current_dir(root)
+        .status()
+        .context("failed to run containerized openapi-typescript")?;
+    if !status.success() {
+        anyhow::bail!("openapi-typescript codegen failed inside node:22-alpine");
+    }
+    println!("[CODEGEN TS OK] Generated TypeScript OpenAPI types in ui/src/generated/");
+    Ok(())
+}
+
+fn to_pascal(snake: &str) -> String {
+    snake
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn cmd_scaffold_job(root: &Path, name: &str, dry_run: bool) -> Result<()> {
+    let pascal = to_pascal(name);
+    let code = format!(
+        r#"//! Generated JobHandler for `{name}`. Fill only inside FACTORY_FILL markers.
+
+use app_core::AppResult;
+use app_jobs::{{JobContext, JobHandler}};
+use async_trait::async_trait;
+
+/// Background job handler `{pascal}Handler`.
+pub struct {pascal}Handler;
+
+#[async_trait]
+impl JobHandler for {pascal}Handler {{
+    fn kind(&self) -> &str {{
+        "app.{name}"
+    }}
+
+    async fn execute(
+        &self,
+        ctx: JobContext,
+        payload: serde_json::Value,
+    ) -> AppResult<serde_json::Value> {{
+        if ctx.is_cancelled().await? {{
+            return Ok(serde_json::json!({{ "cancelled": true }}));
+        }}
+        // FACTORY_FILL_BEGIN({name})
+        ctx.report_progress(100, "completed").await?;
+        Ok(serde_json::json!({{ "job": "{name}", "input": payload }}))
+        // FACTORY_FILL_END({name})
+    }}
+}}
+"#
+    );
+
+    let dest = root.join(format!("crates/app-jobs/src/job_{name}.rs"));
+    if dry_run {
+        println!("[DRY-RUN] Would write {}:\n{code}", dest.display());
+    } else {
+        fs::write(&dest, code)?;
+        println!("[SCAFFOLD OK] Created {}", dest.display());
+    }
+    Ok(())
+}
+
+fn cmd_scaffold_entity(root: &Path, name: &str, fields: &str, dry_run: bool) -> Result<()> {
+    let table = format!("{name}s");
+    let mut cols = Vec::new();
+    for spec in fields.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parts = spec.splitn(2, ':');
+        let col = parts.next().unwrap_or("value").trim();
+        let ty = parts.next().unwrap_or("string").trim();
+        let sql_ty = match ty {
+            "text" => "TEXT NOT NULL DEFAULT ''",
+            "i64" => "BIGINT NOT NULL DEFAULT 0",
+            "f64" => "DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "bool" => "BOOLEAN NOT NULL DEFAULT FALSE",
+            "json" => "JSONB NOT NULL DEFAULT '{}'::jsonb",
+            _ => "VARCHAR(255) NOT NULL DEFAULT ''",
+        };
+        cols.push(format!("                    {col} {sql_ty},"));
+    }
+
+    let mig_dir = root.join("crates/app-migrations/src");
+    let next_num = fs::read_dir(&mig_dir)?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with('m'))
+        .count()
+        + 1;
+    let file_name = format!("m{next_num:04}_create_{table}.rs");
+    let code = format!(
+        r##"use sea_orm_migration::prelude::*;
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {{
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {{
+        manager
+            .get_connection()
+            .execute_unprepared(
+                r#"
+                CREATE TABLE IF NOT EXISTS {table} (
+                    id UUID PRIMARY KEY,
+{cols}
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_{table}_created_at ON {table} (created_at DESC);
+                "#,
+            )
+            .await?;
+        Ok(())
+    }}
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {{
+        manager
+            .get_connection()
+            .execute_unprepared("DROP TABLE IF EXISTS {table};")
+            .await?;
+        Ok(())
+    }}
+}}
+"##,
+        cols = cols.join("\n")
+    );
+
+    let dest = mig_dir.join(&file_name);
+    if dry_run {
+        println!("[DRY-RUN] Would write {}:\n{code}", dest.display());
+    } else {
+        fs::write(&dest, code)?;
+        println!(
+            "[SCAFFOLD OK] Created {} — register it in crates/app-migrations/src/lib.rs",
+            dest.display()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

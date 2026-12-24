@@ -406,6 +406,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-tests"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "arcstr"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4978,6 +4985,7 @@ dependencies = [
  "axum",
  "metrics-exporter-prometheus",
  "serde",
+ "serde_json",
  "tokio",
  "tower-http",
  "tracing",

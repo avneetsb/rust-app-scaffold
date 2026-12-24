@@ -1,0 +1,355 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Enterprise Rust Platform — API Gateway",
+    "description": "OpenAPI 3.1 contract for the containerized pure-Rust API gateway.",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/items": {
+      "get": {
+        "operationId": "list_items",
+        "responses": {
+          "200": {
+            "description": "Paginated items",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemPageDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "create_item",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Item created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/items/{id}": {
+      "get": {
+        "operationId": "get_item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Item UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Item found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Item UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v1/meta": {
+      "get": {
+        "operationId": "platform_meta",
+        "responses": {
+          "200": {
+            "description": "Platform and microservice naming metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformMetaDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CreateItemRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "metadata": {},
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DependencyStatus": {
+        "type": "object",
+        "description": "Per-dependency readiness result.",
+        "required": [
+          "name",
+          "ok"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional redacted error summary."
+          },
+          "name": {
+            "type": "string",
+            "description": "Dependency name (e.g. `db`, `redis`, `nats`, `openbao`)."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when dependency passed readiness check."
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "Standard API error payload returned across all HTTP microservices.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable error code."
+          },
+          "correlation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional correlation ID for tracing logs."
+          },
+          "message": {
+            "type": "string",
+            "description": "Redacted human-readable message."
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "object",
+        "description": "Health endpoint payload.",
+        "required": [
+          "service",
+          "status",
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyStatus"
+            },
+            "description": "Individual dependency readiness details."
+          },
+          "service": {
+            "type": "string",
+            "description": "Service name."
+          },
+          "status": {
+            "type": "string",
+            "description": "Liveness/readiness status (`ok` or `degraded`)."
+          }
+        }
+      },
+      "ItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "metadata",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metadata": {},
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ItemPageDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "page",
+          "per_page",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PlatformMetaDto": {
+        "type": "object",
+        "required": [
+          "project_name",
+          "service_name",
+          "environment",
+          "services"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "services": {
+            "$ref": "#/components/schemas/ServiceNamesDto"
+          }
+        }
+      },
+      "ServiceNamesDto": {
+        "type": "object",
+        "required": [
+          "api_gateway",
+          "event_worker",
+          "ml_service",
+          "migrator",
+          "ui"
+        ],
+        "properties": {
+          "api_gateway": {
+            "type": "string"
+          },
+          "event_worker": {
+            "type": "string"
+          },
+          "migrator": {
+            "type": "string"
+          },
+          "ml_service": {
+            "type": "string"
+          },
+          "ui": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

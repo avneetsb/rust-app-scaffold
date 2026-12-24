@@ -263,8 +263,20 @@ struct DemoAlertResponse {
 )]
 struct DemoApiDoc;
 
+#[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|a| a == "--dump-openapi") {
+        let (_, api) = OpenApiRouter::<DemoState>::with_openapi(DemoApiDoc::openapi())
+            .routes(routes!(run_e2e))
+            .routes(routes!(get_alert_status, set_alert_status))
+            .routes(routes!(list_jobs, create_job))
+            .routes(routes!(cancel_job))
+            .routes(routes!(list_job_runs))
+            .split_for_parts();
+        println!("{}", serde_json::to_string_pretty(&api)?);
+        return Ok(());
+    }
     let config = Arc::new(AppConfig::from_env()?);
     let service_name = if config.service_name == "app" {
         config.scaffold_demo_name.clone()
