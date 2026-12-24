@@ -10,6 +10,14 @@
 - [Development](DEVELOPMENT.md)
 - [Migration](MIGRATION.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
+- [Observability, Tracing & Alerting](OBSERVABILITY.md)
+- [Background Jobs & Scheduler](JOBS_AND_SCHEDULER.md)
+- [Scaffold Demo Guide](SCAFFOLD_DEMO.md)
+- [Rust, UI, Docker & Secrets Standards](SECURITY_AND_SECRETS.md)
+- [Software Factory Guide](factory/SOFTWARE_FACTORY.md)
+- [Hexagonal Architecture](factory/HEXAGONAL_ARCHITECTURE.md)
+- [Living Project Context](context/PROJECT_CONTEXT.md)
+- [Historical Decision Ledger](context/DECISION_LEDGER.md)
 
 ## Standards & Governance
 - [Style Guide](STYLE_GUIDE.md)

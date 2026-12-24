@@ -1,0 +1,18 @@
+# Historical Decision Ledger
+
+Compact chronological index of *why* architectural decisions were made. Always read this before proposing structural changes so resolved decisions are not accidentally revisited.
+
+| ID | Date | Decision | Rationale | Status |
+|----|------|----------|-----------|--------|
+| [ADR-0001](../adr/0001-database-stack.md) | 2026-12-23 | PostgreSQL 17 + `pgvector` (+ optional `pg_duckdb`) | Single-machine hybrid OLTP + vector + partitioned time-series + OLAP views + CSV/`pg_dump` export; permissive OSS | Accepted |
+| [ADR-0002](../adr/0002-redis-valkey-cache.md) | 2026-12-23 | Valkey 8 (`BSD-3-Clause`) behind DNS `redis:6379` | Redis RESP3 drop-in avoiding RSALv2/SSPLv1 licensing | Accepted |
+| [ADR-0003](../adr/0003-openbao-secret-manager.md) | 2026-12-23 | OpenBao (`MPL-2.0`) KVv2 | Dedicated secret manager without BSL restrictions | Accepted |
+| [ADR-0004](../adr/0004-nats-jetstream-events.md) | 2026-12-23 | NATS JetStream (`Apache-2.0`) | Lightweight durable queues, pull consumers, DLQ | Accepted |
+| [ADR-0005](../adr/0005-ingress-egress-isolation.md) | 2026-12-23 | Caddy 2 ingress + Envoy 1.40 egress on `internal: true` | Explicit network perimeter isolation | Accepted |
+| [ADR-0006](../adr/0006-enforced-connection-pooling.md) | 2026-12-23 | Centralized `crates/app-pools` | Prevent unbounded connections, tasks, writes, and log buffers | Accepted |
+| `MILESTONE-01` | 2026-12-24 | Dynamic naming (`PROJECT_NAME` + `<SERVICE>_NAME` + `init-project.sh`) | Reusable scaffold with automatic container/image/OpenAPI/log naming | Active |
+| `MILESTONE-02` | 2026-12-24 | `shadcn/ui` + `allshadcn.com` design system (`ui/`) | Fast, accessible, MIT OSS UI built purely in Docker | Active |
+| `MILESTONE-03` | 2026-12-24 | Prometheus + Grafana + Alertmanager + Tempo + `observe_router` | Automatic API dashboarding, distributed tracing, and provisional demo alerts | Active |
+| `MILESTONE-04` | 2026-12-24 | OpenBao `disable_mlock` removed; `\COPY (SELECT ...)` for partitioned tables | Fixes caught during live Docker E2E verification | Active |
+| `MILESTONE-05` | 2026-12-24 | `crates/app-jobs` hexagonal background & cron job engine | Durable long-running/scheduled jobs with `FOR UPDATE SKIP LOCKED`, progress, retries, cancel | Active |
+| `MILESTONE-06` | 2026-12-24 | Risk-tiered Software Factory (`refresh-context.sh`, `new-feature.sh`) | Full current + historical context without unnecessary gates | Active |

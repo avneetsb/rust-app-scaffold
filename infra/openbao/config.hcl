@@ -1,7 +1,6 @@
 # OpenBao production-reference configuration (MPL-2.0).
 # Local compose runs `-dev` mode; switch to this config with Raft storage and TLS for staging/prod.
 ui = false
-disable_mlock = false
 
 listener "tcp" {
   address     = "0.0.0.0:8200"

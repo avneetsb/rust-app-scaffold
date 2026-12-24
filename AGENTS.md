@@ -3,6 +3,16 @@
 This file is the single source of truth for **all** coding agents working in this repository
 (Pi, Codex, Claude Code, Antigravity, GitHub Copilot, and future agents).
 
+## 0. Fast Context Bootstrap (Software Factory)
+Before starting work, read:
+1. [docs/context/PROJECT_CONTEXT.md](docs/context/PROJECT_CONTEXT.md) — live map of crates, services, DB, routes, and metrics.
+2. [docs/context/DECISION_LEDGER.md](docs/context/DECISION_LEDGER.md) — compact history of *why* decisions were made.
+3. Run `./scripts/refresh-context.sh` for a fresh `.context/repo-snapshot.md` when structure changed.
+
+Use risk-tiered tracks from [docs/factory/SOFTWARE_FACTORY.md](docs/factory/SOFTWARE_FACTORY.md)
+(Tier 1 Fast / Tier 2 Standard / Tier 3 Architectural) so trivial edits avoid unnecessary gates.
+Follow [docs/factory/HEXAGONAL_ARCHITECTURE.md](docs/factory/HEXAGONAL_ARCHITECTURE.md) (Domain → Ports → Adapters → Driving Surfaces).
+
 ## 1. Non-Negotiable Architecture Rules
 - **Pure Rust + Containerized Only:** Zero host machine toolchain dependencies. Everything builds,
   lints, tests, indexes, and runs via Docker (`compose.yaml` + `compose.tools.yaml`).
@@ -23,6 +33,11 @@ This file is the single source of truth for **all** coding agents working in thi
   search [AllShadcn](https://allshadcn.com/) before authoring custom primitives.
 - **Dynamic Naming:** Never hardcode monorepo or microservice names in Docker containers, logs, or
   OpenAPI titles. Always configure via `PROJECT_NAME` and `<SERVICE>_NAME` (or `./scripts/init-project.sh`).
+- **Automatic Observability & Distributed Tracing:** Every HTTP microservice MUST wrap its Axum
+  router with `app_http::observe_router`, expose `/metrics`, export OTLP traces to Tempo via
+  `app_telemetry::init`, and register a scrape target in `infra/observability/prometheus/prometheus.yml`.
+- **Docker & Secret Standards:** Multi-stage non-root images, explicit `HEALTHCHECK`, `internal: true`
+  network, zero committed secrets, `SecretString` redaction, and OpenBao KVv2 for runtime secrets.
 
 ## 2. Enforced 18-Stage Agentic Development Lifecycle
 Every non-trivial change MUST progress through:

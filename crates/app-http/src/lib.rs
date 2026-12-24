@@ -2,12 +2,17 @@
 
 use app_core::AppError;
 use axum::{
-    Json,
-    http::StatusCode,
+    Json, Router,
+    extract::{MatchedPath, Request, State},
+    http::{HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::Serialize;
+use std::sync::Arc;
+use std::time::Instant;
+use tracing::Instrument;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -127,6 +132,80 @@ pub fn render_metrics(handle: &PrometheusHandle) -> impl IntoResponse + use<> {
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
         handle.render(),
     )
+}
+
+/// Attach automatic API observability (Prometheus request counters, latency histograms,
+/// in-flight gauge, correlation ID echo, and distributed tracing spans) to any Axum [`Router`].
+///
+/// Enforced by `scripts/check-architecture.sh` so every microservice API automatically populates
+/// the Grafana API Observability dashboard and Tempo distributed traces.
+pub fn observe_router<S>(router: Router<S>, service_name: impl Into<String>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let svc = Arc::new(service_name.into());
+    router.layer(middleware::from_fn_with_state(svc, observe_middleware))
+}
+
+async fn observe_middleware(
+    State(service): State<Arc<String>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or_else(|| "unmatched".to_string(), |p| p.as_str().to_string());
+    let correlation_id = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map_or_else(|| Uuid::now_v7().to_string(), ToString::to_string);
+    let traceparent = req
+        .headers()
+        .get("traceparent")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+
+    let svc = service.as_str().to_string();
+    metrics::gauge!("http_requests_in_flight", "service" => svc.clone()).increment(1.0);
+    let start = Instant::now();
+
+    let span = tracing::info_span!(
+        "http.request",
+        service = %svc,
+        http.method = %method,
+        http.route = %route,
+        correlation_id = %correlation_id,
+        traceparent = ?traceparent,
+    );
+
+    let mut resp = next.run(req).instrument(span).await;
+    let status = resp.status().as_u16().to_string();
+    let elapsed_secs = start.elapsed().as_secs_f64();
+
+    metrics::gauge!("http_requests_in_flight", "service" => svc.clone()).decrement(1.0);
+    metrics::counter!(
+        "http_requests_total",
+        "service" => svc.clone(),
+        "method" => method.clone(),
+        "route" => route.clone(),
+        "status" => status.clone(),
+    )
+    .increment(1);
+    metrics::histogram!(
+        "http_request_duration_seconds",
+        "service" => svc,
+        "method" => method,
+        "route" => route,
+    )
+    .record(elapsed_secs);
+
+    if let Ok(header_val) = HeaderValue::from_str(&correlation_id) {
+        resp.headers_mut().insert("x-request-id", header_val);
+    }
+    resp
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 app-core.workspace = true
 axum.workspace = true
+metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 serde.workspace = true
 tracing.workspace = true

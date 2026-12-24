@@ -26,6 +26,9 @@ infra/openbao/unseal-keys.json
 .codegraph/*.db-*
 .codegraph/*.lock
 
+# Auto-generated Software Factory context snapshot
+.context/
+
 # Beads local runtime locks/temp (keep .beads/config.yaml & metadata tracked)
 .beads/dolt/
 .beads/*.lock
@@ -41,6 +44,7 @@ infra/openbao/unseal-keys.json
 # UI build artifacts
 ui/node_modules/
 ui/dist/
+ui/tsconfig.tsbuildinfo
 
 # OS & editor noise
 .DS_Store

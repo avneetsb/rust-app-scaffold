@@ -179,6 +179,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
+    let app = app_http::observe_router(app, service_name.clone());
 
     let listener = TcpListener::bind(&config.api_gateway_bind).await?;
     tracing::info!(bind = %config.api_gateway_bind, "api-gateway listening");

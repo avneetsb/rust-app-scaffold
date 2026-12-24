@@ -9,10 +9,12 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Sparkles,
   Sun,
   Trash2,
 } from "lucide-react";
 import { DesignSystemView } from "@/components/DesignSystemView";
+import { ScaffoldDemoView } from "@/components/ScaffoldDemoView";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -206,6 +208,9 @@ export function App() {
             </TabsTrigger>
             <TabsTrigger value="design">
               <Palette className="h-4 w-4" /> Design System
+            </TabsTrigger>
+            <TabsTrigger value="demo">
+              <Sparkles className="h-4 w-4" /> Scaffold Demo
             </TabsTrigger>
           </TabsList>
 
@@ -483,6 +488,10 @@ export function App() {
 
           <TabsContent value="design">
             <DesignSystemView dark={dark} onToggleDark={setDark} />
+          </TabsContent>
+
+          <TabsContent value="demo">
+            <ScaffoldDemoView dark={dark} onToggleDark={setDark} />
           </TabsContent>
         </Tabs>
       </main>

@@ -1,0 +1,40 @@
+[package]
+name = "scaffold-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# THROWAWAY DEMO SERVICE ("Scaffold Demo").
+# Remove cleanly at any time with `./scripts/remove-demo.sh`.
+
+[dependencies]
+anyhow.workspace = true
+app-cache.workspace = true
+app-config.workspace = true
+app-core.workspace = true
+app-db.workspace = true
+app-events.workspace = true
+app-http.workspace = true
+app-jobs.workspace = true
+app-ml.workspace = true
+app-pools.workspace = true
+app-secrets.workspace = true
+app-telemetry.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

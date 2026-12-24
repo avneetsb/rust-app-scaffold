@@ -1,0 +1,58 @@
+groups:
+  - name: platform_provisional_alerts
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Target {{ $labels.job }} is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} for > 30s."
+
+      - alert: HighHttpErrorRate
+        expr: |
+          (
+            sum by (service) (rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum by (service) (rate(http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High 5xx error rate on {{ $labels.service }}"
+          description: "5xx rate exceeded 5% over 5 minutes."
+
+      - alert: HighHttpLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, service) (rate(http_request_duration_seconds_bucket[5m]))
+          ) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 latency on {{ $labels.service }}"
+          description: "p95 HTTP latency exceeded 500ms for 2 minutes."
+
+      - alert: ScaffoldDemoAlertTriggered
+        expr: scaffold_demo_alert_active == 1
+        for: 5s
+        labels:
+          severity: warning
+          demo: "true"
+        annotations:
+          summary: "Scaffold Demo provisional alert fired"
+          description: "Triggered via POST /demo/api/v1/demo/alert to verify Prometheus -> Alertmanager pipeline."
+
+      - alert: ProvisionalDemoHeartbeat
+        expr: vector(1)
+        for: 0s
+        labels:
+          severity: info
+          demo: "true"
+        annotations:
+          summary: "Provisional alerting pipeline heartbeat"
+          description: "Informational demo alert confirming Prometheus rule evaluation and Alertmanager routing work."

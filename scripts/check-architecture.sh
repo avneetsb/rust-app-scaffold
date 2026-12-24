@@ -17,6 +17,23 @@ for dir in crates services ui infra docs scripts .github .beads .codegraph; do
   [[ -d "${dir}" ]] || fail "Missing required directory: ${dir}"
 done
 [[ -f "ui/components.json" ]] || fail "Missing shadcn/ui config: ui/components.json"
+grep -q 'shadcn-ui/ui' ui/components.json || fail "ui/components.json must reference shadcn-ui/ui"
+grep -q 'allshadcn.com' ui/components.json || fail "ui/components.json must reference allshadcn.com"
+
+# 2b. Enforce automatic API observability & Prometheus scrape registration for HTTP microservices
+for svc in services/api-gateway services/ml-service services/scaffold-demo; do
+  if [[ -d "${svc}" ]]; then
+    svc_name="$(basename "${svc}")"
+    grep -q 'observe_router' "${svc}/src/main.rs" || fail "${svc} must wrap its router with app_http::observe_router"
+    grep -q '/metrics' "${svc}/src/main.rs" || fail "${svc} must expose /metrics"
+    grep -q "job_name: ${svc_name}" infra/observability/prometheus/prometheus.yml || fail "${svc_name} missing Prometheus scrape job"
+  fi
+done
+
+# 2c. Basic secret hygiene scan (forbid committed private keys)
+if grep -rnE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' crates services ui infra docs 2>/dev/null; then
+  fail "Private key material detected in repository!"
+fi
 
 # 2. Required multi-agent files
 for file in AGENTS.md CLAUDE.md .github/copilot-instructions.md .pi/rules.md .codex/instructions.md .antigravity/rules.md; do

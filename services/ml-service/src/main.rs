@@ -114,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state);
+    let app = app_http::observe_router(app, service_name.clone());
 
     let listener = TcpListener::bind(&config.ml_service_bind).await?;
     tracing::info!(bind = %config.ml_service_bind, "ml-service listening");

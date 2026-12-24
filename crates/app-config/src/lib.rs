@@ -25,6 +25,8 @@ pub struct AppConfig {
     pub migrator_name: String,
     /// Configured name for the UI microservice.
     pub ui_name: String,
+    /// Configured name for the throwaway Scaffold Demo microservice.
+    pub scaffold_demo_name: String,
 
     /// Service environment (`development`, `staging`, `production`).
     pub app_env: String,
@@ -43,6 +45,10 @@ pub struct AppConfig {
     pub ml_service_bind: String,
     /// Metrics bind address for `event-worker`.
     pub event_worker_metrics_bind: String,
+    /// HTTP bind address for `scaffold-demo`.
+    pub scaffold_demo_bind: String,
+    /// Optional OpenTelemetry OTLP HTTP endpoint (e.g. `http://tempo:4318/v1/traces`).
+    pub otel_exporter_otlp_endpoint: Option<String>,
 
     /// Database connection & pool settings.
     pub database_url: String,
@@ -125,6 +131,7 @@ struct DefaultConfig<'a> {
     ml_service_name: &'a str,
     migrator_name: &'a str,
     ui_name: &'a str,
+    scaffold_demo_name: &'a str,
     app_env: &'a str,
     app_log_level: &'a str,
     app_log_format: &'a str,
@@ -133,6 +140,8 @@ struct DefaultConfig<'a> {
     api_gateway_bind: &'a str,
     ml_service_bind: &'a str,
     event_worker_metrics_bind: &'a str,
+    scaffold_demo_bind: &'a str,
+    otel_exporter_otlp_endpoint: Option<&'a str>,
     database_url: &'a str,
     db_pool_max_connections: u32,
     db_pool_min_connections: u32,
@@ -177,6 +186,7 @@ impl Default for DefaultConfig<'static> {
             ml_service_name: "ml-service",
             migrator_name: "migrator",
             ui_name: "ui",
+            scaffold_demo_name: "scaffold-demo",
             app_env: "development",
             app_log_level: "info",
             app_log_format: "json",
@@ -185,6 +195,8 @@ impl Default for DefaultConfig<'static> {
             api_gateway_bind: "0.0.0.0:3000",
             ml_service_bind: "0.0.0.0:3001",
             event_worker_metrics_bind: "0.0.0.0:9092",
+            scaffold_demo_bind: "0.0.0.0:3002",
+            otel_exporter_otlp_endpoint: None,
             database_url: "postgres://app:change-me-in-openbao@db:5432/appdb",
             db_pool_max_connections: 24,
             db_pool_min_connections: 4,

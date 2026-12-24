@@ -14,6 +14,30 @@
 		reverse_proxy ml-service:3001
 	}
 
+	handle /demo/* {
+		uri strip_prefix /demo
+		reverse_proxy scaffold-demo:3002
+	}
+
+	handle /openapi/demo.json {
+		rewrite * /openapi.json
+		reverse_proxy scaffold-demo:3002
+	}
+
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	handle /prometheus/* {
+		uri strip_prefix /prometheus
+		reverse_proxy prometheus:9090
+	}
+
+	handle /alerts/* {
+		uri strip_prefix /alerts
+		reverse_proxy alertmanager:9093
+	}
+
 	handle /openapi/ml.json {
 		rewrite * /openapi.json
 		reverse_proxy ml-service:3001
