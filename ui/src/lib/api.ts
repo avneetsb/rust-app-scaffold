@@ -51,8 +51,15 @@ export interface SimilarityResponse {
   cosine_similarity: number;
 }
 
+export interface AuthStatus {
+  authenticated: boolean;
+  subject: string;
+  method: string;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
   });
@@ -71,6 +78,13 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  login: (username: string, password: string) =>
+    requestJson<AuthStatus>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => requestJson<void>("/api/v1/auth/logout", { method: "POST" }),
+  me: () => requestJson<AuthStatus>("/api/v1/auth/me"),
   meta: () => requestJson<PlatformMeta>("/api/v1/meta"),
   readyz: async (): Promise<HealthStatus> => {
     const res = await fetch("/readyz");

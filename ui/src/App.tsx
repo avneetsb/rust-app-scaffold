@@ -5,6 +5,8 @@ import {
   Brain,
   Database,
   FileCode2,
+  Lock,
+  LogOut,
   Moon,
   Palette,
   Plus,
@@ -12,8 +14,10 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Wand2,
 } from "lucide-react";
 import { DesignSystemView } from "@/components/DesignSystemView";
+import { FactoryStudioView } from "@/components/FactoryStudioView";
 import { ScaffoldDemoView } from "@/components/ScaffoldDemoView";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +38,10 @@ import { api, type EmbedResponse, type HealthStatus, type ItemDto, type Platform
 
 export function App() {
   const [dark, setDark] = useState(false);
+  const [authedUser, setAuthedUser] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [loginUser, setLoginUser] = useState("owner");
+  const [loginPass, setLoginPass] = useState("");
   const [meta, setMeta] = useState<PlatformMeta | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [items, setItems] = useState<ItemDto[]>([]);
@@ -65,6 +73,9 @@ export function App() {
     setLoading(true);
     setError(null);
     try {
+      const me = await api.me();
+      setAuthedUser(me.subject);
+      setAuthChecked(true);
       const [m, h, list, mod] = await Promise.all([
         api.meta(),
         api.readyz(),
@@ -78,11 +89,34 @@ export function App() {
       setModels(mod.models);
       document.title = `${m.project_name} — ${m.services.ui}`;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to contact API gateway");
+      setAuthedUser(null);
+      setAuthChecked(true);
+      const msg = err instanceof Error ? err.message : "Authentication required";
+      if (!msg.toLowerCase().includes("authentication") && !msg.includes("401")) {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      const res = await api.login(loginUser, loginPass);
+      setAuthedUser(res.subject);
+      setLoginPass("");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Invalid credentials");
+    }
+  };
+
+  const handleLogout = async () => {
+    await api.logout();
+    setAuthedUser(null);
+  };
 
   useEffect(() => {
     void refresh();
@@ -155,6 +189,56 @@ export function App() {
 
   const projectName = meta?.project_name ?? "rust-app-scaffold";
 
+  if (authChecked && !authedUser) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+        <Card className="w-full max-w-sm">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Lock className="h-5 w-5" />
+              Owner Sign In
+            </CardTitle>
+            <CardDescription>
+              Protected by single-owner <code>app-auth</code> session cookies.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {error && (
+              <Alert variant="destructive" className="mb-4">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="login-user">Username</Label>
+                <Input
+                  id="login-user"
+                  value={loginUser}
+                  onChange={(e) => setLoginUser(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="login-pass">Password</Label>
+                <Input
+                  id="login-pass"
+                  type="password"
+                  value={loginPass}
+                  onChange={(e) => setLoginPass(e.target.value)}
+                  placeholder="OWNER_PASSWORD from .env"
+                  required
+                />
+              </div>
+              <Button type="submit" className="w-full">
+                Sign In
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
@@ -180,6 +264,12 @@ export function App() {
             >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
+            {authedUser && (
+              <Button variant="ghost" size="sm" onClick={() => void handleLogout()}>
+                <LogOut className="h-3.5 w-3.5" />
+                {authedUser}
+              </Button>
+            )}
           </div>
         </div>
       </header>
@@ -211,6 +301,9 @@ export function App() {
             </TabsTrigger>
             <TabsTrigger value="demo">
               <Sparkles className="h-4 w-4" /> Scaffold Demo
+            </TabsTrigger>
+            <TabsTrigger value="studio">
+              <Wand2 className="h-4 w-4" /> Factory Studio
             </TabsTrigger>
           </TabsList>
 
@@ -492,6 +585,10 @@ export function App() {
 
           <TabsContent value="demo">
             <ScaffoldDemoView dark={dark} onToggleDark={setDark} />
+          </TabsContent>
+
+          <TabsContent value="studio">
+            <FactoryStudioView health={health} />
           </TabsContent>
         </Tabs>
       </main>

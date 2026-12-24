@@ -1,0 +1,38 @@
+[
+  {
+    "id": "tier1-validation-bound",
+    "tier": "fast",
+    "focus": "app-core",
+    "prompt": "Add a helper `validate_positive_f64(field, value)` in crates/app-core with unit tests for negative, zero, NaN, and positive numbers."
+  },
+  {
+    "id": "tier2-new-job",
+    "tier": "standard",
+    "focus": "app-jobs",
+    "prompt": "Scaffold and register a `demo.cleanup` JobHandler that checks cancellation, reports 50% and 100% progress, and has a unit test using InMemoryJobStore."
+  },
+  {
+    "id": "tier2-expense-entity",
+    "tier": "standard",
+    "focus": "app-migrations",
+    "prompt": "Use `cargo factory scaffold-entity --name expense --fields title:string,amount:f64` to add a reversible migration and register it in app-migrations."
+  },
+  {
+    "id": "tier2-rate-limit-route",
+    "tier": "standard",
+    "focus": "app-resilience",
+    "prompt": "Add a unit-tested helper in app-resilience returning remaining quota count alongside RateLimiter::check."
+  },
+  {
+    "id": "tier2-blob-metadata",
+    "tier": "standard",
+    "focus": "app-storage",
+    "prompt": "Add `exists(&self, key: &str) -> AppResult<bool>` to BlobStore trait, LocalFsBlobStore, and InMemoryBlobStore with tests."
+  },
+  {
+    "id": "tier2-notify-batch",
+    "tier": "standard",
+    "focus": "app-notify",
+    "prompt": "Add a `send_many` helper in app-notify that delivers a slice of notifications sequentially and stops on first error, with unit tests."
+  }
+]
