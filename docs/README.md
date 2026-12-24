@@ -18,6 +18,7 @@
 - [Hexagonal Architecture](factory/HEXAGONAL_ARCHITECTURE.md)
 - [Living Project Context](context/PROJECT_CONTEXT.md)
 - [Historical Decision Ledger](context/DECISION_LEDGER.md)
+- [Episodic Pitfalls Ledger](context/PITFALLS_LEDGER.md)
 
 ## Standards & Governance
 - [Style Guide](STYLE_GUIDE.md)

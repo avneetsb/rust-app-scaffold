@@ -1,0 +1,13 @@
+# Pi Barebones Harness Profile
+# Start every task with:
+#   cargo factory context --task "<goal>" --budget 4000
+# After every edit run:
+#   ./scripts/policy-proxy.sh && cargo factory verify --json
+
+[harness]
+name = "pi"
+context_budget_tokens = 4000
+verifier = "cargo factory verify --json"
+policy_proxy = "./scripts/policy-proxy.sh"
+snapshot_before_edit = "cargo factory snapshot"
+cards_dir = ".agent/cards"

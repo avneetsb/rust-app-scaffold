@@ -296,8 +296,6 @@ services:
         condition: service_healthy
       openbao:
         condition: service_healthy
-      tempo:
-        condition: service_started
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/healthz"]
       interval: 10s
@@ -306,8 +304,9 @@ services:
     networks:
       - internal
 
-  # Distributed Tracing Backend (Grafana Tempo OSS, AGPLv3)
+  # Distributed Tracing Backend (Grafana Tempo OSS, AGPLv3 — opt-in via `--profile obs`)
   tempo:
+    profiles: ["obs"]
     image: grafana/tempo:latest
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-tempo
     restart: unless-stopped
@@ -318,8 +317,9 @@ services:
     networks:
       - internal
 
-  # Metrics & Provisional Alert Evaluation (Prometheus, Apache-2.0)
+  # Metrics & Provisional Alert Evaluation (Prometheus, Apache-2.0 — opt-in via `--profile obs`)
   prometheus:
+    profiles: ["obs"]
     image: prom/prometheus:latest
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-prometheus
     restart: unless-stopped
@@ -339,8 +339,9 @@ services:
     networks:
       - internal
 
-  # Provisional Alert Routing (Alertmanager, Apache-2.0)
+  # Provisional Alert Routing (Alertmanager, Apache-2.0 — opt-in via `--profile obs`)
   alertmanager:
+    profiles: ["obs"]
     image: prom/alertmanager:latest
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-alertmanager
     restart: unless-stopped
@@ -356,8 +357,9 @@ services:
     networks:
       - internal
 
-  # Dashboards & Trace Visualization (Grafana OSS, AGPLv3)
+  # Dashboards & Trace Visualization (Grafana OSS, AGPLv3 — opt-in via `--profile obs`)
   grafana:
+    profiles: ["obs"]
     image: grafana/grafana-oss:latest
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-grafana
     restart: unless-stopped

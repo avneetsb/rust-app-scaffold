@@ -26,8 +26,9 @@ infra/openbao/unseal-keys.json
 .codegraph/*.db-*
 .codegraph/*.lock
 
-# Auto-generated Software Factory context snapshot
+# Auto-generated Software Factory context snapshot & safety snapshots
 .context/
+.snapshots/
 
 # Beads local runtime locks/temp (keep .beads/config.yaml & metadata tracked)
 .beads/dolt/

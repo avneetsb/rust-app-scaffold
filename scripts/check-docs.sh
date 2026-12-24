@@ -43,6 +43,7 @@ REQUIRED_FILES=(
   "docs/factory/HEXAGONAL_ARCHITECTURE.md"
   "docs/context/PROJECT_CONTEXT.md"
   "docs/context/DECISION_LEDGER.md"
+  "docs/context/PITFALLS_LEDGER.md"
   "docs/adr/README.md"
   "docs/rfc/README.md"
   "docs/spec/README.md"

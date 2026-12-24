@@ -7,7 +7,8 @@ This file is the single source of truth for **all** coding agents working in thi
 Before starting work, read:
 1. [docs/context/PROJECT_CONTEXT.md](docs/context/PROJECT_CONTEXT.md) — live map of crates, services, DB, routes, and metrics.
 2. [docs/context/DECISION_LEDGER.md](docs/context/DECISION_LEDGER.md) — compact history of *why* decisions were made.
-3. Run `./scripts/refresh-context.sh` for a fresh `.context/repo-snapshot.md` when structure changed.
+3. [docs/context/PITFALLS_LEDGER.md](docs/context/PITFALLS_LEDGER.md) — solved bugs so agents never repeat past mistakes.
+4. For small/local models or barebones harnesses: run `cargo factory context --task "<goal>" --budget 4000`, consult `.agent/cards/*.md`, and verify with `./scripts/policy-proxy.sh && cargo factory verify --json`.
 
 Use risk-tiered tracks from [docs/factory/SOFTWARE_FACTORY.md](docs/factory/SOFTWARE_FACTORY.md)
 (Tier 1 Fast / Tier 2 Standard / Tier 3 Architectural) so trivial edits avoid unnecessary gates.

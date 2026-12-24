@@ -1,0 +1,11 @@
+# DeepSeek / Bash-First Barebones Harness Configuration
+name: deepseek-bash-harness
+mode: bash_first
+context_budget_tokens: 4000
+bootstrap_commands:
+  - "cargo factory context --task \"${TASK}\" --budget 4000"
+  - "cargo factory snapshot --label pre-task"
+verify_command: "./scripts/policy-proxy.sh && cargo factory verify --json"
+max_repair_iterations: 5
+rollback_command: "cargo factory undo --apply"
+cards_dir: ".agent/cards"

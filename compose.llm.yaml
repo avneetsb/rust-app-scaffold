@@ -1,0 +1,20 @@
+# Optional local LLM inference profile (100% free OSS, MIT License).
+# Launch with: `make up-llm` (or `docker compose -f compose.yaml -f compose.llm.yaml --profile llm up -d`)
+# Then pull your preferred local model inside the container, e.g.:
+#   docker compose -f compose.yaml -f compose.llm.yaml exec ollama ollama pull qwen3:30b-a3b
+services:
+  ollama:
+    profiles: ["llm"]
+    image: ollama/ollama:latest
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-ollama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - internal
+      - egress_net
+
+volumes:
+  ollama_data:

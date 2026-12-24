@@ -2,7 +2,7 @@
 COMPOSE := docker compose
 TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools
 
-.PHONY: help bootstrap init-project up up-dev down logs ps build fmt clippy test deny check arch docs bench export-db codegraph-init codegraph-status beads-ready beads-prime shell ui-check
+.PHONY: help bootstrap init-project up up-obs up-llm up-dev down logs ps build fmt clippy test deny check arch docs bench export-db codegraph-init codegraph-status beads-ready beads-prime shell ui-check verify doctor snapshot undo
 
 help:
 	@echo "Container-first targets (only Docker required on host):"
@@ -39,6 +39,24 @@ ui-check:
 
 up:
 	$(COMPOSE) up -d --build
+
+up-obs:
+	$(COMPOSE) --profile obs up -d --build
+
+up-llm:
+	$(COMPOSE) -f compose.yaml -f compose.llm.yaml --profile llm up -d
+
+verify:
+	cargo factory verify
+
+doctor:
+	cargo factory doctor
+
+snapshot:
+	cargo factory snapshot
+
+undo:
+	cargo factory undo
 
 up-dev:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up -d --build
