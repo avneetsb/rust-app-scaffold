@@ -1,5 +1,6 @@
 //! `api-gateway`: primary OpenAPI 3.1 REST microservice composing reusable `app-*` crates.
 
+use app_auth::{AuthPrincipal, AuthProvider, SESSION_COOKIE_NAME, SingleOwnerAuth, require_auth};
 use app_cache::{CacheStore, PooledRedisCache, get_json, set_json};
 use app_config::AppConfig;
 use app_core::{AppError, PageRequest, RequestContext, validate_non_empty};
@@ -9,9 +10,10 @@ use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metri
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
 use app_secrets::OpenBaoClient;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header::SET_COOKIE},
+    middleware,
     response::IntoResponse,
     routing::get,
 };
@@ -28,6 +30,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct AppState {
     config: Arc<AppConfig>,
+    auth: Arc<dyn AuthProvider>,
     db: DbPool,
     items: ItemRepository,
     cache: Arc<dyn CacheStore>,
@@ -108,6 +111,19 @@ fn resolve_service_name(config: &AppConfig) -> String {
     }
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AuthStatusDto {
+    authenticated: bool,
+    subject: String,
+    method: String,
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -116,6 +132,8 @@ fn resolve_service_name(config: &AppConfig) -> String {
         description = "OpenAPI 3.1 contract for the containerized pure-Rust API gateway."
     ),
     components(schemas(
+        LoginRequest,
+        AuthStatusDto,
         CreateItemRequest,
         ItemDto,
         ItemPageDto,
@@ -133,6 +151,9 @@ struct ApiDoc;
 async fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--dump-openapi") {
         let (_, api) = OpenApiRouter::<AppState>::with_openapi(ApiDoc::openapi())
+            .routes(routes!(login))
+            .routes(routes!(logout))
+            .routes(routes!(me))
             .routes(routes!(platform_meta))
             .routes(routes!(list_items, create_item))
             .routes(routes!(get_item, delete_item))
@@ -151,8 +172,10 @@ async fn main() -> anyhow::Result<()> {
     let publisher = JetStreamPublisher::new(queue);
     publisher.ensure_stream(&config.nats_stream_name).await?;
 
+    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
     let state = AppState {
         config: Arc::clone(&config),
+        auth: Arc::clone(&auth),
         items: ItemRepository::new(db.clone()),
         db,
         cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
@@ -163,6 +186,9 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(login))
+        .routes(routes!(logout))
+        .routes(routes!(me))
         .routes(routes!(platform_meta))
         .routes(routes!(list_items, create_item))
         .routes(routes!(get_item, delete_item))
@@ -184,6 +210,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
+        .layer(middleware::from_fn_with_state(auth, require_auth))
         .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
             MakeRequestUuid,
         ))
@@ -236,6 +263,65 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
             checks,
         }),
     )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    request_body = LoginRequest,
+    responses(
+        (status = 200, description = "Authenticated session issued", body = AuthStatusDto),
+        (status = 401, description = "Invalid credentials", body = ErrorBody)
+    )
+)]
+async fn login(
+    State(state): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (token, principal) = state.auth.login(&req.username, &req.password)?;
+    let cookie = format!(
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        state.config.auth_session_ttl_secs
+    );
+    let mut headers = axum::http::HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        headers.insert(SET_COOKIE, val);
+    }
+    Ok((
+        headers,
+        Json(AuthStatusDto {
+            authenticated: true,
+            subject: principal.subject,
+            method: principal.method,
+        }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/logout",
+    responses((status = 204, description = "Session cleared"))
+)]
+async fn logout() -> impl IntoResponse {
+    let mut headers = axum::http::HeaderMap::new();
+    let clear = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    if let Ok(val) = HeaderValue::from_str(&clear) {
+        headers.insert(SET_COOKIE, val);
+    }
+    (StatusCode::NO_CONTENT, headers)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/me",
+    responses((status = 200, description = "Current authenticated owner", body = AuthStatusDto))
+)]
+async fn me(Extension(principal): Extension<AuthPrincipal>) -> Json<AuthStatusDto> {
+    Json(AuthStatusDto {
+        authenticated: true,
+        subject: principal.subject,
+        method: principal.method,
+    })
 }
 
 #[utoipa::path(

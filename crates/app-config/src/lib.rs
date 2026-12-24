@@ -120,6 +120,25 @@ pub struct AppConfig {
     pub ml_embedding_dim: usize,
     /// Internal ML service base URL.
     pub ml_service_url: String,
+
+    /// Single-owner auth username.
+    pub owner_username: String,
+    /// Single-owner auth password (redacted; hydrate from OpenBao in production).
+    pub owner_password: SecretString,
+    /// Personal API key accepted via `X-API-Key` header (redacted).
+    pub owner_api_key: SecretString,
+    /// HMAC signing secret for session tokens (redacted).
+    pub auth_signing_key: SecretString,
+    /// Session token TTL in seconds.
+    pub auth_session_ttl_secs: u64,
+    /// Local directory for `app-storage` blob files (backed by Docker volume).
+    pub storage_local_dir: String,
+    /// Optional `ntfy` push topic URL (e.g. `https://ntfy.sh/my-private-topic`).
+    pub notify_ntfy_url: Option<String>,
+    /// Optional outbound webhook URL (Discord/Telegram/Slack/custom).
+    pub notify_webhook_url: Option<String>,
+    /// Optional HMAC secret for signing outbound webhooks.
+    pub notify_webhook_secret: Option<SecretString>,
 }
 
 #[derive(Debug, Serialize)]
@@ -174,6 +193,15 @@ struct DefaultConfig<'a> {
     ml_model_default: &'a str,
     ml_embedding_dim: usize,
     ml_service_url: &'a str,
+    owner_username: &'a str,
+    owner_password: &'a str,
+    owner_api_key: &'a str,
+    auth_signing_key: &'a str,
+    auth_session_ttl_secs: u64,
+    storage_local_dir: &'a str,
+    notify_ntfy_url: Option<&'a str>,
+    notify_webhook_url: Option<&'a str>,
+    notify_webhook_secret: Option<&'a str>,
 }
 
 impl Default for DefaultConfig<'static> {
@@ -229,6 +257,15 @@ impl Default for DefaultConfig<'static> {
             ml_model_default: "baseline-embed-v1",
             ml_embedding_dim: 16,
             ml_service_url: "http://ml-service:3001",
+            owner_username: "owner",
+            owner_password: "change-me-owner-pass",
+            owner_api_key: "dev-owner-api-key-change-me",
+            auth_signing_key: "dev-auth-signing-key-change-in-prod",
+            auth_session_ttl_secs: 86_400,
+            storage_local_dir: "/data/blobs",
+            notify_ntfy_url: None,
+            notify_webhook_url: None,
+            notify_webhook_secret: None,
         }
     }
 }

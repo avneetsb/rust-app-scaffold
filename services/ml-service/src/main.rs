@@ -1,10 +1,11 @@
 //! `ml-service`: dedicated OpenAPI 3.1 microservice for pure-Rust ML embedding & similarity flows.
 
+use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
 use app_config::AppConfig;
 use app_http::{ApiError, ErrorBody, HealthStatus, render_metrics};
 use app_ml::{MlFlowRequest, ModelRegistry, cosine_similarity};
 use app_pools::AsyncTaskPool;
-use axum::{Json, Router, extract::State, response::IntoResponse, routing::get};
+use axum::{Json, Router, extract::State, middleware, response::IntoResponse, routing::get};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -108,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
         .split_for_parts();
     api.info.title = format!("{} — {}", config.project_name, service_name);
 
+    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
     let openapi_json = Arc::new(api);
     let app: Router = router
         .route("/healthz", get(healthz))
@@ -122,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
+        .layer(middleware::from_fn_with_state(auth, require_auth))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     let app = app_http::observe_router(app, service_name.clone());

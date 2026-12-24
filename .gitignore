@@ -16,6 +16,7 @@ infra/openbao/unseal-keys.json
 # Data & exports
 /data/
 /exports/
+/backups/
 *.parquet
 *.dump
 *.sql.gz

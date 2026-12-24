@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+app-auth.workspace = true
 app-cache.workspace = true
 app-config.workspace = true
 app-core.workspace = true

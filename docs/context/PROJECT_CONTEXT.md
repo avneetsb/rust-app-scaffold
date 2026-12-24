@@ -18,6 +18,12 @@
 | `app-http` | Shared HTTP + auto observability | `ApiError`, `ErrorBody`, `observe_router`, `render_metrics` |
 | `app-ml` | Pure-Rust ML flows | `Embedder`, `ModelRegistry`, `cosine_similarity`, optional `burn` feature |
 | `app-jobs` | Background & cron job engine | `JobStore`, `JobHandler`, `JobEngine`, `SeaOrmJobStore`, `InMemoryJobStore` |
+| `app-auth` | Single-owner auth (0 containers) | `AuthProvider`, `SingleOwnerAuth`, `AuthPrincipal`, `require_auth` middleware |
+| `app-storage` | Local-volume blob storage | `BlobStore`, `LocalFsBlobStore`, `InMemoryBlobStore` (S3 swap-ready) |
+| `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier` |
+| `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter`, `CircuitBreaker`, `check_or_store_idempotency` |
+| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify`, `context`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `scaffold-*` |
+| `arch-tests` | Executable hexagonal DAG tests | `cargo metadata` + SQL/observability/purity fitness checks |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 
 ## Microservices (`services/*`)

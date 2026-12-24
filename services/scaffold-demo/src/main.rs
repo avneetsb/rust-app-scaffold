@@ -2,6 +2,7 @@
 //!
 //! Safely delete this entire service anytime via `./scripts/remove-demo.sh`.
 
+use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
 use app_cache::{CacheStore, PooledRedisCache, get_json, set_json};
 use app_config::AppConfig;
 use app_core::RequestContext;
@@ -19,6 +20,7 @@ use async_trait::async_trait;
 use axum::{
     Json, Router,
     extract::{Path, State},
+    middleware,
     response::IntoResponse,
     routing::get,
 };
@@ -335,6 +337,7 @@ async fn main() -> anyhow::Result<()> {
         state.config.project_name, service_name
     );
 
+    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&state.config));
     let openapi_json = Arc::new(api);
     let app: Router = router
         .route("/healthz", get(healthz))
@@ -349,6 +352,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
+        .layer(middleware::from_fn_with_state(auth, require_auth))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

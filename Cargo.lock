@@ -204,6 +204,7 @@ name = "api-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-auth",
  "app-cache",
  "app-config",
  "app-core",
@@ -224,6 +225,22 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
+]
+
+[[package]]
+name = "app-auth"
+version = "0.1.0"
+dependencies = [
+ "app-config",
+ "app-core",
+ "app-http",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hmac 0.13.0",
+ "serde",
+ "sha2 0.11.0",
+ "subtle",
 ]
 
 [[package]]
@@ -339,6 +356,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-notify"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "app-pools",
+ "async-trait",
+ "base64 0.22.1",
+ "hmac 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "app-pools"
 version = "0.1.0"
 dependencies = [
@@ -354,6 +387,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-resilience"
+version = "0.1.0"
+dependencies = [
+ "app-cache",
+ "app-core",
+ "tokio",
+]
+
+[[package]]
 name = "app-secrets"
 version = "0.1.0"
 dependencies = [
@@ -365,6 +407,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "app-storage"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "async-trait",
+ "tokio",
 ]
 
 [[package]]
@@ -393,7 +444,10 @@ dependencies = [
  "app-core",
  "app-events",
  "app-ml",
+ "app-notify",
+ "app-resilience",
  "app-secrets",
+ "app-storage",
 ]
 
 [[package]]
@@ -1792,6 +1846,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "const-random"
 version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2895,7 +2955,7 @@ version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
- "const-oid",
+ "const-oid 0.9.6",
  "pem-rfc7468",
  "zeroize",
 ]
@@ -2972,6 +3032,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.3",
+ "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -4977,6 +5038,7 @@ name = "ml-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-auth",
  "app-config",
  "app-http",
  "app-ml",
@@ -6712,6 +6774,7 @@ name = "scaffold-demo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-auth",
  "app-cache",
  "app-config",
  "app-core",

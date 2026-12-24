@@ -13,6 +13,10 @@ members = [
     "crates/app-http",
     "crates/app-ml",
     "crates/app-jobs",
+    "crates/app-auth",
+    "crates/app-storage",
+    "crates/app-notify",
+    "crates/app-resilience",
     "crates/app-testkit",
     "crates/arch-tests",
     "crates/xtask",
@@ -81,6 +85,10 @@ anyhow = "1.0"
 uuid = { version = "1.30", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 cron = "0.17"
+hmac = "0.13"
+sha2 = "0.11"
+subtle = "2.6"
+base64 = "0.22"
 
 # Async Logging & Metrics
 tracing = "0.1"
@@ -112,6 +120,10 @@ app-events = { path = "crates/app-events" }
 app-http = { path = "crates/app-http" }
 app-ml = { path = "crates/app-ml" }
 app-jobs = { path = "crates/app-jobs" }
+app-auth = { path = "crates/app-auth" }
+app-storage = { path = "crates/app-storage" }
+app-notify = { path = "crates/app-notify" }
+app-resilience = { path = "crates/app-resilience" }
 
 [profile.release]
 lto = "thin"

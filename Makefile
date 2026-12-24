@@ -61,6 +61,12 @@ undo:
 contracts:
 	cargo factory openapi-export && cargo factory codegen-ts
 
+backup:
+	./scripts/backup.sh
+
+restore:
+	./scripts/restore.sh "$(ARCHIVE)"
+
 up-dev:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up -d --build
 

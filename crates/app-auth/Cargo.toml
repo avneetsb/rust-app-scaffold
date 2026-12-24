@@ -1,0 +1,22 @@
+[package]
+name = "app-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+app-config.workspace = true
+app-core.workspace = true
+app-http.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hmac.workspace = true
+serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+
+[lints]
+workspace = true

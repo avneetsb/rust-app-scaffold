@@ -12,7 +12,10 @@ app-config.workspace = true
 app-core.workspace = true
 app-events.workspace = true
 app-ml.workspace = true
+app-notify.workspace = true
+app-resilience.workspace = true
 app-secrets.workspace = true
+app-storage.workspace = true
 
 [lints]
 workspace = true

@@ -2,7 +2,10 @@
 
 pub use app_cache::InMemoryCache;
 pub use app_events::RecordingPublisher;
+pub use app_notify::RecordingNotifier;
+pub use app_resilience::{CircuitBreaker, RateLimiter};
 pub use app_secrets::InMemorySecretProvider;
+pub use app_storage::InMemoryBlobStore;
 
 use app_config::AppConfig;
 use app_core::AppResult;
