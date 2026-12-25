@@ -7,6 +7,7 @@ mod m0002_create_telemetry_timeseries;
 mod m0003_create_embeddings_vector;
 mod m0004_create_olap_views;
 mod m0005_create_jobs_tables;
+// FACTORY_ANCHOR:migration_mods
 
 /// Root workspace migrator executed by the `migrator` microservice container.
 pub struct Migrator;
@@ -20,6 +21,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0003_create_embeddings_vector::Migration),
             Box::new(m0004_create_olap_views::Migration),
             Box::new(m0005_create_jobs_tables::Migration),
+            // FACTORY_ANCHOR:migration_list
         ]
     }
 }

@@ -17,7 +17,7 @@ flowchart LR
 
 ## Key Tools
 
-- **`cargo factory` (`crates/xtask`):** `context`, `env-sync`, `openapi-export`, `codegen-ts`, `scaffold-job`, `scaffold-entity`, `snapshot`, `undo`, `verify`, `doctor`.
+- **`cargo factory` (`crates/xtask`):** `context`, `env-sync`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-service`, `scaffold-adapter`, `scaffold-ui-page`, `scaffold-job`, `scaffold-entity`, `snapshot`, `undo`, `verify`, `doctor`.
 - **CodeGraph:** Query AST impact before editing (`make codegraph-init` / `make codegraph-status`).
 - **Beads (`bd`):** Recursive atomic task breakdown (< 5 min leaf tasks) with all required fields (`make beads-ready`).
 - **Pre-Commit Documentation Rule:** `.githooks/pre-commit` runs `scripts/check-docs-freshness.sh --staged` so every code/config/infra commit also keeps documentation, indexes, and Mermaid diagrams accurate.

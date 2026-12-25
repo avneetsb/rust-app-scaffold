@@ -454,3 +454,5 @@ services:
         condition: service_started
     networks:
       - internal
+
+  # FACTORY_ANCHOR:compose_services

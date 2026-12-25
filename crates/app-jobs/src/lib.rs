@@ -22,6 +22,8 @@ use tokio::sync::RwLock;
 use tracing::Instrument;
 use uuid::Uuid;
 
+// FACTORY_ANCHOR:job_mods
+
 /// Lifecycle state of a background job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

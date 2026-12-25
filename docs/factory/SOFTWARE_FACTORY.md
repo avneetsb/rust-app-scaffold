@@ -46,8 +46,13 @@ Every agent starts a session by reading compact, high-signal artifacts:
 | `cargo factory env-sync [--check] [--require-env]` | Non-destructively sync `.env` from `.env.example` |
 | `cargo factory openapi-export` | Dump OpenAPI 3.1 JSON snapshots into `contracts/openapi/` |
 | `cargo factory codegen-ts` | Generate TypeScript types in `ui/src/generated/*.d.ts` |
+| `cargo factory validate-spec --all --json` | Validate declarative `FeatureSpec` files against `specs/schema.json` |
+| `cargo factory generate --spec <yaml> [--apply]` | Compile full-stack vertical slice (migration, DB, API, job, UI) idempotently |
+| `cargo factory scaffold-service --name <k> --port <p> --route <r> [--apply]` | Scaffold observable microservice wired into Compose/Caddy/Prometheus |
+| `cargo factory scaffold-adapter --port <p> --name <n> [--apply]` | Scaffold hexagonal adapter stub implementing a crate port trait |
+| `cargo factory scaffold-ui-page --name <n> --title <t> [--apply]` | Scaffold standalone `shadcn/ui` tab wired into `ui/src/App.tsx` |
 | `cargo factory scaffold-job <name>` | Scaffold a hexagonal `JobHandler` |
-| `cargo factory scaffold-entity <name>` | Scaffold SeaORM entity + migration stub |
+| `cargo factory scaffold-entity <name> [--full-stack]` | Scaffold SeaORM migration (or full vertical slice) |
 | `cargo factory verify --json` | Machine-readable gate summary for agents |
 | `cargo factory doctor` | Check Docker, containers, `.env` drift, and contracts |
 

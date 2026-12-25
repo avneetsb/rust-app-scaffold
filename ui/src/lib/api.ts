@@ -22,6 +22,7 @@ export type JobDto = DemoComponents["schemas"]["JobDto"];
 export type CreateJobPayload = DemoComponents["schemas"]["CreateJobRequest"];
 export type DemoAlertResponse = DemoComponents["schemas"]["DemoAlertResponse"];
 // DEMO_END
+// FACTORY_ANCHOR:api_types
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -112,4 +113,5 @@ export const api = {
       body: JSON.stringify({ active }),
     }),
   // DEMO_END
+  // FACTORY_ANCHOR:api_methods
 };

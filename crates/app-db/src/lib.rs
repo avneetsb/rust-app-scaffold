@@ -10,6 +10,9 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+// FACTORY_ANCHOR:db_modules
+// FACTORY_ANCHOR:db_reexports
+
 /// OLTP entity module for `items`.
 pub mod item {
     use chrono::{DateTime, Utc};

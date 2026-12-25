@@ -26,6 +26,8 @@
 	}
 	# DEMO_END
 
+	# FACTORY_ANCHOR:caddy_routes
+
 	handle /grafana* {
 		reverse_proxy grafana:3000
 	}

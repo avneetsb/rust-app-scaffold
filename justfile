@@ -61,6 +61,16 @@ undo tag="" apply="false":
 contracts:
     command -v cargo >/dev/null && (cargo factory openapi-export && cargo factory codegen-ts) || {{tools}} sh -c "cargo factory openapi-export && cargo factory codegen-ts"
 
+validate-spec:
+    command -v cargo >/dev/null && cargo factory validate-spec --all || {{tools}} cargo factory validate-spec --all
+
+generate spec apply="false":
+    if [[ "{{apply}}" == "true" ]]; then \
+      command -v cargo >/dev/null && cargo factory generate --spec "{{spec}}" --apply || {{tools}} cargo factory generate --spec "{{spec}}" --apply; \
+    else \
+      command -v cargo >/dev/null && cargo factory generate --spec "{{spec}}" || {{tools}} cargo factory generate --spec "{{spec}}"; \
+    fi
+
 refresh-context:
     ./scripts/refresh-context.sh
 

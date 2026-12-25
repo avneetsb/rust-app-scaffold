@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase 1 — Declarative Full-Stack Vertical-Slice Compiler)
+- **Spec Schema & Examples:** Added `specs/schema.json` (JSON Schema Draft 2020-12) and validated personal-app examples `specs/examples/expense.yaml` (typestate workflow + enum + cron job + `tsvector` search) and `specs/examples/note.yaml` (`tsvector` + `pgvector`).
+- **Compiler Engine (`crates/xtask`):** Added modular `spec.rs` (`yaml-rust2` YAML/JSON parser + validator), `anchors.rs` (idempotent `FACTORY_ANCHOR` injection + `FACTORY_FILL_BEGIN/END` preservation), and `compiler.rs` (`validate-spec`, `generate`, `scaffold-service`, `scaffold-adapter`, `scaffold-ui-page`, and `scaffold-entity --full-stack`).
+- **Auto-Discovery & Anchors:** Added `FACTORY_ANCHOR` markers across workspace, DB, migrations, jobs, API gateway, UI, Compose, Caddy, Prometheus, and docs; upgraded `openapi-export` to auto-discover every `--dump-openapi` service; added `arch-tests` for anchor integrity and example specs.
+- **Docs & Micro-Card:** Added [docs/SPEC_COMPILER.md](docs/SPEC_COMPILER.md) (with Mermaid flowchart), `.agent/cards/spec-to-feature.md`, `Makefile`/`justfile` `validate-spec` & `generate` targets, and synced all indexes/ledgers.
+
 ### Fixed & Added (Phase 0 — Critical Audit Fixes & Production Foundations)
 - **Auth & Rate Limiting:** Added real Argon2id (`OWNER_PASSWORD_HASH` + `cargo factory hash-password`) alongside dev `OWNER_PASSWORD`, SHA-256 pre-hashed `ct_eq`, `AUTH_SESSION_VERSION` revocation, production `; Secure` cookie flag, CSRF `Origin` checks, bounded `RateLimiter` eviction (`max_entries = 10_000`), and HTTP `429 Too Many Requests` with `Retry-After`.
 - **Event & Job Durability:** Switched `event-worker` to post-commit JetStream ACKs (`PendingEvent` in `WritePool`), wired `app-notify` DLQ alerts, moved production `JobEngine` scheduler into `event-worker` with `sys.ensure_partitions` and `sys.refresh_olap_views`, fixed stale mid-run cancellation via `SELECT ... FOR UPDATE`, and added permit-bounded claiming + `JoinSet` 25s shutdown drain.

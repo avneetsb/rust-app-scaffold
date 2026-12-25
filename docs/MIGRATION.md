@@ -33,5 +33,6 @@ flowchart LR
 | `m0003` | `telemetry_events` (partitioned time-series + BRIN) |
 | `m0004` | `telemetry_hourly_summary` (OLAP materialized view) |
 | `m0005` | `background_jobs` + `job_runs` (`app-jobs` scheduler) |
+<!-- FACTORY_ANCHOR:migrations_table -->
 
 Export tables cleanly via `infra/db/export.sh` (uses `\COPY (SELECT * FROM ...) TO ...` for partitioned tables).

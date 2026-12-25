@@ -23,7 +23,7 @@
 | `app-storage` | Local-volume blob storage | `BlobStore`, `LocalFsBlobStore` (`blobs_data`), `InMemoryBlobStore` (S3 swap-ready) |
 | `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier` |
 | `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
-| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify`, `context`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `scaffold-*` |
+| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify`, `context`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
 | `arch-tests` | Executable fitness tests | Hexagonal DAG + SQL/observability/purity + `env_example_covers_all_app_config_fields` |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 
@@ -35,6 +35,7 @@
 - `migrator` — One-shot SeaORM migration runner
 - `scaffold-demo` (`:3002`, **throwaway**) — 7-step E2E runner (incl. `local-blob-storage`), background/cron job demo (graceful scheduler shutdown), demo alert toggle; remove via `./scripts/remove-demo.sh --apply`
 - `ui` (`:8080`) — React 19 + Vite + Tailwind v4 + `shadcn/ui` + `allshadcn.com` + Owner Sign-In + Factory Studio + typed API client (`ui/src/generated/*.d.ts`)
+<!-- FACTORY_ANCHOR:context_services -->
 
 ## Infrastructure Containers
 

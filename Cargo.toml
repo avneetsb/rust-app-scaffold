@@ -25,6 +25,7 @@ members = [
     "services/ml-service",
     "services/migrator",
     "services/scaffold-demo",
+    # FACTORY_ANCHOR:workspace_members
 ]
 
 [workspace.package]
@@ -81,6 +82,7 @@ async-nats = "0.53"
 figment = { version = "0.10", features = ["env", "toml"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+yaml-rust2 = "0.10"
 clap = { version = "4.6", features = ["derive"] }
 
 # Error handling & domain types

@@ -3,10 +3,15 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod anchors;
+mod compiler;
+mod spec;
+
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -98,15 +103,81 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Deterministically scaffold a reversible SeaORM migration for a new entity.
+    /// Validate declarative FeatureSpec YAML/JSON files (`specs/schema.json`).
+    ValidateSpec {
+        /// Path to a single spec file.
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Validate all specs discovered under `specs/`.
+        #[arg(long)]
+        all: bool,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compile a declarative FeatureSpec into full-stack code (dry-run by default; pass --apply).
+    Generate {
+        /// Path to the FeatureSpec YAML/JSON file.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Actually write files and patch anchors (default is dry-run).
+        #[arg(long)]
+        apply: bool,
+        /// Comma-separated layer subset (migration,db,api,job,ui).
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Deterministically scaffold a thin, observable OpenAPI 3.1 microservice.
+    ScaffoldService {
+        /// Kebab-case service name (e.g. `billing`).
+        #[arg(long)]
+        name: String,
+        /// Internal HTTP port (e.g. `3005`).
+        #[arg(long)]
+        port: u16,
+        /// Ingress route prefix (e.g. `/billing`).
+        #[arg(long)]
+        route: String,
+        /// Actually write files and patch anchors (default is dry-run).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Deterministically scaffold a hexagonal port adapter stub.
+    ScaffoldAdapter {
+        /// Port crate (`auth`, `storage`, `notify`, `cache`, `events`, `ml`).
+        #[arg(long)]
+        port: String,
+        /// Snake-case adapter name (e.g. `telegram`).
+        #[arg(long)]
+        name: String,
+        /// Actually write file (default is dry-run).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Deterministically scaffold a standalone `shadcn/ui` page wired into `ui/src/App.tsx`.
+    ScaffoldUiPage {
+        /// Snake-case page identifier (e.g. `analytics`).
+        #[arg(long)]
+        name: String,
+        /// Display title (e.g. `Analytics`).
+        #[arg(long)]
+        title: String,
+        /// Actually write files and patch anchors (default is dry-run).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Deterministically scaffold a reversible SeaORM migration (or full stack with --full-stack).
     ScaffoldEntity {
         /// Snake-case singular entity name (e.g. `expense`).
         #[arg(long)]
         name: String,
-        /// Comma-separated `field:type` specs (types: string,text,i64,f64,bool,json).
+        /// Comma-separated `field:type` specs (types: string,text,i64,f64,bool,uuid,date,timestamp,json).
         #[arg(long)]
         fields: String,
-        /// Print generated migration without writing to disk.
+        /// Generate migration, DB repo, API routes, and UI view via the spec compiler.
+        #[arg(long)]
+        full_stack: bool,
+        /// Print generated output without writing to disk.
         #[arg(long)]
         dry_run: bool,
     },
@@ -167,11 +238,47 @@ fn main() -> Result<()> {
         Commands::OpenapiExport => cmd_openapi_export(&root),
         Commands::CodegenTs => cmd_codegen_ts(&root),
         Commands::ScaffoldJob { name, dry_run } => cmd_scaffold_job(&root, &name, dry_run),
+        Commands::ValidateSpec { spec, all, json } => {
+            cmd_validate_spec(&root, spec.as_deref(), all, json)
+        }
+        Commands::Generate { spec, apply, only } => {
+            cmd_generate(&root, &spec, !apply, only.as_deref())
+        }
+        Commands::ScaffoldService {
+            name,
+            port,
+            route,
+            apply,
+        } => {
+            for line in compiler::scaffold_service(&root, &name, port, &route, !apply)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Commands::ScaffoldAdapter { port, name, apply } => {
+            for line in compiler::scaffold_adapter(&root, &port, &name, !apply)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Commands::ScaffoldUiPage { name, title, apply } => {
+            for line in compiler::scaffold_ui_page(&root, &name, &title, !apply)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         Commands::ScaffoldEntity {
             name,
             fields,
+            full_stack,
             dry_run,
-        } => cmd_scaffold_entity(&root, &name, &fields, dry_run),
+        } => {
+            if full_stack {
+                cmd_scaffold_entity_full_stack(&root, &name, &fields, dry_run)
+            } else {
+                cmd_scaffold_entity(&root, &name, &fields, dry_run)
+            }
+        }
         Commands::EnvSync { check, require_env } => cmd_env_sync(&root, check, require_env),
     }
 }
@@ -688,12 +795,23 @@ fn cmd_openapi_export(root: &Path) -> Result<()> {
     let out_dir = root.join("contracts/openapi");
     fs::create_dir_all(&out_dir)?;
 
-    for svc in ["api-gateway", "ml-service", "scaffold-demo"] {
-        if !root.join("services").join(svc).exists() {
-            continue;
+    let mut services = Vec::new();
+    let services_dir = root.join("services");
+    if let Ok(entries) = fs::read_dir(&services_dir) {
+        for entry in entries.flatten() {
+            let main_rs = entry.path().join("src/main.rs");
+            if let Ok(src) = fs::read_to_string(&main_rs)
+                && src.contains("--dump-openapi")
+            {
+                services.push(entry.file_name().to_string_lossy().to_string());
+            }
         }
+    }
+    services.sort();
+
+    for svc in services {
         let out = Command::new("cargo")
-            .args(["run", "--quiet", "--bin", svc, "--", "--dump-openapi"])
+            .args(["run", "--quiet", "--bin", &svc, "--", "--dump-openapi"])
             .current_dir(root)
             .output()
             .with_context(|| format!("failed to export OpenAPI for {svc}"))?;
@@ -706,6 +824,171 @@ fn cmd_openapi_export(root: &Path) -> Result<()> {
         let dest = out_dir.join(format!("{svc}.json"));
         fs::write(&dest, out.stdout)?;
         println!("[OPENAPI OK] Wrote {}", dest.display());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct SpecValidationReport {
+    file: String,
+    ok: bool,
+    warnings: Vec<String>,
+    error: Option<String>,
+}
+
+fn cmd_validate_spec(root: &Path, spec_path: Option<&Path>, all: bool, json: bool) -> Result<()> {
+    let targets: Vec<PathBuf> = if let Some(p) = spec_path {
+        vec![if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }]
+    } else if all {
+        compiler::discover_spec_files(root)
+    } else {
+        anyhow::bail!("pass either --spec <path> or --all");
+    };
+
+    let mut reports = Vec::with_capacity(targets.len());
+    let mut any_failed = false;
+    for path in targets {
+        let label = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        match spec::parse_spec_file(&path).and_then(|s| spec::validate_spec(&s)) {
+            Ok(warnings) => reports.push(SpecValidationReport {
+                file: label,
+                ok: true,
+                warnings,
+                error: None,
+            }),
+            Err(err) => {
+                any_failed = true;
+                reports.push(SpecValidationReport {
+                    file: label,
+                    ok: false,
+                    warnings: Vec::new(),
+                    error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+    } else {
+        for r in &reports {
+            if r.ok {
+                println!("[SPEC OK] {}", r.file);
+                for w in &r.warnings {
+                    println!("  warn: {w}");
+                }
+            } else {
+                eprintln!(
+                    "[SPEC FAIL] {}: {}",
+                    r.file,
+                    r.error.as_deref().unwrap_or("unknown")
+                );
+            }
+        }
+    }
+
+    if any_failed {
+        #[allow(clippy::exit)]
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn cmd_generate(root: &Path, spec_path: &Path, dry_run: bool, only: Option<&str>) -> Result<()> {
+    let full_path = if spec_path.is_absolute() {
+        spec_path.to_path_buf()
+    } else {
+        root.join(spec_path)
+    };
+    let parsed = spec::parse_spec_file(&full_path)?;
+    let warnings = spec::validate_spec(&parsed)?;
+    for w in warnings {
+        eprintln!("[SPEC WARN] {w}");
+    }
+    let layer_filter = only.map(|raw| {
+        raw.split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect::<BTreeSet<_>>()
+    });
+    let opts = compiler::GenerateOptions {
+        dry_run,
+        only: layer_filter,
+    };
+    for line in compiler::compile_entity_spec(root, &parsed, &opts)? {
+        println!("{line}");
+    }
+    if dry_run {
+        println!("[NEXT] Re-run with --apply to write files and patch anchors.");
+    } else {
+        println!(
+            "[GENERATE OK] Compiled '{}' — run `make contracts` and `cargo factory verify --fast --json`.",
+            parsed.entity
+        );
+    }
+    Ok(())
+}
+
+fn cmd_scaffold_entity_full_stack(
+    root: &Path,
+    name: &str,
+    fields: &str,
+    dry_run: bool,
+) -> Result<()> {
+    let mut parsed_fields = Vec::new();
+    for raw in fields.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parts = raw.splitn(2, ':');
+        let col = spec::validate_snake_ident(parts.next().unwrap_or("value"), "column name")?;
+        let ty = match parts.next().unwrap_or("string").trim() {
+            "text" => spec::FieldType::Text,
+            "i64" => spec::FieldType::I64,
+            "f64" => spec::FieldType::F64,
+            "bool" => spec::FieldType::Bool,
+            "uuid" => spec::FieldType::Uuid,
+            "date" => spec::FieldType::Date,
+            "timestamp" => spec::FieldType::Timestamp,
+            "json" => spec::FieldType::Json,
+            _ => spec::FieldType::String,
+        };
+        parsed_fields.push(spec::FieldSpec {
+            name: col,
+            field_type: ty,
+            nullable: false,
+            unique: false,
+            indexed: false,
+            default: None,
+            max_len: None,
+            values: Vec::new(),
+        });
+    }
+    let entity_spec = spec::FeatureSpec {
+        version: 1,
+        entity: name.trim().to_string(),
+        table: None,
+        description: format!("Scaffolded full-stack entity '{name}'"),
+        fields: parsed_fields,
+        searchable: false,
+        embeddable: false,
+        workflow: None,
+        api: spec::ApiSpec::default(),
+        jobs: Vec::new(),
+        ui: spec::UiSpec::default(),
+    };
+    spec::validate_spec(&entity_spec)?;
+    let opts = compiler::GenerateOptions {
+        dry_run,
+        only: None,
+    };
+    for line in compiler::compile_entity_spec(root, &entity_spec, &opts)? {
+        println!("{line}");
     }
     Ok(())
 }
@@ -801,7 +1084,7 @@ fn cmd_scaffold_job(root: &Path, name: &str, dry_run: bool) -> Result<()> {
         r#"//! Generated JobHandler for `{name}`. Fill only inside FACTORY_FILL markers.
 
 use app_core::AppResult;
-use app_jobs::{{JobContext, JobHandler}};
+use crate::{{JobContext, JobHandler}};
 use async_trait::async_trait;
 
 /// Background job handler `{pascal}Handler`.

@@ -397,6 +397,97 @@ mod tests {
         );
     }
 
+    #[test]
+    fn factory_anchors_exist_in_all_target_files() {
+        let root = workspace_root();
+        let required: &[(&str, &[&str])] = &[
+            ("Cargo.toml", &["FACTORY_ANCHOR:workspace_members"]),
+            (
+                "crates/app-migrations/src/lib.rs",
+                &[
+                    "FACTORY_ANCHOR:migration_mods",
+                    "FACTORY_ANCHOR:migration_list",
+                ],
+            ),
+            (
+                "crates/app-db/src/lib.rs",
+                &["FACTORY_ANCHOR:db_modules", "FACTORY_ANCHOR:db_reexports"],
+            ),
+            ("crates/app-jobs/src/lib.rs", &["FACTORY_ANCHOR:job_mods"]),
+            (
+                "services/api-gateway/src/main.rs",
+                &[
+                    "FACTORY_ANCHOR:gateway_mods",
+                    "FACTORY_ANCHOR:gateway_openapi_schemas",
+                    "FACTORY_ANCHOR:gateway_routes",
+                ],
+            ),
+            (
+                "ui/src/lib/api.ts",
+                &["FACTORY_ANCHOR:api_types", "FACTORY_ANCHOR:api_methods"],
+            ),
+            (
+                "ui/src/App.tsx",
+                &[
+                    "FACTORY_ANCHOR:ui_imports",
+                    "FACTORY_ANCHOR:ui_tabs",
+                    "FACTORY_ANCHOR:ui_tab_contents",
+                ],
+            ),
+            ("compose.yaml", &["FACTORY_ANCHOR:compose_services"]),
+            ("infra/ingress/Caddyfile", &["FACTORY_ANCHOR:caddy_routes"]),
+            (
+                "infra/observability/prometheus/prometheus.yml",
+                &["FACTORY_ANCHOR:prometheus_scrape"],
+            ),
+            ("docs/MIGRATION.md", &["FACTORY_ANCHOR:migrations_table"]),
+            (
+                "docs/context/PROJECT_CONTEXT.md",
+                &["FACTORY_ANCHOR:context_services"],
+            ),
+        ];
+
+        for (rel, anchors) in required {
+            let src = fs::read_to_string(root.join(rel)).expect("read anchor target");
+            for anchor in *anchors {
+                assert!(
+                    src.contains(anchor),
+                    "Required anchor '{anchor}' missing from {rel}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_example_specs_are_valid_schema_documents() {
+        let root = workspace_root();
+        let schema_raw =
+            fs::read_to_string(root.join("specs/schema.json")).expect("read specs/schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&schema_raw).expect("specs/schema.json must be valid JSON");
+        assert_eq!(
+            schema.get("$schema").and_then(|v| v.as_str()),
+            Some("https://json-schema.org/draft/2020-12/schema")
+        );
+
+        let examples_dir = root.join("specs/examples");
+        let entries = fs::read_dir(&examples_dir).expect("read specs/examples");
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "yaml" || e == "yml") {
+                count += 1;
+                let content = fs::read_to_string(&path).expect("read example spec");
+                assert!(
+                    content.contains("version: 1") && content.contains("entity:"),
+                    "Example spec must declare version: 1 and entity: {}",
+                    path.display()
+                );
+            }
+        }
+        assert!(count >= 2, "Expected at least 2 example YAML specs");
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

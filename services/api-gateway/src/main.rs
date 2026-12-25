@@ -33,19 +33,21 @@ use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+// FACTORY_ANCHOR:gateway_mods
+
 #[derive(Clone)]
-struct AppState {
+pub(crate) struct AppState {
     config: Arc<AppConfig>,
     auth: Arc<dyn AuthProvider>,
-    db: DbPool,
+    pub(crate) db: DbPool,
     items: ItemRepository,
-    cache: Arc<dyn CacheStore>,
-    events: Arc<dyn EventPublisher>,
+    pub(crate) cache: Arc<dyn CacheStore>,
+    pub(crate) events: Arc<dyn EventPublisher>,
     secrets: OpenBaoClient,
     jobs: JobEngine,
     storage: LocalFsBlobStore,
     login_limiter: RateLimiter,
-    async_pool: AsyncTaskPool,
+    pub(crate) async_pool: AsyncTaskPool,
     metrics: PrometheusHandle,
 }
 
@@ -275,7 +277,8 @@ struct AuthStatusDto {
         ServiceNamesDto,
         ErrorBody,
         HealthStatus,
-        DependencyStatus
+        DependencyStatus,
+        // FACTORY_ANCHOR:gateway_openapi_schemas
     ))
 )]
 struct ApiDoc;
@@ -293,6 +296,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_job_runs))
         .routes(routes!(list_blobs, put_blob))
         .routes(routes!(get_blob, delete_blob))
+    // FACTORY_ANCHOR:gateway_routes
 }
 
 #[allow(clippy::print_stdout)]

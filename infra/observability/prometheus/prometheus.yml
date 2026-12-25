@@ -52,3 +52,5 @@ scrape_configs:
         labels:
           tier: demo
   # DEMO_END
+
+  # FACTORY_ANCHOR:prometheus_scrape

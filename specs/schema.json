@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rust-app-scaffold.local/specs/schema.json",
+  "title": "Software Factory Entity FeatureSpec (v1)",
+  "description": "Declarative YAML/JSON specification compiled deterministically by `cargo factory generate` into migration, SeaORM entity/repository/in-memory fake, OpenAPI 3.1 CRUD routes, optional typestate workflow, background jobs, and shadcn/ui view.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "entity", "fields"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "entity": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "Singular snake_case entity name (e.g. expense, note)."
+    },
+    "table": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "Optional plural PostgreSQL table name override."
+    },
+    "description": {
+      "type": "string",
+      "default": ""
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "text",
+              "i64",
+              "f64",
+              "bool",
+              "uuid",
+              "date",
+              "timestamp",
+              "json",
+              "enum"
+            ]
+          },
+          "nullable": { "type": "boolean", "default": false },
+          "unique": { "type": "boolean", "default": false },
+          "indexed": { "type": "boolean", "default": false },
+          "default": { "type": "string" },
+          "max_len": { "type": "integer", "minimum": 1, "maximum": 4096 },
+          "values": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            }
+          }
+        }
+      }
+    },
+    "searchable": {
+      "type": "boolean",
+      "default": false,
+      "description": "Adds a generated tsvector column and GIN index across string/text fields."
+    },
+    "embeddable": {
+      "type": "boolean",
+      "default": false,
+      "description": "Adds a pgvector embedding vector(16) column and HNSW cosine index."
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["initial", "states", "transitions"],
+      "properties": {
+        "initial": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "states": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        },
+        "transitions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to", "action"],
+            "properties": {
+              "from": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+              "to": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+              "action": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+            }
+          }
+        }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "cached": { "type": "boolean", "default": true },
+        "publish_events": { "type": "boolean", "default": true },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["list", "get", "create", "update", "delete"]
+          }
+        }
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "schedule"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "schedule": { "type": "string", "enum": ["once", "interval", "cron"] },
+          "interval_secs": { "type": "integer", "minimum": 1 },
+          "cron_expr": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "default": "" }
+        }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "title": { "type": "string" },
+        "icon": { "type": "string" },
+        "columns": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        }
+      }
+    }
+  }
+}

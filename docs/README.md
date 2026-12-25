@@ -27,6 +27,7 @@
 - [Glossary](GLOSSARY.md)
 - [Extending](EXTENDING.md)
 - [Adding New Features](ADDING_NEW_FEATURES.md)
+- [Declarative Spec Compiler](SPEC_COMPILER.md)
 - [Tools and Tech Stack](TOOLS_AND_TECH_STACK.md)
 - [CI/CD Setup](CI_CD_SETUP.md)
 - [Release Process](RELEASE_PROCESS.md)

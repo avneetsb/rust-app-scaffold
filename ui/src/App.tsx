@@ -23,6 +23,7 @@ import { FactoryStudioView } from "@/components/FactoryStudioView";
 // DEMO_BEGIN
 import { ScaffoldDemoView } from "@/components/ScaffoldDemoView";
 // DEMO_END
+// FACTORY_ANCHOR:ui_imports
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -348,6 +349,7 @@ export function App() {
             <TabsTrigger value="studio">
               <Wand2 className="h-4 w-4" /> Factory Studio
             </TabsTrigger>
+            {/* FACTORY_ANCHOR:ui_tabs */}
           </TabsList>
 
           <TabsContent value="overview" className="space-y-6">
@@ -635,6 +637,7 @@ export function App() {
           <TabsContent value="studio">
             <FactoryStudioView health={health} />
           </TabsContent>
+          {/* FACTORY_ANCHOR:ui_tab_contents */}
         </Tabs>
       </main>
     </div>

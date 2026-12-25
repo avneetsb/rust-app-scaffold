@@ -1,0 +1,57 @@
+---
+version: 1
+entity: expense
+table: expenses
+description: Personal expense tracking with typestate approval workflow and monthly rollup job.
+fields:
+  - name: title
+    type: string
+    max_len: 200
+    indexed: true
+  - name: amount_cents
+    type: i64
+  - name: category
+    type: enum
+    values: [food, travel, tools, housing, other]
+    indexed: true
+  - name: incurred_on
+    type: date
+    indexed: true
+  - name: reimbursable
+    type: bool
+    default: "false"
+  - name: notes
+    type: text
+    nullable: true
+  - name: metadata
+    type: json
+searchable: true
+embeddable: false
+workflow:
+  initial: draft
+  states: [draft, approved, paid, rejected]
+  transitions:
+    - from: draft
+      to: approved
+      action: approve
+    - from: approved
+      to: paid
+      action: mark_paid
+    - from: draft
+      to: rejected
+      action: reject
+api:
+  enabled: true
+  cached: true
+  publish_events: true
+  routes: [list, get, create, update, delete]
+jobs:
+  - name: monthly_expense_rollup
+    schedule: cron
+    cron_expr: "0 0 8 1 * *"
+    description: Aggregates monthly personal spending totals by category.
+ui:
+  enabled: true
+  title: Expenses
+  icon: Receipt
+  columns: [title, amount_cents, category, incurred_on, status]

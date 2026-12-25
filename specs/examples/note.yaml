@@ -1,0 +1,29 @@
+---
+version: 1
+entity: note
+table: notes
+description: Personal knowledge-base note with full-text tsvector search and pgvector embeddings.
+fields:
+  - name: title
+    type: string
+    max_len: 255
+    indexed: true
+  - name: body
+    type: text
+  - name: pinned
+    type: bool
+    default: "false"
+  - name: tags
+    type: json
+searchable: true
+embeddable: true
+api:
+  enabled: true
+  cached: true
+  publish_events: true
+  routes: [list, get, create, update, delete]
+ui:
+  enabled: true
+  title: Notes
+  icon: FileText
+  columns: [title, pinned]
