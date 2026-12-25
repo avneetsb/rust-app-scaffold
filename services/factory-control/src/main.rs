@@ -24,8 +24,9 @@ use std::time::Duration;
 use studio::{
     BackupArchiveDto, BlueprintDto, IncidentDto, IncidentsResponse, IntegrationsDto,
     SelfHealRequest, SelfHealResponse, SnapshotTagDto, SpecApplyRequest, SpecApplyResponse,
-    SpecPreviewRequest, SpecPreviewResponse, StudioStatusDto, TimeMachineDto, WorktreeTxDto,
-    apply_spec_yaml, discover_blueprints, preview_spec_yaml, scan_timemachine, translate_incidents,
+    SpecDraftRequest, SpecDraftResponse, SpecPreviewRequest, SpecPreviewResponse, StudioStatusDto,
+    TimeMachineDto, WorktreeTxDto, apply_spec_yaml, discover_blueprints, draft_spec_deterministic,
+    extract_yaml_block, preview_spec_yaml, scan_timemachine, translate_incidents,
 };
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -62,6 +63,8 @@ struct StudioState {
         SpecPreviewResponse,
         SpecApplyRequest,
         SpecApplyResponse,
+        SpecDraftRequest,
+        SpecDraftResponse,
         SnapshotTagDto,
         BackupArchiveDto,
         WorktreeTxDto,
@@ -82,6 +85,7 @@ fn studio_router() -> OpenApiRouter<StudioState> {
     OpenApiRouter::with_openapi(StudioApiDoc::openapi())
         .routes(routes!(get_status))
         .routes(routes!(list_blueprints))
+        .routes(routes!(draft_spec))
         .routes(routes!(preview_spec))
         .routes(routes!(apply_spec))
         .routes(routes!(get_timemachine))
@@ -280,6 +284,112 @@ async fn get_status(State(state): State<StudioState>) -> Json<StudioStatusDto> {
 )]
 async fn list_blueprints(State(state): State<StudioState>) -> Json<Vec<BlueprintDto>> {
     Json(discover_blueprints(&state.workspace_dir))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/studio/specs/draft",
+    request_body = SpecDraftRequest,
+    responses(
+        (status = 200, description = "Drafted FeatureSpec YAML from plain English", body = SpecDraftResponse),
+        (status = 400, description = "Empty prompt", body = ErrorBody)
+    )
+)]
+async fn draft_spec(
+    State(state): State<StudioState>,
+    Json(req): Json<SpecDraftRequest>,
+) -> Result<Json<SpecDraftResponse>, ApiError> {
+    let prompt = req.prompt.trim();
+    if prompt.is_empty() {
+        return Err(ApiError::new(AppError::Validation(
+            "prompt must not be empty".to_string(),
+        )));
+    }
+
+    let mut warnings = Vec::new();
+    let provider_cfg = state.config.llm_provider.trim().to_ascii_lowercase();
+    if provider_cfg != "memory" {
+        match build_llm_client(&state.config, state.http.clone()) {
+            Ok(client) => {
+                let llm_prompt = format!(
+                    "Return ONLY valid FeatureSpec YAML (version: 1, lowercase snake_case entity, \
+                     fields with types from string/text/i64/f64/bool/uuid/date/timestamp/json, \
+                     api/ui blocks) for this personal app request:\n{prompt}"
+                );
+                match client.complete(&llm_prompt).await {
+                    Ok(resp) => {
+                        let yaml = extract_yaml_block(&resp.content);
+                        match xtask::spec::parse_spec_yaml(&yaml)
+                            .and_then(|s| xtask::spec::validate_spec(&s))
+                        {
+                            Ok(spec_warnings) => {
+                                return Ok(Json(SpecDraftResponse {
+                                    yaml,
+                                    valid: true,
+                                    provider: resp.provider,
+                                    model: resp.model,
+                                    used_fallback: false,
+                                    warnings: spec_warnings,
+                                    errors: Vec::new(),
+                                }));
+                            }
+                            Err(err) => {
+                                warnings.push(format!(
+                                    "LLM output failed spec validation ({err}); used deterministic fallback."
+                                ));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warnings.push(format!(
+                            "LLM provider '{}' unavailable ({}); used deterministic fallback.",
+                            client.provider_name(),
+                            err.public_message()
+                        ));
+                    }
+                }
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "LLM client config invalid ({}); used deterministic fallback.",
+                    err.public_message()
+                ));
+            }
+        }
+    } else {
+        warnings.push(
+            "LLM_PROVIDER is set to 'memory'; used offline deterministic spec drafter.".to_string(),
+        );
+    }
+
+    let yaml = draft_spec_deterministic(prompt);
+    let validation = xtask::spec::parse_spec_yaml(&yaml).and_then(|s| {
+        let w = xtask::spec::validate_spec(&s)?;
+        Ok(w)
+    });
+    match validation {
+        Ok(mut spec_warnings) => {
+            warnings.append(&mut spec_warnings);
+            Ok(Json(SpecDraftResponse {
+                yaml,
+                valid: true,
+                provider: "deterministic".to_string(),
+                model: "heuristic-v1".to_string(),
+                used_fallback: true,
+                warnings,
+                errors: Vec::new(),
+            }))
+        }
+        Err(err) => Ok(Json(SpecDraftResponse {
+            yaml,
+            valid: false,
+            provider: "deterministic".to_string(),
+            model: "heuristic-v1".to_string(),
+            used_fallback: true,
+            warnings,
+            errors: vec![err.to_string()],
+        })),
+    }
 }
 
 #[utoipa::path(

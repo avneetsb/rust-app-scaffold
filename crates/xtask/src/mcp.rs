@@ -1,10 +1,11 @@
 //! Zero-dependency stdio MCP (Model Context Protocol, JSON-RPC 2.0) server (`cargo factory mcp`).
 //!
-//! Exposes 7 structured Software Factory tools directly to any MCP-capable harness (Pi, Codex,
+//! Exposes 14 structured Software Factory tools directly to any MCP-capable harness (Pi, Codex,
 //! Claude Code, OpenHands, DeepSeek Harness) without spawning extra containers.
 
 use crate::compiler::{self, GenerateOptions};
 use crate::context::{self, ContextRequest};
+use crate::migrations_lint;
 use crate::spec;
 use crate::tx;
 use crate::verify;
@@ -15,6 +16,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Run the newline-delimited JSON-RPC 2.0 MCP server on stdin/stdout.
 pub fn run_stdio_server(root: &Path) -> Result<()> {
@@ -177,6 +179,70 @@ fn tool_definitions() -> Value {
             "name": "factory_tx_status",
             "description": "List active Git worktree transactions under .factory-tx/.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "factory_check_migrations",
+            "description": "Analyze SeaORM migrations (up()) for destructive SQL statements.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "factory_env_sync",
+            "description": "Check or non-destructively append missing .env.example keys into .env.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "apply": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "factory_openapi_export",
+            "description": "Export OpenAPI 3.1 JSON snapshots into contracts/openapi/.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "factory_policy_check",
+            "description": "Run ./scripts/policy-proxy.sh against tracked and untracked edits.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "factory_tx_begin",
+            "description": "Open an isolated Git worktree transaction at .factory-tx/<name>.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "from_origin": { "type": "boolean", "default": true }
+                }
+            }
+        },
+        {
+            "name": "factory_tx_pr",
+            "description": "Verify, push tx/<name>, and open/update a GitHub pull request targeting main.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name", "title"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "draft": { "type": "boolean", "default": false },
+                    "auto_merge": { "type": "boolean", "default": false },
+                    "skip_verify": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "factory_tx_abort",
+            "description": "Abort and remove a Git worktree transaction and temporary branch.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" }
+                }
+            }
         }
     ])
 }
@@ -307,7 +373,89 @@ fn dispatch_tool(root: &Path, name: &str, args: &Value) -> (String, bool) {
             ),
             Err(e) => (e.to_string(), true),
         },
+        "factory_check_migrations" => match migrations_lint::lint_migrations(root) {
+            Ok(report) => (
+                serde_json::to_string_pretty(&report).unwrap_or_default(),
+                report.error_count > 0,
+            ),
+            Err(e) => (e.to_string(), true),
+        },
+        "factory_env_sync" => {
+            let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+            let cmd_args: &[&str] = if apply {
+                &["factory", "env-sync"]
+            } else {
+                &["factory", "env-sync", "--check"]
+            };
+            run_subprocess_tool(root, "cargo", cmd_args)
+        }
+        "factory_openapi_export" => {
+            run_subprocess_tool(root, "cargo", &["factory", "openapi-export"])
+        }
+        "factory_policy_check" => run_subprocess_tool(root, "./scripts/policy-proxy.sh", &[]),
+        "factory_tx_begin" => {
+            let Some(name) = args.get("name").and_then(Value::as_str) else {
+                return ("missing required argument: name".to_string(), true);
+            };
+            let from_origin = args
+                .get("from_origin")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match tx::tx_begin_with_origin(root, name, from_origin) {
+                Ok(rec) => (
+                    serde_json::to_string_pretty(&rec).unwrap_or_default(),
+                    false,
+                ),
+                Err(e) => (e.to_string(), true),
+            }
+        }
+        "factory_tx_pr" => {
+            let Some(name) = args.get("name").and_then(Value::as_str) else {
+                return ("missing required argument: name".to_string(), true);
+            };
+            let Some(title) = args.get("title").and_then(Value::as_str) else {
+                return ("missing required argument: title".to_string(), true);
+            };
+            let opts = tx::TxPrOptions {
+                title,
+                body: args.get("body").and_then(Value::as_str),
+                draft: args.get("draft").and_then(Value::as_bool).unwrap_or(false),
+                auto_merge: args
+                    .get("auto_merge")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                skip_verify: args
+                    .get("skip_verify")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            };
+            match tx::tx_pr(root, name, &opts) {
+                Ok(url) => (url, false),
+                Err(e) => (e.to_string(), true),
+            }
+        }
+        "factory_tx_abort" => {
+            let Some(name) = args.get("name").and_then(Value::as_str) else {
+                return ("missing required argument: name".to_string(), true);
+            };
+            match tx::tx_abort(root, name) {
+                Ok(()) => (format!("[TX ABORT OK] Removed '{name}'"), false),
+                Err(e) => (e.to_string(), true),
+            }
+        }
         other => (format!("unknown tool: {other}"), true),
+    }
+}
+
+fn run_subprocess_tool(root: &Path, prog: &str, args: &[&str]) -> (String, bool) {
+    match Command::new(prog).args(args).current_dir(root).output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let combined = format!("{stdout}{stderr}").trim().to_string();
+            (combined, !out.status.success())
+        }
+        Err(e) => (format!("failed to run {prog}: {e}"), true),
     }
 }
 
@@ -343,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_all_seven_tools() {
+    fn tools_list_exposes_all_fourteen_tools() {
         let root = workspace_root();
         let resp = handle_jsonrpc_message(
             &root,
@@ -351,7 +499,22 @@ mod tests {
         )
         .expect("list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 14);
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for required in [
+            "factory_check_migrations",
+            "factory_env_sync",
+            "factory_openapi_export",
+            "factory_policy_check",
+            "factory_tx_begin",
+            "factory_tx_pr",
+            "factory_tx_abort",
+        ] {
+            assert!(
+                names.contains(&required),
+                "missing MCP tool '{required}' in {names:?}"
+            );
+        }
     }
 
     #[test]
@@ -377,5 +540,19 @@ mod tests {
         )
         .expect("unknown tool response");
         assert_eq!(bad["result"]["isError"], true);
+
+        let mig = handle_jsonrpc_message(
+            &root,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"factory_check_migrations","arguments":{}}}"#,
+        )
+        .expect("migrations check response");
+        assert_eq!(mig["result"]["isError"], false);
+
+        let policy = handle_jsonrpc_message(
+            &root,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"factory_policy_check","arguments":{}}}"#,
+        )
+        .expect("policy check response");
+        assert!(policy["result"]["content"][0]["text"].is_string());
     }
 }

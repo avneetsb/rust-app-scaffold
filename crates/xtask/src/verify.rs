@@ -81,6 +81,13 @@ pub fn run_verify(root: &Path, max_errors: usize, fast: bool, include_ui: bool) 
         ),
         run_check(
             root,
+            "migrations",
+            "cargo",
+            &["factory", "check-migrations"],
+            max_errors,
+        ),
+        run_check(
+            root,
             "fmt",
             "cargo",
             &["fmt", "--all", "--", "--check"],
@@ -118,6 +125,7 @@ pub fn run_verify(root: &Path, max_errors: usize, fast: bool, include_ui: bool) 
             &["check", "--workspace", "--benches"],
             max_errors,
         ));
+        checks.push(check_openapi_drift(root, max_errors));
     }
 
     if include_ui {
@@ -156,6 +164,87 @@ pub fn run_verify(root: &Path, max_errors: usize, fast: bool, include_ui: bool) 
         error_fingerprint,
         checks,
         repair_hints,
+    }
+}
+
+fn snapshot_openapi_dir(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut map = std::collections::BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "json")
+            && let Some(name) = p.file_name().and_then(|n| n.to_str())
+            && let Ok(bytes) = std::fs::read(&p)
+        {
+            map.insert(name.to_string(), bytes);
+        }
+    }
+    map
+}
+
+fn check_openapi_drift(root: &Path, max_errors: usize) -> CheckOutcome {
+    let dir = root.join("contracts/openapi");
+    let before = snapshot_openapi_dir(&dir);
+    let out = Command::new("cargo")
+        .args(["factory", "openapi-export"])
+        .current_dir(root)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let after = snapshot_openapi_dir(&dir);
+            let mut drifted = Vec::new();
+            for (name, after_bytes) in &after {
+                if before.get(name) != Some(after_bytes) {
+                    drifted.push(format!(
+                        "[OPENAPI DRIFT] contracts/openapi/{name} changed after openapi-export"
+                    ));
+                }
+            }
+            for name in before.keys() {
+                if !after.contains_key(name) {
+                    drifted.push(format!(
+                        "[OPENAPI DRIFT] contracts/openapi/{name} was removed by openapi-export"
+                    ));
+                }
+            }
+            if drifted.is_empty() {
+                CheckOutcome {
+                    name: "openapi_drift".to_string(),
+                    ok: true,
+                    summary: "ok".to_string(),
+                    errors: Vec::new(),
+                }
+            } else {
+                drifted.truncate(max_errors);
+                CheckOutcome {
+                    name: "openapi_drift".to_string(),
+                    ok: false,
+                    summary: format!("{} contract(s) drifted", drifted.len()),
+                    errors: drifted,
+                }
+            }
+        }
+        Ok(o) => {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            CheckOutcome {
+                name: "openapi_drift".to_string(),
+                ok: false,
+                summary: format!("failed (exit {:?})", o.status.code()),
+                errors: extract_actionable_lines(&combined, max_errors),
+            }
+        }
+        Err(err) => CheckOutcome {
+            name: "openapi_drift".to_string(),
+            ok: false,
+            summary: format!("spawn error: {err}"),
+            errors: vec![err.to_string()],
+        },
     }
 }
 
@@ -212,6 +301,8 @@ pub fn extract_actionable_lines(raw: &str, max_errors: usize) -> Vec<String> {
                 || l.contains("[DOCS-FRESHNESS ERROR]")
                 || l.contains("[ENV-SYNC DRIFT]")
                 || l.contains("[LIFECYCLE ERROR]")
+                || l.contains("[MIGRATION ERROR]")
+                || l.contains("[OPENAPI DRIFT]")
                 || l.contains("FAILED")
                 || l.starts_with("Diff in ")
         })
@@ -359,6 +450,41 @@ pub fn derive_repair_hints(checks: &[CheckOutcome]) -> Vec<RepairHint> {
             "Run `cargo fmt --all` and re-verify.",
             Some(".agent/cards/fix-clippy.md"),
         ),
+        (
+            "E0038",
+            "DYN_COMPAT",
+            "Trait is not dyn-compatible (cannot be used as `dyn Trait`).",
+            "Avoid generic methods or `Self` returns without `where Self: Sized` on trait objects.",
+            Some(".agent/cards/fix-clippy.md"),
+        ),
+        (
+            "E0308",
+            "TYPE_MISMATCH",
+            "Expression type did not match the expected type.",
+            "Align return/argument types (check `Option`/`Result`, borrows, and integer widths).",
+            None,
+        ),
+        (
+            "[MIGRATION ERROR]",
+            "MIGRATION_DESTRUCTIVE",
+            "SeaORM migration `up()` contains potentially destructive SQL.",
+            "Use additive expand-and-contract migrations in `up()` and keep reversals inside `down()`.",
+            Some(".agent/cards/safe-migration.md"),
+        ),
+        (
+            "contracts/openapi/",
+            "OPENAPI_DRIFT",
+            "OpenAPI JSON snapshots drifted from the current `utoipa` routes.",
+            "Run `make contracts` (`openapi-export` + `codegen-ts`) and commit updated contract files.",
+            Some(".agent/cards/add-endpoint.md"),
+        ),
+        (
+            "too_many_lines",
+            "TOO_MANY_LINES",
+            "Function exceeded Clippy's line-length heuristic.",
+            "Extract focused helper functions to keep handlers thin and readable.",
+            Some(".agent/cards/fix-clippy.md"),
+        ),
     ];
 
     let mut seen = HashSet::new();
@@ -446,5 +572,47 @@ mod tests {
             errors: vec!["src/lib.rs:99:18: error[E0425]: missing foo".into()],
         }];
         assert_eq!(compute_error_fingerprint(&a), compute_error_fingerprint(&b));
+    }
+
+    #[test]
+    fn derive_repair_hints_covers_v3_rules() {
+        let checks = vec![
+            CheckOutcome {
+                name: "clippy".into(),
+                ok: false,
+                summary: "failed".into(),
+                errors: vec![
+                    "error[E0038]: trait is not dyn compatible".into(),
+                    "error[E0308]: mismatched types".into(),
+                    "error: clippy::too_many_lines".into(),
+                ],
+            },
+            CheckOutcome {
+                name: "migrations".into(),
+                ok: false,
+                summary: "failed".into(),
+                errors: vec!["[MIGRATION ERROR] DROP TABLE in up()".into()],
+            },
+            CheckOutcome {
+                name: "openapi_drift".into(),
+                ok: false,
+                summary: "failed".into(),
+                errors: vec!["[OPENAPI DRIFT] contracts/openapi/api-gateway.json changed".into()],
+            },
+        ];
+        let hints = derive_repair_hints(&checks);
+        let codes: Vec<&str> = hints.iter().map(|h| h.code.as_str()).collect();
+        for expected in [
+            "DYN_COMPAT",
+            "TYPE_MISMATCH",
+            "TOO_MANY_LINES",
+            "MIGRATION_DESTRUCTIVE",
+            "OPENAPI_DRIFT",
+        ] {
+            assert!(
+                codes.contains(&expected),
+                "missing repair hint '{expected}' in {codes:?}"
+            );
+        }
     }
 }

@@ -66,6 +66,237 @@ pub struct BlueprintDto {
     pub yaml: String,
 }
 
+/// Request body to draft a `FeatureSpec` YAML from a plain-English description.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SpecDraftRequest {
+    /// Plain-English description of the personal feature or entity to build.
+    pub prompt: String,
+}
+
+/// Result of drafting a `FeatureSpec` YAML via `app-llm` or deterministic fallback.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SpecDraftResponse {
+    /// Generated `FeatureSpec` YAML document.
+    pub yaml: String,
+    /// Whether the returned YAML passed `parse_spec_yaml` and `validate_spec`.
+    pub valid: bool,
+    /// Provider name used to produce the draft (`ollama`, `openai`, `anthropic`, or `deterministic`).
+    pub provider: String,
+    /// Model name (or `"heuristic-v1"` when using deterministic fallback).
+    pub model: String,
+    /// `true` when deterministic fallback produced the draft instead of a live LLM call.
+    pub used_fallback: bool,
+    /// Non-fatal warnings explaining fallback or spec suggestions.
+    pub warnings: Vec<String>,
+    /// Validation errors (empty when `valid == true`).
+    pub errors: Vec<String>,
+}
+
+/// Strip markdown code fences around YAML returned by an LLM.
+#[must_use]
+pub fn extract_yaml_block(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix("```yaml") {
+        if let Some((inner, _)) = after_open.split_once("```") {
+            return inner.trim().to_string();
+        }
+    } else if let Some(after_open) = trimmed.strip_prefix("```yml") {
+        if let Some((inner, _)) = after_open.split_once("```") {
+            return inner.trim().to_string();
+        }
+    } else if let Some(after_open) = trimmed.strip_prefix("```")
+        && let Some((inner, _)) = after_open.split_once("```")
+    {
+        return inner.trim().to_string();
+    }
+    trimmed.to_string()
+}
+
+/// Deterministically draft a valid `version: 1` `FeatureSpec` YAML from plain English.
+///
+/// Serves as a zero-LLM offline fallback when `LLM_PROVIDER=memory`, unreachable, or invalid.
+#[must_use]
+pub fn draft_spec_deterministic(prompt: &str) -> String {
+    let lower = prompt.to_ascii_lowercase();
+    let stop: BTreeSet<&str> = [
+        "a",
+        "an",
+        "the",
+        "my",
+        "to",
+        "for",
+        "with",
+        "and",
+        "or",
+        "of",
+        "in",
+        "on",
+        "track",
+        "tracker",
+        "build",
+        "create",
+        "make",
+        "add",
+        "app",
+        "feature",
+        "manage",
+        "list",
+        "store",
+        "save",
+        "keep",
+        "that",
+        "has",
+        "have",
+        "each",
+        "nightly",
+        "daily",
+        "remind",
+        "reminder",
+        "schedule",
+        "scheduled",
+        "weekly",
+        "search",
+        "searchable",
+        "semantic",
+        "vector",
+        "embed",
+        "ai",
+        "notes",
+        "note",
+    ]
+    .into_iter()
+    .collect();
+
+    let tokens: Vec<String> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    let entity_raw = if lower.contains("subscription") {
+        "subscription"
+    } else if lower.contains("workout") {
+        "workout"
+    } else if lower.contains("recipe") {
+        "recipe"
+    } else if lower.contains("book") {
+        "book"
+    } else if lower.contains("expense") {
+        "expense"
+    } else if lower.contains("habit") {
+        "habit"
+    } else {
+        tokens
+            .iter()
+            .find(|t| t.len() >= 3 && !stop.contains(t.as_str()))
+            .map(String::as_str)
+            .unwrap_or("record")
+    };
+    let entity = sanitize_snake(entity_raw.trim_end_matches('s'));
+    let entity = if entity.is_empty() {
+        "record".to_string()
+    } else {
+        entity
+    };
+    let title = format!(
+        "{}s",
+        entity
+            .split('_')
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let mut ch = p.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), ch.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+
+    let mut fields: Vec<(&str, &str)> = vec![("title", "string")];
+    if contains_any(&lower, &["amount", "cents", "cost", "price", "fee"]) {
+        if lower.contains("cents") {
+            fields.push(("amount_cents", "i64"));
+        } else {
+            fields.push(("amount", "f64"));
+        }
+    }
+    if contains_any(&lower, &["date", "due", "renewal", "birthday", "deadline"]) {
+        fields.push(("due_date", "date"));
+    }
+    if contains_any(&lower, &["active", "done", "completed", "enabled", "paid"]) {
+        fields.push(("is_active", "bool"));
+    }
+    if contains_any(
+        &lower,
+        &["timestamp", "occurred", "logged_at", "completed_at"],
+    ) {
+        fields.push(("logged_at", "timestamp"));
+    }
+    if contains_any(
+        &lower,
+        &["note", "description", "body", "summary", "detail", "memo"],
+    ) {
+        fields.push(("notes", "text"));
+    }
+    if fields.len() == 1 {
+        fields.push(("category", "string"));
+        fields.push(("notes", "text"));
+    }
+
+    let searchable = contains_any(
+        &lower,
+        &["search", "find", "filter", "note", "recipe", "book"],
+    );
+    let embeddable = contains_any(&lower, &["semantic", "vector", "embed", "similar", "ai"]);
+    let include_job = contains_any(
+        &lower,
+        &[
+            "nightly", "daily", "remind", "reminder", "schedule", "weekly",
+        ],
+    );
+
+    let mut yaml = String::new();
+    yaml.push_str("---\nversion: 1\n");
+    yaml.push_str(&format!("entity: {entity}\n"));
+    let clean_desc = prompt.replace('\n', " ").replace('"', "'");
+    let short_desc: String = clean_desc.chars().take(120).collect();
+    yaml.push_str(&format!("description: \"{short_desc}\"\n"));
+    yaml.push_str("fields:\n");
+    for (fname, ftype) in fields {
+        yaml.push_str(&format!("  - name: {fname}\n    type: {ftype}\n"));
+    }
+    yaml.push_str(&format!("searchable: {searchable}\n"));
+    yaml.push_str(&format!("embeddable: {embeddable}\n"));
+    yaml.push_str(
+        "api:\n  enabled: true\n  cached: true\n  publish_events: true\n  routes: [list, get, create, update, delete]\n",
+    );
+    if include_job {
+        yaml.push_str(&format!(
+            "jobs:\n  - name: nightly_{entity}_digest\n    schedule: cron\n    cron_expr: \"0 0 8 * * *\"\n    description: Daily reminder/digest for {entity}.\n"
+        ));
+    }
+    yaml.push_str(&format!("ui:\n  enabled: true\n  title: {title}\n"));
+    yaml
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
+}
+
+fn sanitize_snake(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('_') && !out.is_empty() {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
 /// Request body to validate and dry-run compile a `FeatureSpec` YAML document.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SpecPreviewRequest {
@@ -731,5 +962,37 @@ mod tests {
         assert!(!report.healthy);
         assert_eq!(report.failed_jobs, 1);
         assert_eq!(report.incidents.len(), 2);
+    }
+
+    #[test]
+    fn extract_yaml_block_strips_fences() {
+        let wrapped = "```yaml\nversion: 1\nentity: demo\n```\n";
+        assert_eq!(extract_yaml_block(wrapped), "version: 1\nentity: demo");
+        assert_eq!(extract_yaml_block("version: 1"), "version: 1");
+    }
+
+    #[test]
+    fn draft_spec_deterministic_produces_valid_specs() {
+        for prompt in [
+            "Track recurring subscriptions with amount cents, renewal date, active flag, and nightly reminder",
+            "Personal recipe book with searchable notes and semantic vector similarity",
+            "Daily workout log with timestamp, price, and summary",
+        ] {
+            let yaml = draft_spec_deterministic(prompt);
+            let parsed = parse_spec_yaml(&yaml);
+            assert!(
+                parsed.is_ok(),
+                "draft failed to parse for '{prompt}': {:?}\n{yaml}",
+                parsed.err()
+            );
+            if let Ok(spec) = parsed {
+                let validated = validate_spec(&spec);
+                assert!(
+                    validated.is_ok(),
+                    "draft failed validation for '{prompt}': {:?}\n{yaml}",
+                    validated.err()
+                );
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@ FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory
 .PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev up-studio up-ghcr up-prod-tailnet up-prod-public down logs ps build cut-release \
         fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore restore-drill deploy-solo \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
-        validate-spec generate mcp tx-status check-migrations new-app-instance \
+        validate-spec generate mcp tx-status tx-pr tx-sync tx-gc check-migrations new-app-instance \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
 
 help:
@@ -144,6 +144,15 @@ mcp:
 
 tx-status:
 	$(FACTORY) tx status
+
+tx-pr:
+	$(FACTORY) tx pr "$(NAME)" --title "$(TITLE)" $(if $(filter 1 true yes,$(AUTO_MERGE)),--auto-merge)
+
+tx-sync:
+	$(FACTORY) tx sync "$(NAME)"
+
+tx-gc:
+	$(FACTORY) tx gc
 
 check-migrations:
 	$(FACTORY) check-migrations

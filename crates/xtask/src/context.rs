@@ -1,10 +1,11 @@
-//! `syn`-powered AST Context Engine v2.
+//! `syn`-powered AST Context Engine v3.
 //!
 //! Assembles a strict token-budgeted [`ContextBundle`] containing:
 //! - Minimal public AST signatures (traits, structs, enums, functions, type aliases) with bodies stripped
-//! - 1-hop direct `app-*` workspace dependency traits for `--focus`
+//! - 1-hop direct `app-*` workspace dependency traits (all `src/**/*.rs`, ranked by keyword relevance, up to 5)
 //! - Keyword-matched micro-card (`.agent/cards/*.md`) and compile-tested exemplar (`docs/exemplars/*.md`)
 //! - Ranked rows from `docs/context/PITFALLS_LEDGER.md`
+//! - Newest rows from `docs/context/DECISION_LEDGER.md` (header preserved, tail-sliced)
 //! - Explicit allowed-scope guardrails
 
 use anyhow::Result;
@@ -64,7 +65,7 @@ impl ContextBundle {
     #[must_use]
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
-        out.push_str("# Task Context Pack (AST v2, Token-Budgeted)\n\n");
+        out.push_str("# Task Context Pack (AST v3, Token-Budgeted)\n\n");
         let _ = writeln!(out, "- **Task:** {}", self.task);
         if let Some(f) = &self.focus {
             let _ = writeln!(out, "- **Focus:** `{f}`");
@@ -155,7 +156,7 @@ pub fn build_context(root: &Path, req: &ContextRequest<'_>) -> Result<ContextBun
                 char_budget / 3,
             );
         }
-        let dep_sigs = collect_one_hop_dep_traits(root, f)?;
+        let dep_sigs = collect_one_hop_dep_traits(root, f, &keywords)?;
         if !dep_sigs.is_empty() {
             push_section(
                 &mut bundle.sections,
@@ -208,12 +209,13 @@ pub fn build_context(root: &Path, req: &ContextRequest<'_>) -> Result<ContextBun
     }
 
     if let Ok(decisions) = fs::read_to_string(root.join("docs/context/DECISION_LEDGER.md")) {
+        let recent = recent_decision_rows(&decisions, 12);
         push_section(
             &mut bundle.sections,
             &mut used,
             char_budget,
             "Decision Ledger (Recent)",
-            &decisions,
+            &recent,
             char_budget / 6,
         );
     }
@@ -413,7 +415,11 @@ fn collect_focus_signatures(root: &Path, focus: &str) -> Result<Option<String>> 
     Ok((!combined.is_empty()).then_some(combined))
 }
 
-fn collect_one_hop_dep_traits(root: &Path, focus: &str) -> Result<String> {
+fn collect_one_hop_dep_traits(
+    root: &Path,
+    focus: &str,
+    keywords: &HashSet<String>,
+) -> Result<String> {
     let manifest = if root.join("crates").join(focus).join("Cargo.toml").exists() {
         root.join("crates").join(focus).join("Cargo.toml")
     } else if root
@@ -441,25 +447,46 @@ fn collect_one_hop_dep_traits(root: &Path, focus: &str) -> Result<String> {
             }
         }
     }
-    let mut out = String::new();
-    for dep in deps.into_iter().take(3) {
-        let lib_rs = root.join("crates").join(&dep).join("src/lib.rs");
-        if let Ok(src) = fs::read_to_string(&lib_rs) {
-            let sigs = extract_ast_signatures(&src)?;
-            let traits_only: Vec<&str> = sigs
-                .lines()
-                .filter(|l| {
-                    l.starts_with("pub trait ")
-                        || l.starts_with("    fn ")
-                        || l.starts_with("    async fn ")
-                        || *l == "}"
-                })
-                .take(30)
-                .collect();
-            if !traits_only.is_empty() {
-                let _ = writeln!(out, "// crates/{dep}\n{}\n", traits_only.join("\n"));
+
+    // Score each direct dependency by keyword overlap against its name and extracted public traits.
+    let mut ranked: Vec<(usize, String, String)> = Vec::new();
+    for dep in deps {
+        let src_dir = root.join("crates").join(&dep).join("src");
+        let mut rs_files = Vec::new();
+        collect_rs_files(&src_dir, &mut rs_files);
+        rs_files.sort();
+        let mut traits_lines: Vec<String> = Vec::new();
+        for rs_path in rs_files {
+            if let Ok(src) = fs::read_to_string(&rs_path) {
+                let sigs = extract_ast_signatures(&src)?;
+                for line in sigs.lines() {
+                    if line.starts_with("pub trait ")
+                        || line.starts_with("    fn ")
+                        || line.starts_with("    async fn ")
+                        || line == "}"
+                    {
+                        traits_lines.push(line.to_string());
+                    }
+                }
             }
         }
+        traits_lines.truncate(30);
+        if traits_lines.is_empty() {
+            continue;
+        }
+        let body = traits_lines.join("\n");
+        let haystack = format!("{dep}\n{body}").to_ascii_lowercase();
+        let score = keywords
+            .iter()
+            .filter(|k| haystack.contains(k.as_str()))
+            .count();
+        ranked.push((score, dep, body));
+    }
+
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out = String::new();
+    for (_, dep, body) in ranked.into_iter().take(5) {
+        let _ = writeln!(out, "// crates/{dep}\n{body}\n");
     }
     Ok(out)
 }
@@ -494,6 +521,27 @@ fn tokenize_keywords(task: &str, focus: Option<&str>) -> HashSet<String> {
 
 fn pick_card(root: &Path, keywords: &HashSet<String>) -> Option<String> {
     let rules: &[(&[&str], &str)] = &[
+        (
+            &[
+                "llm",
+                "ollama",
+                "webhook",
+                "hmac",
+                "audit",
+                "trash",
+                "csv",
+                "export",
+                "import",
+                "io",
+                "studio",
+                "factory-control",
+            ],
+            ".agent/cards/add-integration.md",
+        ),
+        (
+            &["worktree", "branch", "ruleset", "release", "ghcr", "tx"],
+            ".agent/cards/worktree-pr.md",
+        ),
         (
             &["spec", "yaml", "generate", "workflow", "expense", "note"],
             ".agent/cards/spec-to-feature.md",
@@ -551,6 +599,28 @@ fn pick_exemplar(root: &Path, keywords: &HashSet<String>) -> Option<String> {
     }
     let fallback = "docs/exemplars/hexagonal-port-adapter.md";
     root.join(fallback).exists().then(|| fallback.to_string())
+}
+
+/// Preserve the `DECISION_LEDGER.md` table header and keep only the newest `keep_last` rows.
+#[must_use]
+pub fn recent_decision_rows(raw: &str, keep_last: usize) -> String {
+    let mut header = Vec::new();
+    let mut rows = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("| ID") || t.starts_with("|----") || t.starts_with("| ---") {
+            header.push(line);
+        } else if t.starts_with('|') {
+            rows.push(line);
+        }
+    }
+    if header.is_empty() || rows.is_empty() {
+        return raw.trim().to_string();
+    }
+    let start = rows.len().saturating_sub(keep_last);
+    let mut out = header;
+    out.extend_from_slice(&rows[start..]);
+    out.join("\n")
 }
 
 fn rank_pitfalls(raw: &str, keywords: &HashSet<String>, limit: usize) -> String {
@@ -644,5 +714,38 @@ pub async fn send_greeting(g: &Greeting) -> usize {
             Some("docs/exemplars/background-job.md")
         );
         assert!(bundle.estimated_tokens <= 1550);
+    }
+
+    #[test]
+    fn recent_decision_rows_keeps_header_and_newest_entries() {
+        let mut raw = String::from(
+            "# Ledger\n| ID | Date | Decision | Rationale | Status |\n|----|------|----------|-----------|--------|\n",
+        );
+        for i in 1..=20 {
+            let _ = writeln!(
+                raw,
+                "| M-{i:02} | 2026-12-25 | Dec {i} | Why {i} | Active |"
+            );
+        }
+        let sliced = recent_decision_rows(&raw, 5);
+        assert!(sliced.contains("| ID | Date |"));
+        assert!(!sliced.contains("M-01"));
+        assert!(sliced.contains("M-16"));
+        assert!(sliced.contains("M-20"));
+    }
+
+    #[test]
+    fn pick_card_routes_integration_and_worktree_pr() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let int_kw = tokenize_keywords("wire hmac webhook and audit trash export", None);
+        assert_eq!(
+            pick_card(&root, &int_kw).as_deref(),
+            Some(".agent/cards/add-integration.md")
+        );
+        let wt_kw = tokenize_keywords("open worktree branch ruleset release ghcr", None);
+        assert_eq!(
+            pick_card(&root, &wt_kw).as_deref(),
+            Some(".agent/cards/worktree-pr.md")
+        );
     }
 }

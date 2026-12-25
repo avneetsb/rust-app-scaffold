@@ -148,6 +148,43 @@
         }
       }
     },
+    "/api/v1/studio/specs/draft": {
+      "post": {
+        "operationId": "draft_spec",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpecDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Drafted FeatureSpec YAML from plain English",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecDraftResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty prompt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/studio/specs/preview": {
       "post": {
         "operationId": "preview_spec",
@@ -656,6 +693,68 @@
               "type": "string"
             },
             "description": "Files written or patched."
+          }
+        }
+      },
+      "SpecDraftRequest": {
+        "type": "object",
+        "description": "Request body to draft a `FeatureSpec` YAML from a plain-English description.",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Plain-English description of the personal feature or entity to build."
+          }
+        }
+      },
+      "SpecDraftResponse": {
+        "type": "object",
+        "description": "Result of drafting a `FeatureSpec` YAML via `app-llm` or deterministic fallback.",
+        "required": [
+          "yaml",
+          "valid",
+          "provider",
+          "model",
+          "used_fallback",
+          "warnings",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Validation errors (empty when `valid == true`)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model name (or `\"heuristic-v1\"` when using deterministic fallback)."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider name used to produce the draft (`ollama`, `openai`, `anthropic`, or `deterministic`)."
+          },
+          "used_fallback": {
+            "type": "boolean",
+            "description": "`true` when deterministic fallback produced the draft instead of a live LLM call."
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "Whether the returned YAML passed `parse_spec_yaml` and `validate_spec`."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Non-fatal warnings explaining fallback or spec suggestions."
+          },
+          "yaml": {
+            "type": "string",
+            "description": "Generated `FeatureSpec` YAML document."
           }
         }
       },
