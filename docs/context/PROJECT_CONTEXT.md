@@ -27,19 +27,19 @@
 | `app-audit` | Immutable audit & trash bin | `AuditStore`, `SeaOrmAuditStore`, `InMemoryAuditStore`, `AuditEntry`, `TrashRecord` |
 | `app-webhooks` | Signed webhook connectors | `sign_webhook_payload`, `verify_webhook_signature`, `WebhookDispatcher`, `PooledWebhookDispatcher`, `RecordingWebhookDispatcher` |
 | `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
-| `xtask` (`factory`) | Deterministic Software Factory CLI & lib | `anchors`, `compiler`, `spec` lib exports + `verify`, `context`, `tx`, `mcp`, `check-migrations`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
-| `arch-tests` | Executable fitness tests | Hexagonal DAG + SQL/observability/purity + `env_example_covers_all_app_config_fields` |
+| `xtask` (`factory`) | Deterministic Software Factory CLI & lib | `anchors`, `compiler`, `spec` lib exports + `verify` (v3, 11 checks), `context` (AST v3), `tx` (`begin --from-origin`, `pr`, `sync`, `gc`), `mcp` (14 tools), `check-migrations`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
+| `arch-tests` | Executable fitness tests | **30 fitness tests**: hexagonal DAG, SQL/observability/purity, `env_example_covers_all_app_config_fields`, toolchain pin sync, rulesets/hooks, `justfile`/`Makefile` parity, 14-tool MCP & 22-task evals |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 
 ## Microservices (`services/*`)
 
-- `api-gateway` (`:3000`) — Auth login/logout/me (rate-limited, `X-API-Key` + `Authorization: ApiKey`), Items CRUD (audited + soft-delete trash bin), `/api/v1/items/export` (CSV/JSON/NDJSON), `/api/v1/audit`, `/api/v1/trash`, `/api/v1/webhooks/verify`, Jobs, Blobs, `/api/v1/alerts/webhook` (Alertmanager -> `app-notify`), `/api/v1/meta` (incl. `scaffold_demo`), `/healthz`, `/readyz`, `/metrics`, `/openapi.json`
-- `event-worker` (`:9092`) — NATS JetStream consumer + DLQ routing (`event_worker_dlq_total`) + batched `WritePool<TelemetryRow>`
-- `ml-service` (`:3001`) — Authenticated `/api/v1/models`, `/api/v1/embed`, `/api/v1/similarity`, `/openapi.json`
-- `migrator` — One-shot SeaORM migration runner
+- `api-gateway` (`:3000`) — Auth login/logout/me (rate-limited, `X-API-Key` + `Authorization: ApiKey`), Items CRUD (audited + soft-delete trash bin), paginated `/api/v1/items/export` (CSV/JSON/NDJSON, max 10,000 rows), `/api/v1/audit`, `/api/v1/trash`, `/api/v1/webhooks/verify` (dedicated `WEBHOOK_SIGNING_SECRET`), Jobs, Blobs, `/api/v1/alerts/webhook` (Alertmanager -> `app-notify`), `/api/v1/meta`, `/healthz`, `/readyz`, `/metrics`, `/openapi.json`
+- `event-worker` (`:9092`) — NATS JetStream consumer + DLQ routing (`event_worker_dlq_total`) + `WritePool::submit_or_return` backpressure NAK + `telemetry_events` partition pruning (`TELEMETRY_RETENTION_DAYS`) + daily `sys.purge_expired_trash` + OpenBao hydration + graceful metrics shutdown
+- `ml-service` (`:3001`) — Authenticated `/api/v1/models`, `/api/v1/embed`, `/api/v1/similarity`, `/openapi.json`, OpenBao hydration
+- `migrator` — One-shot SeaORM migration runner (`m0001..m0006`)
 - `scaffold-demo` (`:3002`, **throwaway**) — 7-step E2E runner (incl. `local-blob-storage`), background/cron job demo (graceful scheduler shutdown), demo alert toggle; remove via `./scripts/remove-demo.sh --apply`
-- `factory-control` (`:3099`, opt-in `--profile studio`) — Localhost-only interactive Factory Studio control plane (disabled in production): Blueprint Gallery, spec preview/apply, Time Machine scanner, plain-English incidents, self-heal actions, redacted integrations status
-- `ui` (`:8080`) — React 19 + Vite + Tailwind v4 + `shadcn/ui` + `allshadcn.com` + Owner Sign-In + Factory Studio + typed API client (`ui/src/generated/*.d.ts`)
+- `factory-control` (`:3099`, opt-in `--profile studio`) — Localhost-only interactive Factory Studio control plane (disabled in production, OpenBao hydration): Blueprint Gallery, Plain-English AI Spec Drafter (`POST /api/v1/studio/specs/draft`), spec preview/apply, Time Machine scanner, plain-English incidents, self-heal actions, redacted integrations status
+- `ui` (`:8080`) — React 19 + Vite + Tailwind v4 + `shadcn/ui` + `allshadcn.com` + PWA offline shell + Owner Sign-In + Audit/Trash/Export UI + Factory Studio + typed API client (`ui/src/generated/*.d.ts`)
 <!-- FACTORY_ANCHOR:context_services -->
 
 ## Infrastructure Containers
@@ -48,6 +48,7 @@
 - **Opt-in `--profile obs` (`make up-obs`):** `prometheus` · `alertmanager` · `tempo` · `grafana`
 - **Opt-in `--profile llm` (`make up-llm`):** `ollama` (`compose.llm.yaml`)
 - **Opt-in `--profile studio` (`make up-studio`):** `factory-control` (`compose.studio.yaml`, `127.0.0.1:3099`, disabled in production)
+- **Zero-compile pull overlay (`compose.ghcr.yaml`):** pulls signed multi-arch `ghcr.io` images (`make up-ghcr`, `scripts/deploy-solo.sh --pull --version <tag>`)
 - **Production overlay (`compose.prod.yaml`):** resource limits, `read_only`, `APP_ENV=production`, opt-in `--profile tailnet` (`tailscale`) & `--profile public` (`ingress-public` + `Caddyfile.prod`)
 - **Tooling `--profile tools`:** `tools` (`compose.tools.yaml`)
 

@@ -1,36 +1,23 @@
 # CI/CD & Operations
 
-All local quality gates mirror GitHub Actions workflows so issues are caught before push.
+All GitHub Actions workflows mirror local `make check` / `cargo factory verify` gates and protect `main` and `refs/tags/v*` with strict zero-bypass rulesets.
 
-## Workflow Overview
+## Workflows Summary
 
-```mermaid
-flowchart LR
-  Push["Push / PR to main"] --> Checks["CI: checks (arch, docs, freshness, fmt, clippy, test, benches, OpenAPI, deny)"]
-  Push --> Infra["CI: lint-infra (shellcheck, yamllint, hadolint)"]
-  Push --> UI["CI: ui-build (typecheck, lint, build, Docker)"]
-  Checks --> Matrix["CI: docker-build (5 Rust service images)"]
-  Infra --> Matrix
-  UI --> Matrix
-  Push --> Sec["Security (cargo-deny, all-features, npm audit, posture)"]
-  Push --> Wiki["Wiki Sync (docs/wiki/ -> .wiki.git)"]
-```
+| Workflow | Purpose |
+|----------|---------|
+| **`ci.yml`** | `checks` (arch, docs, freshness, lifecycle, Compose configs, fmt, clippy, 30 `arch-tests`, benches, `env-sync`, `check-migrations`, OpenAPI drift, `remove-demo` smoke, `cargo-deny`), `lint-infra` (`shellcheck`, `yamllint`, `hadolint`), `ui-build`, 6-service Buildx GHA-cached `docker-build` (`@v4`/`@v7`), and single **`CI Gate`** aggregator. |
+| **`security.yml`** | `cargo-deny` (`all-features`), `--all-features --locked` build, UI `npm audit`, Trivy filesystem/IaC scan (`v0.36.0`) + SARIF upload (`upload-sarif@v4`), and secret/Docker hardening checks. |
+| **`pr-hygiene.yml`** | Conventional Commit PR titles, secret-file blocking, and protected guardrail enforcement (`dependabot[bot]`, `allow-guardrail-change` label, or owner `Guardrail-Change:` justification). |
+| **`release.yml`** | On `v*` tag: verifies full gates, publishes 8 multi-arch (`amd64`/`arm64`) GHCR images with SPDX SBOM, SLSA provenance & keyless Cosign signatures, and creates GitHub Releases with OpenAPI contract archives + `SHA256SUMS.txt`. |
+| **`ghcr-cleanup.yml`** | Monthly pruning of old untagged GHCR manifests (`snok/container-retention-policy@v3.1.0`, keep 5, >30 days). |
+| **`wiki-sync.yml`** | Automatically publishes `docs/wiki/*.md` (excluding `README.md`) to this live GitHub Wiki on pushes to `main`. |
 
-## Workflows & Automation
+## Day-2 Solo Operations
 
-| File | Purpose |
-|------|---------|
-| `.github/workflows/ci.yml` | Full Rust, architecture, docs freshness, Mermaid, infra linters (incl. `compose.test.yaml` & `evals/run-eval.sh`), OpenAPI drift, `remove-demo` smoke, UI, and 5-service Docker build |
-| `.github/workflows/security.yml` | Weekly + push/PR security audit (`cargo-deny`, `--all-features`, `npm audit`, secret & Compose posture checks) |
-| `.github/workflows/wiki-sync.yml` | Mirrors `docs/wiki/*.md` to the remote GitHub Wiki on push to `main` |
-| `.github/workflows/release.yml` | Full validation and release build on `v*` tags |
-| `.github/dependabot.yml` | Grouped weekly updates for Cargo, npm (`/ui`), Docker, and GitHub Actions |
-| `.github/CODEOWNERS` | Default reviewer ownership |
-
-## Common Operations
-
-- `make install-hooks` — install `.githooks/pre-commit`
-- `make env-sync` — non-destructively sync `.env` from `.env.example`
-- `make contracts` — regenerate OpenAPI 3.1 JSON + UI TypeScript types
-- `make backup` / `make restore ARCHIVE=...` — 1-click DB + `blobs_data` snapshot/restore
-- `make remove-demo` / `make remove-demo APPLY=1` — preview or delete throwaway `Scaffold Demo`
+- `make up-ghcr` — Zero-compile start from signed GHCR packages
+- `make deploy-solo ARGS='--prod --pull --version v1.0.0'` — Pre-deploy snapshot, `:rollback` image tags, migration, health gate & auto-rollback
+- `make restore-drill` — Verify latest backup restores cleanly in ephemeral `tmpfs` Postgres
+- `make cut-release VERSION=1.0.0` — Bump `Cargo.toml`, `ui/package.json`, and `CHANGELOG.md`
+- `make new-app-instance ARGS='--name app2 --dest ../app2'` — Clone an isolated personal app instance
+- `make justfile` parity — All targets are mirrored in both `Makefile` and `justfile` (enforced by `crates/arch-tests`).

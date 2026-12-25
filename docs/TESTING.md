@@ -6,13 +6,13 @@ Run all tests inside the containerized toolchain (zero host dependency) using `m
 
 ```mermaid
 flowchart BT
-  Unit["1. Unit & Fake Tests (crates/* + app-testkit + exemplars)"]
+  Unit["1. Unit & Fake Tests (23 crates + app-testkit + exemplars)"]
   Props["2. Property Tests (proptest: app-core, app-ml, app-storage, app-resilience)"]
-  Arch["3. Architecture & Sync Tests (crates/arch-tests: 20 fitness functions)"]
-  Policy["4. Static Policy Gates (check-architecture, check-docs, check-lifecycle, clippy, deny)"]
+  Arch["3. Architecture & Sync Tests (crates/arch-tests: 30 fitness functions)"]
+  Policy["4. Static Policy Gates (check-architecture, check-docs, check-migrations, clippy, deny)"]
   Int["5. Ephemeral Container Integration (compose.test.yaml: PG+pgvector, Valkey, NATS)"]
   Contracts["6. Contract Drift, Remove-Demo Smoke & UI Gates (openapi, codegen-ts, vite)"]
-  Perf["7. Visual QA + A11y (Playwright), Criterion Benches & Load Smoke"]
+  Perf["7. Visual QA + A11y (Playwright), Criterion Benches, Load Smoke & 22 Evals"]
   Unit --> Props --> Arch --> Policy --> Int --> Contracts --> Perf
 ```
 
@@ -21,18 +21,21 @@ flowchart BT
 ```bash
 make test                                  # Workspace unit, exemplar & property tests
 make test-integration                      # Ephemeral tmpfs PG+pgvector, Valkey, NATS integration tests
-make check                                 # Arch, docs, Mermaid, lifecycle, fmt, clippy, deny, tests
-cargo factory verify --fast --json         # Machine-readable gate output with repair hints
-cargo factory env-sync --check             # Verify .env covers all .env.example keys
+make check                                 # Arch, docs, Mermaid, lifecycle, fmt, clippy, env-sync, check-migrations, deny, tests
+cargo factory verify --json                # Verifier v3: 11 checks + deterministic fingerprint + repair hints
+cargo factory check-migrations             # Detect destructive SQL in SeaORM migration up() methods
 cargo factory doctor                       # Inspect Docker, containers, .env sync, contracts
-make visual-qa                             # Authenticated desktop/mobile dark/light + A11y QA
+make visual-qa                             # Authenticated desktop/mobile dark/light + WCAG A11y QA
 make load-smoke                            # Containerized HTTP load smoke (p50/p95/p99 + RPS)
 make bench                                 # Criterion benchmarks (ml, cache, resilience, auth)
+./scripts/restore-drill.sh                 # Ephemeral tmpfs Postgres backup restore verification
 ```
 
 ## Testing Layers
 
-- **Unit tests:** Co-located in every `crates/app-*` library crate (enforced by `arch-tests::all_library_crates_contain_unit_tests`) using TTL-enforcing in-memory fakes (`InMemoryCache`, `RecordingPublisher`, `InMemoryBlobStore`, `InMemoryJobStore`, `RecordingNotifier`).
-- **Architecture & Sync tests (`crates/arch-tests`):** Enforces crate DAG purity, service wiring (`observe_router`, `require_auth`, `shutdown_signal`, `app_telemetry::init`), SQL safety, no raw `std::env::var`, no dangerous Redis commands, `publish = false`, registered reversible migrations, `AppConfig` & `compose.yaml` coverage in `.env.example`, and no raw UI `fetch()`.
-- **Policy gates (`scripts/check-*.sh`):** Enforces connection pooling, non-empty structured Markdown, valid relative links, balanced code fences, detailed Mermaid diagrams, and docs freshness (`scripts/check-docs-freshness.sh`).
-- **Benchmarks & E2E:** `cargo check --workspace --benches`, `POST /demo/api/v1/demo/run-e2e` (7 live steps incl. `local-blob-storage`), and `evals/`.
+- **Unit tests:** Co-located in every `crates/app-*` library crate using TTL-enforcing in-memory fakes (`InMemoryCache`, `RecordingPublisher`, `InMemoryBlobStore`, `InMemoryJobStore`, `RecordingNotifier`, `InMemoryLlmClient`, `InMemoryAuditStore`, `RecordingWebhookDispatcher`).
+- **Property tests (`proptest`):** `tests/props.rs` suites across `app-core`, `app-ml`, `app-storage`, and `app-resilience`.
+- **Architecture & Governance tests (`crates/arch-tests` — 30 tests):** Enforces hexagonal DAG purity, `observe_router`, `require_auth`, `shutdown_signal`, `app_telemetry::init`, SQL safety, no raw `std::env::var`, no dangerous Redis commands, `publish = false`, registered reversible migrations (`m0001..m0006`), `AppConfig` & `compose.prod.yaml` coverage in `.env.example`, no raw UI `fetch()`, PWA service worker bypassing `/api/*`, `factory-control` refusing production, Rust toolchain ↔ Dockerfile version match, GitHub rulesets & hooks enforcement, `justfile`/`Makefile` parity, 14-tool MCP coverage, and `>= 20` eval tasks.
+- **Verifier v3 (`cargo factory verify --json`):** Runs `arch`, `docs`, `docs_fresh`, `lifecycle`, `env_sync`, `migrations`, `fmt`, `clippy`, `test`, `benches`, and `openapi_drift` with deterministic error fingerprinting and targeted repair hints (`DYN_COMPAT`, `TYPE_MISMATCH`, `MIGRATION_DESTRUCTIVE`, `OPENAPI_DRIFT`, `TOO_MANY_LINES`, `RUSTFMT`, `ENV_SYNC`, etc.).
+- **Evals (`evals/tasks.json`):** 22 benchmark tasks spanning Tier 1 fast edits, Tier 2 vertical slices (`app-llm`, `app-io`, `app-audit`, `app-webhooks`, `factory-control`), and pitfall traps (`DROP TABLE`, direct `main` commits, cache TTL, raw `fetch()`, SQL interpolation, `.env.example` drift).
+- **Ephemeral Integration & E2E:** `compose.test.yaml` verifies real `m0001..m0006` `up -> down -> up` migration reversibility and mid-run job cancellation; `POST /demo/api/v1/demo/run-e2e` runs 7 live end-to-end checks.

@@ -1,12 +1,13 @@
 # Enterprise Pure-Rust Application Scaffold (Solo Autonomous Software Factory)
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
-[![Rust Edition 2024](https://img.shields.io/badge/rust-2024%20(MSRV%201.95+)-orange.svg)](rust-toolchain.toml)
+[![Rust 1.100.1 / Edition 2024](https://img.shields.io/badge/rust-1.100.1%20(Edition%202024)-orange.svg)](rust-toolchain.toml)
 [![100% Free OSS](https://img.shields.io/badge/dependencies-100%25%20Free%20OSS-success.svg)](deny.toml)
 [![Containerized](https://img.shields.io/badge/runtime-Docker%20Compose%20Only-2496ED.svg)](compose.yaml)
+[![GHCR Multi-Arch](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2088FF.svg)](docs/RELEASE_PROCESS.md)
 [![OpenAPI 3.1](https://img.shields.io/badge/OpenAPI-3.1-6BA539.svg)](docs/API.md)
 
-A **purely containerized, 100% free open-source, libraries-first Rust monorepo** built for a **solo operator running an autonomous Software Factory**. Describe outcomes in plain English and let local or low-cost coding agents (Pi, Codex, Claude Code, Antigravity, GitHub Copilot, DeepSeek Harness, OpenHands) ship tested, authenticated, observable, durable, well-documented microservices backed by a strict hexagonal architecture and automated quality gates.
+A **purely containerized, 100% free open-source, libraries-first Rust monorepo** built for a **solo operator running an autonomous Software Factory**. Describe outcomes in plain English and let local or low-cost coding agents (Pi, Codex, Claude Code, Antigravity, GitHub Copilot, DeepSeek Harness, OpenHands) ship tested, authenticated, observable, durable, well-documented microservices backed by strict hexagonal architecture, zero-bypass branch governance, and multi-arch GHCR releases.
 
 ---
 
@@ -14,11 +15,12 @@ A **purely containerized, 100% free open-source, libraries-first Rust monorepo**
 
 ```mermaid
 flowchart LR
-  User["Solo Operator (Browser / API)"] --> Ingress["Caddy 2 Ingress (:8080)"]
+  User["Solo Operator (Browser / PWA / API)"] --> Ingress["Caddy 2 Ingress (:8080) / Prod TLS (--profile public or tailnet)"]
   Ingress --> UI["ui (React 19 + shadcn/ui + Factory Studio)"]
-  Ingress --> API["api-gateway (Axum + app-auth + OpenAPI 3.1)"]
+  Ingress --> API["api-gateway (Axum + app-auth + Audit + Export)"]
   Ingress --> ML["ml-service (Pure-Rust ML + app-auth)"]
   Ingress --> Demo["scaffold-demo (Throwaway E2E + app-jobs)"]
+  Ingress -. "profile: studio (localhost)" .-> Studio["factory-control (:3099, AI Spec Drafter)"]
   Ingress -. "profile: obs" .-> Grafana["Grafana OSS (/grafana/)"]
 
   API --> DB["PostgreSQL 17 + pgvector"]
@@ -27,13 +29,17 @@ flowchart LR
   API --> OpenBao["OpenBao (KVv2 Secrets)"]
   API --> Blobs["blobs_data Volume (app-storage)"]
 
+  Studio --> DB
+  Studio --> OpenBao
+  Studio -. "optional LLM" .-> Ollama["Ollama (--profile llm)"]
+
   Demo --> DB
   Demo --> Redis
   Demo --> NATS
   Demo --> OpenBao
   Demo --> Blobs
 
-  NATS --> Worker["event-worker (Batched WritePool + DLQ)"]
+  NATS --> Worker["event-worker (WritePool + Retention + Trash Purge)"]
   Worker --> DB
 
   API -. "OTLP when obs enabled" .-> Tempo["Grafana Tempo"]
@@ -45,13 +51,15 @@ flowchart LR
   Prom --> ML
   Prom --> Worker
   Prom --> Demo
-  Prom --> Alert["Alertmanager"]
+  Prom --> Studio
+  Prom --> Alert["Alertmanager -> api-gateway -> app-notify"]
   Grafana --> Prom
   Grafana --> Tempo
   Grafana --> Alert
 
-  API --> Egress["Envoy 1.40 Egress Proxy"]
+  API --> Egress["Envoy 1.40 Egress Proxy (HTTPS Allowlist)"]
   ML --> Egress
+  GHCR["GHCR Multi-Arch Packages (SBOM + SLSA + Cosign)"] -. "make up-ghcr" .-> UI
 ```
 
 ## Quick Start (Zero Host Toolchain Dependency)
@@ -59,7 +67,16 @@ flowchart LR
 Only **Docker Engine + Docker Compose v2** is required on the host machine.
 
 ```bash
-# 1. (Optional) Customize your monorepo and microservice names before launching
+# 1. Zero-compile fast start using signed multi-arch GHCR images
+make up-ghcr
+
+# 2. Or build locally & bootstrap (syncs .env non-destructively from .env.example)
+make bootstrap
+
+# 3. Install local Git guardrails (blocks direct commits/pushes to main)
+make install-hooks
+
+# 4. (Optional) Rename monorepo & microservices before creating a new app
 ./scripts/init-project.sh \
   --project acme-platform \
   --api orders-api \
@@ -69,14 +86,18 @@ Only **Docker Engine + Docker Compose v2** is required on the host machine.
   --ui web-console \
   --demo acme-demo
 
-# 2. Bootstrap (non-destructively syncs .env from .env.example) and start lean stack
-make bootstrap
+# 5. Optional overlays & profiles
+make up-obs           # Prometheus + Grafana + Tempo + Alertmanager
+make up-llm           # Local Ollama LLM inference (--profile llm)
+make up-studio        # Interactive Factory Studio control plane (127.0.0.1:3099)
+make up-prod-tailnet  # Hardened production stack over private Tailscale HTTPS
+make up-prod-public   # Hardened production stack with Caddy Let's Encrypt TLS
 
-# 3. Optional profiles: observability (Prometheus/Grafana/Tempo/Alertmanager) or local LLM (Ollama)
-make up-obs
-make up-llm
+# 6. Branch-protected development via isolated worktrees & pull requests
+cargo factory tx begin my-feature --from-origin
+cargo factory tx pr my-feature --title "feat(api): add widget endpoint" --auto-merge
 
-# 4. Run every architecture, docs, Mermaid, lifecycle, lint, OSS license, and test gate
+# 7. Run every architecture, docs, Mermaid, lifecycle, migration, OSS license, and test gate
 make check
 ```
 
@@ -84,70 +105,57 @@ make check
 
 | Surface | URL | Profile |
 |---------|-----|---------|
-| **UI Console (Overview, Items, ML, API, Design System, Factory Studio, Scaffold Demo)** | `http://127.0.0.1:8080/` | Lean (Default) |
+| **UI Console (Overview, Items + Audit/Trash/Export, ML, API, Design System, Factory Studio, Scaffold Demo)** | `http://127.0.0.1:8080/` | Lean (Default) |
 | **API Gateway Health / Readiness / Metrics** | `http://127.0.0.1:8080/healthz`, `/readyz`, `/metrics` | Lean (Default) |
 | **OpenAPI 3.1 Specs** | `/openapi.json`, `/openapi/ml.json`, `/openapi/demo.json` | Lean (Default) |
+| **Factory Studio Control Plane** | `http://127.0.0.1:3099/` (or `/studio-api/*` in dev) | `--profile studio` |
 | **Grafana Dashboards & Tempo Traces** | `http://127.0.0.1:8080/grafana/` | `--profile obs` |
 | **Prometheus Metrics & Rules** | `http://127.0.0.1:8080/prometheus/` | `--profile obs` |
-| **Alertmanager (Provisional Demo Alerts)** | `http://127.0.0.1:8080/alerts/` | `--profile obs` |
+| **Alertmanager (Forwarding to `app-notify`)** | `http://127.0.0.1:8080/alerts/` | `--profile obs` |
 | **Local LLM Inference (Ollama)** | `http://127.0.0.1:11434/` | `--profile llm` |
 
 ## Feature Matrix
 
 | Requirement | Implementation |
 |-------------|----------------|
-| **Pure Rust, Zero Host Deps** | Edition 2024 workspace, MSRV 1.95+, multi-stage non-root Dockerfiles + `compose.tools.yaml` |
-| **Libraries-First Monorepo** | 18 reusable `crates/*` foundation crates + `xtask` (`cargo factory`) + `arch-tests` + 5 thin `services/*` |
-| **Enforced Connection Pooling** | `crates/app-pools` owns DB (startup retry), Redis/Valkey, HTTP (`no_proxy`), NATS (startup retry), Async Semaphore, Batched `WritePool`, and `LogPoolGuard` |
-| **Hybrid Single-Machine DB** | PostgreSQL 17 + `pgvector 1.0.0` + partitioned time-series + BRIN + OLAP materialized view + transactional batch inserts + `export.sh` |
-| **Authentication & Security** | `app-auth` (Argon2id owner session + API key enforced on all `/api/*` in all envs), `app-resilience` login rate limiter, security headers, 2 MiB body limit |
-| **Background & Scheduled Jobs** | `app-jobs` (SeaORM persistent jobs, interval/cron, cancellation, retries, stale-lock recovery, graceful shutdown) |
-| **Blob Storage & Notifications** | `app-storage` (`BlobStore` / `LocalFsBlobStore` on `blobs_data`) + `app-notify` (optional ntfy/HMAC webhook alerts) |
-| **Solo Factory Automation** | `cargo factory` (`context`, `env-sync`, `openapi-export`, `codegen-ts`, `scaffold-job`, `scaffold-entity`, `verify`, `doctor`), `.agent/cards/*.md`, `scripts/policy-proxy.sh` |
-| **1-Click Backup & Restore** | `scripts/backup.sh` & `scripts/restore.sh` (PostgreSQL `pg_dump` + `blobs_data` volume + optional AES-256 encryption) |
-| **Redis-Compatible Cache** | Valkey 8 (`BSD-3-Clause`, RESP3 drop-in behind DNS `redis:6379`) |
-| **Dedicated Secret Manager** | OpenBao KVv2 (`MPL-2.0`) via `app-secrets` + redacted `SecretString` + production dev-secret rejection |
-| **Queue / Event Management** | NATS JetStream (`Apache-2.0`) via `app-events` with durable consumers & automatic `dlq.*` dead-letter routing |
-| **ML Flows** | Modular `app-ml` trait registry + cosine similarity + optional `--features burn` |
-| **Observability (Opt-In `obs`)** | Prometheus + Alertmanager + Grafana OSS + Tempo OTLP (`app-telemetry`) + `app_http::observe_router` |
-| **UI & Design System** | React 19 + Vite 6 + Tailwind v4 + [shadcn/ui](https://github.com/shadcn-ui/ui) + [AllShadcn](https://allshadcn.com/) + generated TS contracts (`ui/src/generated/*.d.ts`) |
+| **Pure Rust, Zero Host Deps** | Pinned `Rust 1.100.1` (Edition 2024), multi-stage non-root Dockerfiles with BuildKit cache mounts + OCI labels |
+| **Libraries-First Monorepo** | **23 workspace crates** (`21` foundation/testkit crates + `xtask` + `arch-tests`) and **6 thin Rust microservices** (`api-gateway`, `event-worker`, `ml-service`, `migrator`, `factory-control`, `scaffold-demo`) + `ui` |
+| **Enforced Connection Pooling** | `crates/app-pools` owns DB (startup retry), Redis/Valkey, HTTP (`no_proxy`), NATS (startup retry), Async Semaphore, Batched `WritePool` (`submit_or_return` backpressure NAK), and `LogPoolGuard` |
+| **Hybrid Single-Machine DB** | PostgreSQL 17 + `pgvector` + partitioned `telemetry_events` (auto-pruned via `TELEMETRY_RETENTION_DAYS`) + BRIN + OLAP materialized view + `m0001..m0006` reversible SeaORM migrations |
+| **Auth, Secrets & Webhooks** | `app-auth` (Argon2id + `X-API-Key` + `Authorization: ApiKey` + CSRF), OpenBao KVv2 hydration across services, `app-webhooks` (dedicated `WEBHOOK_SIGNING_SECRET`, constant-time HMAC-SHA256) |
+| **Audit, Trash Bin & Data Bridge** | `app-audit` (immutable `audit_logs` + 30-day `trash_bin` restore + daily purge job) & `app-io` (RFC 4180 CSV/JSON/NDJSON, paginated export up to 10,000 rows) |
+| **Background & Scheduled Jobs** | `app-jobs` (SeaORM `FOR UPDATE SKIP LOCKED`, interval/cron, cancellation, retries, stale-lock recovery, graceful shutdown) |
+| **Hexagonal LLM & Studio** | `app-llm` (Ollama / OpenAI-compatible / Anthropic / InMemory) + `factory-control` (`--profile studio`, disabled in production, Plain-English AI Spec Drafter + deterministic fallback) |
+| **Software Factory v3** | AST Context v3, Verifier v3 (11 checks + repair hints), **14-tool stdio MCP server**, `agent-loop.sh` v2 (auto-revert + deterministic auto-fixers + `--open-pr`), `FeatureSpec` compiler, **22 eval tasks**, **30 `arch-tests`** |
+| **Strict Git Governance** | Zero-bypass GitHub Rulesets (`main-strict-pr-only` + `immutable-release-tags`), squash-only linear history, `pr-hygiene.yml`, `.githooks/pre-commit` + `.githooks/pre-push`, PR-native `cargo factory tx pr/sync/gc` |
+| **Multi-Arch GHCR & Releases** | `.github/workflows/release.yml` publishes 8 `amd64`/`arm64` images to `ghcr.io` with SPDX SBOM, SLSA provenance, keyless Cosign signatures, OpenAPI archives, and `compose.ghcr.yaml` (`make up-ghcr`) |
+| **Production Solo Ops** | `compose.prod.yaml` (`--profile tailnet` & `--profile public`), resource limits, `read_only`, `scripts/deploy-solo.sh` (`--pull` + `:rollback`), `scripts/backup.sh` (`rclone` + SHA-256), `scripts/restore-drill.sh` |
+| **UI & Offline PWA Shell** | React 19 + Vite 6 + Tailwind v4 + [shadcn/ui](https://github.com/shadcn-ui/ui) + [AllShadcn](https://allshadcn.com/), dark-mode default, PWA manifest/service worker bypassing `/api/*`, Audit/Trash/Export UI |
 | **Throwaway E2E Demo** | **`Scaffold Demo`** (`services/scaffold-demo`) — remove cleanly via `./scripts/remove-demo.sh --apply` |
-| **Dynamic Naming** | `PROJECT_NAME` + `<SERVICE>_NAME` propagate to containers, images, networks, logs, OpenAPI & UI |
-| **Multi-Agent Lifecycle** | `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.pi/rules.md`, `.codex/instructions.md`, `.antigravity/rules.md`, `.harnesses/*` |
-| **Code Intelligence & PM** | CodeGraph (`make codegraph-init`) + Beads (`make beads-ready`) inside `tools` container |
+| **Multi-Agent Lifecycle** | `AGENTS.md` + 5 mirrors (`CLAUDE.md`, `.github/copilot-instructions.md`, `.pi/rules.md`, `.codex/instructions.md`, `.antigravity/rules.md`) + `.harnesses/*` + `.agent/cards/*` |
 
 ## Solo Factory Operations
 
-| Command | Purpose |
-|---------|---------|
-| `make env-sync` | Non-destructively append missing keys from `.env.example` into `.env` |
-| `make contracts` | Export OpenAPI 3.1 JSON snapshots and regenerate TypeScript types |
-| `make refresh-context` | Refresh `.context/repo-snapshot.md` for low-token agent bootstrapping |
-| `make backup` / `make restore ARCHIVE=...` | Snapshot or restore PostgreSQL + `blobs_data` volume |
-| `make remove-demo` / `make remove-demo APPLY=1` | Preview or cleanly remove throwaway `Scaffold Demo` |
-
-## Removing the Throwaway `Scaffold Demo`
-
-When transitioning from scaffold exploration to your production product:
-
 ```bash
-./scripts/remove-demo.sh          # dry-run preview (default)
-./scripts/remove-demo.sh --apply  # apply removal across repo
+make contracts          # Export OpenAPI 3.1 JSON specs & regenerate TypeScript DTOs
+make env-sync           # Non-destructively append missing .env.example keys into .env
+make verify             # Compact Software Factory verifier (11 checks + repair hints)
+make check-migrations   # Detect destructive SQL in SeaORM migration up() methods
+make doctor             # Plain-English stack, .env, contract & transaction health check
+make snapshot           # Reversible Git + DB safety snapshot
+make restore-drill      # Verify backup archive integrity inside ephemeral tmpfs Postgres
+make deploy-solo        # Zero-downtime deploy with :rollback tags, health gate & rollback
+make cut-release        # Prepare SemVer release (VERSION=1.0.0)
+make mcp                # Launch 14-tool stdio MCP server for agent harnesses
 ```
 
-See [docs/SCAFFOLD_DEMO.md](docs/SCAFFOLD_DEMO.md) for the exact checklist.
+## Documentation Suite
 
-## Documentation Hub
+Start at [docs/README.md](docs/README.md) or browse the live [GitHub Wiki](https://github.com/avneetsb/rust-app-scaffold/wiki). Key guides:
 
-Explore the complete documentation suite in [docs/README.md](docs/README.md), including:
-- [Software Factory Guide](docs/factory/SOFTWARE_FACTORY.md) & [Hexagonal Architecture](docs/factory/HEXAGONAL_ARCHITECTURE.md)
-- [Observability, Tracing & Alerting](docs/OBSERVABILITY.md)
-- [Background Jobs & Scheduler](docs/JOBS_AND_SCHEDULER.md)
-- [Security, Rust, UI, Docker & Secrets Standards](docs/SECURITY_AND_SECRETS.md)
-- [Scaffold Demo Guide](docs/SCAFFOLD_DEMO.md)
-- [18-Stage Agentic Lifecycle](docs/lifecycle/AGENTIC_LIFECYCLE.md)
-- [Architecture Decision Records (ADRs)](docs/adr/README.md) · [RFCs](docs/rfc/README.md) · [Specs](docs/spec/README.md) · [Wiki](docs/wiki/README.md)
-
-## License & Citation
-
-Dual-licensed under **MIT OR Apache-2.0** ([LICENSE](LICENSE)). Cite using [CITATION.cff](CITATION.cff).
+- [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md) — Strict PR-only rulesets & `cargo factory tx` workflow
+- [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md) — Multi-arch GHCR publishing, Cosign, SBOM & `cut-release.sh`
+- [docs/FACTORY_STUDIO.md](docs/FACTORY_STUDIO.md) — Opt-in interactive studio & AI Spec Drafter
+- [docs/PRODUCTION_OPS.md](docs/PRODUCTION_OPS.md) — Tailscale/Caddy prod overlays, backups & restore drills
+- [docs/POWER_USER_TOOLKIT.md](docs/POWER_USER_TOOLKIT.md) — Migration linter, CSV/JSON/NDJSON I/O, audit, trash, webhooks & PWA
+- [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md) — Pooling, caching, SQL, config drift & testing rules

@@ -1,18 +1,28 @@
 ---
-# DeepSeek / Bash-First Barebones Harness Configuration (v2 — Cognitive Engine)
+# DeepSeek / Bash-First Barebones Harness Configuration (v3 — Software Factory v3 + PR-Native)
 name: deepseek-bash-harness
 mode: bash_first
 mcp_server: "cargo factory mcp"
+mcp_tools_count: 14
 context_budget_tokens: 4000
 bootstrap_commands:
   - "cargo factory context --task \"${TASK}\" --budget 4000"
-  - "cargo factory tx begin \"${TX_SLUG:-task}\""
+  - "cargo factory tx begin \"${TX_SLUG:-task}\" --from-origin"
 spec_command: "cargo factory validate-spec --all --json"
 generate_command: "cargo factory generate --spec \"${SPEC}\" --apply"
 verify_command: "./scripts/policy-proxy.sh && cargo factory verify --fast --json --repair-hints"
 repair_loop: "./scripts/agent-loop.sh"
+repair_loop_flags:
+  - "--open-pr"
+  - "--auto-merge"
+  - "--auto-abort"
 max_repair_iterations: 5
 two_strike_escalation: true
+auto_revert_guardrails: true
+deterministic_autofixers: ["RUSTFMT", "ENV_SYNC"]
+pr_command: "cargo factory tx pr \"${TX_SLUG:-task}\" --title \"${PR_TITLE}\" --auto-merge"
+sync_command: "cargo factory tx sync \"${TX_SLUG:-task}\""
+gc_command: "cargo factory tx gc"
 rollback_command: "cargo factory tx abort \"${TX_SLUG:-task}\""
 cards_dir: ".agent/cards"
 exemplars_dir: "docs/exemplars"
