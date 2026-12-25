@@ -1,15 +1,18 @@
-# Project Wiki
+# GitHub Wiki Sources
 
-Evergreen deep-dive articles explaining how the platform works end-to-end. These pages are mirrored automatically to the remote [GitHub Wiki](https://github.com/avneetsb/rust-app-scaffold/wiki) via `.github/workflows/wiki-sync.yml`. Use [WIKI_TEMPLATE.md](../templates/WIKI_TEMPLATE.md) for new entries.
+All Markdown files in `docs/wiki/` (except this `README.md`) are automatically synced to the live [GitHub Wiki](https://github.com/avneetsb/rust-app-scaffold/wiki) whenever commits touching `docs/wiki/**` land on `main` (via `.github/workflows/wiki-sync.yml`).
 
-## Index
+## Pages
 
-- [Home](Home.md) — Landing page & architecture overview
-- [Getting Started](Getting-Started.md) — Zero-host Docker setup, dark-mode UI, profiles
-- [Architecture Overview](architecture-overview.md) — Crate DAG & network topology
-- [Engineering Guidelines & Pitfalls](Engineering-Guidelines-and-Pitfalls.md) — All 10 pitfall areas & automated gates
-- [Security, Secrets & Docker](Security-Secrets-and-Docker.md) — Auth, OpenBao, hardening & backups
-- [Observability & Background Jobs](Observability-and-Background-Jobs.md) — `--profile obs` & `app-jobs`
-- [Software Factory & Lifecycle](Software-Factory-and-Lifecycle.md) — 18-stage lifecycle, `cargo factory`, pre-commit rules
-- [CI/CD & Operations](CI-CD-and-Operations.md) — GitHub Actions, Dependabot & day-2 ops
-- Layout partials: `_Sidebar.md`, `_Footer.md`
+- `Home.md` — Wiki landing page with architecture diagram & navigation table
+- `Getting-Started.md` — Zero-compile `make up-ghcr`, local bootstrap, dynamic naming, dark-mode PWA
+- `architecture-overview.md` — 23-crate DAG, 6 microservices, hexagonal boundaries & network isolation
+- `Factory-Studio-and-Blueprints.md` — Opt-in `factory-control` sidecar, AI Spec Drafter & Time Machine
+- `Production-Solo-Ops-and-GHCR.md` — Production overlays (`tailnet`/`public`), GHCR pull, backups & drills
+- `Git-Workflow-and-Branch-Governance.md` — Zero-bypass rulesets, `cargo factory tx pr/sync/gc` & hooks
+- `Engineering-Guidelines-and-Pitfalls.md` — Pitfall prevention rules & 30 `arch-tests`
+- `Security-Secrets-and-Docker.md` — Auth, OpenBao hydration, Trivy SARIF, SBOM/SLSA/Cosign & hardening
+- `Observability-and-Background-Jobs.md` — `--profile obs`, Alertmanager forwarding & `app-jobs` maintenance
+- `Software-Factory-and-Lifecycle.md` — AST Context v3, Verifier v3, 14-tool MCP, `agent-loop.sh` v2 & evals
+- `CI-CD-and-Operations.md` — `CI Gate`, `pr-hygiene.yml`, `release.yml`, `ghcr-cleanup.yml` & `wiki-sync.yml`
+- `_Sidebar.md` / `_Footer.md` — Remote GitHub Wiki navigation chrome

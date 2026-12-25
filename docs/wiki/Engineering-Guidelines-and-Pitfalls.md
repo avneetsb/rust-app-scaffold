@@ -1,33 +1,13 @@
-# Engineering Guidelines & Pitfall Enforcement
+# Engineering Guidelines & Pitfalls
 
-Every recurring pitfall across caching, pooling, coding standards, architecture, databases, config drift, patterns, refactoring, testing, and performance is guarded by **automated checks**.
+Every common failure mode in a growing Rust + Docker monorepo is guarded by executable checks rather than prose alone.
 
-## Guardrail Pipeline
+## Guardrail Categories
 
-```mermaid
-flowchart LR
-  Edit["Code / Config Edit"] --> Hook[".githooks/pre-commit"]
-  Hook --> Fresh["check-docs-freshness.sh"]
-  Hook --> Docs["check-docs.sh (Links + Mermaid)"]
-  Edit --> Check["make check"]
-  Check --> Arch["check-architecture.sh + arch-tests"]
-  Check --> Lint["Clippy (-D warnings) + cargo-deny"]
-  Check --> Tests["cargo test --workspace"]
-```
-
-## The 10 Enforced Guideline Areas
-
-| Area | Key Rule | Automated Enforcement |
-|------|----------|-----------------------|
-| **Caching** | `get_or_load_json`, TTL > 0, ±10% jitter, 1 MiB cap, `cache_ops_total`, no `KEYS`/`FLUSHALL` | `crates/app-cache`, `arch-tests::no_dangerous_redis_commands` |
-| **Connection Pooling** | Sole constructor in `app-pools`, DB max ≤ 64 (`16` default), retries, `no_proxy`, timeouts > 0 | `scripts/check-architecture.sh`, `AppConfig::validate()` |
-| **Coding Practices** | No `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`await_holding_lock`/`exit`/`std::env::var` | `Cargo.toml` lints, `arch-tests::no_raw_env_var_outside_config` |
-| **Architecture** | Acyclic DAG, `observe_router`, `require_auth`, `shutdown_signal`, `publish = false` | `crates/arch-tests` |
-| **Database & Schema** | Registered reversible migrations, no `execute_unprepared` outside `app-migrations`, SeaORM transactions | `arch-tests::all_migrations_registered_and_reversible` |
-| **Config Drift** | `AppConfig` ↔ `.env.example` ↔ `compose.yaml` ↔ `.env` | `arch-tests`, `cargo factory env-sync --check` |
-| **Design Patterns** | Hexagonal ports + fakes, Repository, Registry, `SecretString`, `RateLimiter`/`CircuitBreaker` | `crates/*` architecture |
-| **Refactoring** | CodeGraph impact check, `cargo factory snapshot`/`undo`, blast-radius guard | `scripts/policy-proxy.sh` |
-| **Testing** | Unit tests in every `app-*` lib crate, TTL-enforcing fakes, live 7-step E2E | `arch-tests::all_library_crates_contain_unit_tests` |
-| **Performance** | Criterion benchmarks, release LTO/strip, bounded pools & buffers | `cargo check --workspace --benches`, `Cargo.toml` |
-
-Full details and Mermaid diagrams live in [docs/ENGINEERING_GUIDELINES.md](https://github.com/avneetsb/rust-app-scaffold/blob/main/docs/ENGINEERING_GUIDELINES.md).
+- **Caching (`crates/app-cache`):** Use `get_or_load_json`, positive bounded TTLs, jitter (`jittered_ttl`), and `<= 1 MiB` payloads. Never call `FLUSHALL` or double-count `cache_ops_total{op="get"}` (metrics live solely inside `CacheStore` adapters).
+- **Connection Pooling (`crates/app-pools`):** Single-machine budget `DB_POOL_MAX_CONNECTIONS <= 64` (default `16`). Use `WritePool::submit_or_return` so backpressure cleanly NAKs JetStream messages with retry delay instead of silently dropping data.
+- **Database & Migrations (`crates/app-db`, `app-migrations`):** Additive expand-and-contract `up()` migrations (`m0001..m0006`); reversals live in `down()`. Enforced by `cargo factory check-migrations`, `scripts/check-all.sh`, CI, and Verifier v3.
+- **Bounded Queries & Exports:** No unbounded `SELECT * FROM` without `WHERE`/`LIMIT`. `GET /api/v1/items/export` paginates `1..=100` rows per page (capped at 10,000 rows) with `X-Exported-Rows`.
+- **Config & Toolchain Sync:** Every `AppConfig` field and `compose.prod.yaml` `${VAR}` must exist in `.env.example`. `rust-toolchain.toml` (`1.100.1`), `Dockerfile.rust`, and `Dockerfile.tools` stay pinned together via `arch-tests::docker_and_toolchain_versions_match`.
+- **No Raw Clients or Secrets:** No `std::env::var`, raw UI `fetch()`, `unwrap()`/`expect()`/`panic!()` in prod, or fallback from `WEBHOOK_SIGNING_SECRET` to `OWNER_API_KEY`.
+- **Parity & Evals:** All **30 `arch-tests`** verify hexagonal purity, `justfile`/`Makefile` target parity, 14-tool MCP coverage, 22 eval tasks, and GitHub Ruleset/hook integrity.

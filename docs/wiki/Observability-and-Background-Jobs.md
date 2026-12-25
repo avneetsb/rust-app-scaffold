@@ -1,30 +1,18 @@
 # Observability & Background Jobs
 
-Observability is **opt-in via `--profile obs`** (`make up-obs`) to keep the core runtime lean, while every microservice always exposes `/metrics`, `/healthz`, and structured JSON logs.
+Core runtime stays lean by default; full observability launches opt-in via `--profile obs` (`make up-obs`).
 
-## Background Job State Machine (`crates/app-jobs`)
+## Observability Stack (`--profile obs`)
 
-```mermaid
-stateDiagram-v2
-  [*] --> pending: enqueue(JobSpec)
-  pending --> running: claim_due (FOR UPDATE SKIP LOCKED)
-  running --> succeeded: handler Ok(output)
-  running --> pending: transient error (backoff)
-  running --> failed: max_attempts exhausted
-  running --> pending: recover_stale_running
-  pending --> cancelled: cancel(id)
-  running --> cancelled: cooperative cancel
-  succeeded --> pending: interval / cron schedule
-```
+- **Automatic Router Instrumentation (`app_http::observe_router`):** Every HTTP microservice (including `factory-control`) exports `/metrics`, injects correlation IDs (`x-request-id`), enforces body limits & security headers, and ships OTLP traces to **Grafana Tempo** when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured.
+- **Alert Forwarding:** **Alertmanager** forwards alerts to `POST /api/v1/alerts/webhook` on `api-gateway` (`Authorization: ApiKey`), which dispatches via shared `app_notify::build_notifier` (ntfy or HMAC webhook).
+- **Demo Alert Isolation:** `ProvisionalDemoHeartbeat` lives cleanly inside `# DEMO_BEGIN..# DEMO_END` in `infra/observability/prometheus/alerts.yml` so `./scripts/remove-demo.sh --apply` strips it cleanly.
+- **Grafana OSS (`/grafana/`):** Pre-provisioned dashboards and Tempo trace correlation (anonymous access disabled by default; ops routes gated via Caddy `forward_auth`).
 
-## Observability Stack (`make up-obs`)
+## Durable Background & Scheduled Jobs (`crates/app-jobs`)
 
-- **Prometheus** (`/prometheus/`) scrapes `api-gateway`, `ml-service`, `event-worker`, `scaffold-demo`, `tempo`, and `alertmanager`.
-- **Grafana OSS** (`/grafana/`) auto-provisions datasources and two dashboards (**Platform Overview & Alerts** and **Automatic API Observability**). Login uses `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` from `.env`.
-- **Grafana Tempo** receives OTLP traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
-- **Alertmanager** (`/alerts/`) evaluates provisional rules (`ServiceDown`, `HighHttpErrorRate`, `HighHttpLatencyP95`, `ScaffoldDemoAlertTriggered`).
-
-## Durability Guarantees
-
-- `app-jobs` runs in **`event-worker`** (survives `remove-demo.sh`), pre-seeds `sys.ensure_partitions` and `sys.refresh_olap_views`, uses `SELECT cancel_requested FOR UPDATE` inside atomic SeaORM transactions, bounds claims by `AsyncTaskPool` permits, and drains active `JoinSet` jobs for up to 25s on shutdown.
-- `event-worker` ACKs NATS JetStream messages **only after** PostgreSQL commits each `WritePool` batch, emits `event_worker_dlq_total{subject}`, and notifies via `app-notify` on DLQ events.
+- Backed by PostgreSQL (`FOR UPDATE SKIP LOCKED`) with retries, progress percentage, cancellation checks, stale-lock recovery (`recover_stale_running`), and `JoinSet` graceful shutdown.
+- **Automated Maintenance Schedules in `event-worker`:**
+  - `sys.ensure_partitions`: creates upcoming `telemetry_events_YYYY_MM` partitions and **prunes partitions older than `TELEMETRY_RETENTION_DAYS`**.
+  - `sys.purge_expired_trash`: daily cleanup purging expired 30-day soft-delete snapshots from `trash_bin`.
+- `event-worker` exposes `/healthz` + `/metrics` with graceful shutdown wired cleanly to `sched_rx.clone()`.

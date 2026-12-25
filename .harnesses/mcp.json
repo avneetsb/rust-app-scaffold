@@ -3,7 +3,7 @@
     "rust-software-factory": {
       "command": "cargo",
       "args": ["factory", "mcp"],
-      "description": "Zero-dependency stdio MCP server exposing factory_context, factory_verify, factory_validate_spec, factory_generate, factory_doctor, factory_pitfall_record, and factory_tx_status."
+      "description": "Zero-dependency stdio MCP server exposing 14 tools: factory_context, factory_verify, factory_validate_spec, factory_generate, factory_doctor, factory_pitfall_record, factory_tx_status, factory_check_migrations, factory_env_sync, factory_openapi_export, factory_policy_check, factory_tx_begin, factory_tx_pr, and factory_tx_abort."
     }
   }
 }

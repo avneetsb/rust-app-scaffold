@@ -3,17 +3,19 @@
 Follow [AGENTS.md](AGENTS.md) as the canonical rule set for this repository.
 
 ## Quick Commands (Container-First)
-- `make check` — run architecture, docs (incl. Mermaid + link checks), lifecycle, fmt, clippy, tests, and OSS license checks
-- `make env-sync` / `make contracts` — non-destructively sync `.env` and regenerate OpenAPI 3.1 + TS types
-- `make up` / `make up-obs` / `make up-llm` / `make down` — start lean stack, add observability profile, add local LLM profile, or stop
-- `make backup` / `make restore ARCHIVE=<path>` — 1-click PostgreSQL + `blobs_data` snapshot/restore
-- `make codegraph-init` / `make codegraph-status` — refresh/inspect CodeGraph AST index
-- `make beads-ready` / `make beads-prime` — inspect Beads (`bd`) tasks and workflow context
+- `make check` — run architecture, docs (incl. Mermaid + links), lifecycle, fmt, clippy, tests (30 `arch-tests`), `env-sync --check`, `check-migrations`, and OSS license checks
+- `make verify` — run Verifier v3 (11 checks incl. `migrations` & `openapi_drift`, plus repair hints)
+- `make env-sync` / `make contracts` — non-destructively sync `.env` and regenerate OpenAPI 3.1 + TS DTOs
+- `make up-ghcr` / `make up` / `make up-obs` / `make up-llm` / `make up-studio` — pull GHCR or start lean/obs/llm/studio stacks
+- `make install-hooks` — install `.githooks/pre-commit` + `.githooks/pre-push` (blocks direct `main` commits/pushes)
+- `cargo factory tx begin <slug> --from-origin` / `tx pr` / `tx sync` / `tx gc` — PR-native worktree workflow
+- `make backup` / `make restore-drill` / `make deploy-solo` — encrypted backups, tmpfs drill & zero-downtime deploy
+- `make mcp` — launch 14-tool stdio MCP server; `make codegraph-init` / `make beads-ready` — CodeGraph & Beads
 
 ## Reminders
-- Bootstrap context with `cargo factory context --task "<goal>" --budget 4000`, `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
+- Bootstrap context with `cargo factory context --task "<goal>" --budget 4000` (AST v3), `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
 - Query CodeGraph before adding any code to prevent redundancy.
-- Use `app-pools` for all DB/Redis/HTTP/NATS/async/write/log pooling and reuse `app-auth`, `app-jobs`, `app-storage`, `app-notify`, and `app-resilience`.
-- Use `app_http::observe_router` and `app_http::shutdown_signal` in every HTTP microservice.
-- Enforce structured Markdown, Mermaid diagrams, and **same-commit documentation freshness** (`./scripts/check-docs-freshness.sh --staged` via `make install-hooks`) plus [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md).
-- Track all work and decisions in Beads using [docs/templates/BEAD_TEMPLATE.md](docs/templates/BEAD_TEMPLATE.md) and follow [docs/lifecycle/AGENTIC_LIFECYCLE.md](docs/lifecycle/AGENTIC_LIFECYCLE.md).
+- Use `app-pools` for all DB/Redis/HTTP/NATS/async/write/log pooling and reuse `app-auth`, `app-jobs`, `app-storage`, `app-notify`, `app-resilience`, `app-llm`, `app-io`, `app-audit`, and `app-webhooks`.
+- Use `app_http::observe_router` and `app_http::shutdown_signal` in every HTTP microservice; keep `Rust 1.100.1` pins synced.
+- `main` is strictly PR-only with zero bypass; guardrail edits require `allow-guardrail-change` label or owner `Guardrail-Change: <reason>`.
+- Enforce structured Markdown, Mermaid diagrams, and **same-commit documentation freshness** (`./scripts/check-docs-freshness.sh --staged`).

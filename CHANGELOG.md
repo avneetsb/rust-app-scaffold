@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Changed (Phase E — Complete Documentation, Agent Mirrors & GitHub Wiki Refresh)
+- **Root & Core Docs:** Refreshed `README.md` (23 workspace crates / 6 microservices, `Rust 1.100.1`, updated Mermaid architecture diagram), `docs/context/PROJECT_CONTEXT.md`, `docs/CI_CD_SETUP.md`, `docs/CONFIGURATION.md`, `docs/API.md`, `docs/TESTING.md`, `docs/USER_GUIDE.md`, `docs/USAGE.md`, `docs/TOOLS_AND_TECH_STACK.md`, and `docs/ROADMAP.md`.
+- **Agent Rules & Harnesses:** Synced `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.pi/rules.md`, `.codex/instructions.md`, `.antigravity/rules.md`, `.harnesses/mcp.json` (14 tools), and `.harnesses/{pi,deepseek,openhands}/*` with strict PR-only rulesets, `cargo factory tx`, Verifier v3, and `Guardrail-Change:` policy.
+- **Complete GitHub Wiki:** Refreshed all existing `docs/wiki/*.md` pages and added 3 new pages (`Factory-Studio-and-Blueprints.md`, `Production-Solo-Ops-and-GHCR.md`, `Git-Workflow-and-Branch-Governance.md`) synced automatically via `wiki-sync.yml`.
+
 ### Added (Phase D — Software Factory v3)
 - **AST Context v3 & New Micro-Cards:** Upgraded `crates/xtask/src/context.rs` to preserve the `DECISION_LEDGER.md` header plus newest 12 rows, rank up to 5 direct `app-*` dependencies across all `src/**/*.rs` files, and route `.agent/cards/add-integration.md` and `.agent/cards/worktree-pr.md`.
 - **Verifier v3 & `check-all.sh` Parity:** Added `migrations` and `openapi_drift` checks plus 5 new repair hints (`DYN_COMPAT`, `TYPE_MISMATCH`, `MIGRATION_DESTRUCTIVE`, `OPENAPI_DRIFT`, `TOO_MANY_LINES`) to `crates/xtask/src/verify.rs` and added `cargo factory check-migrations` to `scripts/check-all.sh`.

@@ -1,48 +1,44 @@
 # Getting Started
 
-Only **Docker Engine + Docker Compose v2** is required on the host machine — zero local Rust, Node, PostgreSQL, Redis, NATS, or linter toolchains needed.
+Only **Docker Engine + Docker Compose v2** is required on your host machine — zero local Rust or Node installation needed.
 
-## Bootstrap Flow
+## Option A — Zero-Compile Start (Recommended for Solo Operators)
 
-```mermaid
-flowchart LR
-  Clone["git clone repo"] --> Rename["Optional: ./scripts/init-project.sh"]
-  Rename --> Boot["make bootstrap (syncs .env + installs git hooks)"]
-  Boot --> Lean["Lean Stack (ingress, egress, db, redis, nats, openbao, services, ui)"]
-  Lean --> Obs["Optional: make up-obs (Prometheus/Grafana/Tempo/Alertmanager)"]
-  Lean --> Llm["Optional: make up-llm (Ollama local inference)"]
-```
-
-## Quick Start Commands
+Pull signed multi-arch (`linux/amd64,linux/arm64`) images directly from GitHub Container Registry:
 
 ```bash
-# 1. Optional: rename monorepo and microservices
-./scripts/init-project.sh --project acme --api orders-api --demo acme-demo
-
-# 2. Non-destructively sync .env, enable pre-commit hook, and launch lean stack
-make bootstrap
-
-# 3. Optional profiles
-make up-obs   # http://127.0.0.1:8080/grafana/
-make up-llm   # http://127.0.0.1:11434/
-
-# 4. Run all quality, security, docs, and test gates
-make check
+make up-ghcr
+# Or pin a specific release tag:
+APP_VERSION=v1.0.0 make up-ghcr
 ```
 
-## Default UI Theme & Sign-In
+## Option B — Local Build & Developer Bootstrap
 
-- The React 19 + `shadcn/ui` Console at `http://127.0.0.1:8080/` **defaults to dark mode** (anti-FOUC inline script + `localStorage` persistence; toggle anytime in the header or Design System tab).
-- All `/api/*` endpoints enforce `app-auth`. Sign in using `OWNER_USERNAME` and `OWNER_PASSWORD` from your local `.env` (or pass `X-API-Key: $OWNER_API_KEY`).
+```bash
+# 1. Optional: rename monorepo and microservices before first start
+./scripts/init-project.sh --project my-app --api orders-api --worker jobs-worker
 
-## Live Endpoints
+# 2. Non-destructively sync .env from .env.example, install hooks, start lean stack
+make bootstrap
 
-| Surface | URL | Profile |
-|---------|-----|---------|
-| UI Console | `http://127.0.0.1:8080/` | Lean |
-| Health / Readiness / Metrics | `/healthz`, `/readyz`, `/metrics` | Lean |
-| OpenAPI 3.1 Specs | `/openapi.json`, `/openapi/ml.json`, `/openapi/demo.json` | Lean |
-| Grafana / Prometheus / Alertmanager | `/grafana/`, `/prometheus/`, `/alerts/` | `--profile obs` |
-| Ollama Local LLM | `http://127.0.0.1:11434/` | `--profile llm` |
+# 3. Ensure local branch-protection hooks are installed (pre-commit + pre-push)
+make install-hooks
+```
 
-See [[Architecture Overview|architecture-overview]] next.
+## Optional Runtime Profiles & Overlays
+
+```bash
+make up-obs           # Prometheus, Grafana, Tempo OTLP & Alertmanager
+make up-llm           # Local Ollama LLM inference (--profile llm)
+make up-studio        # Interactive Factory Studio control plane (127.0.0.1:3099)
+make up-prod-tailnet  # Production overlay with private Tailscale HTTPS
+make up-prod-public   # Production overlay with public Let's Encrypt TLS
+```
+
+## Dark-Mode PWA Console
+
+Open `http://127.0.0.1:8080/` and sign in with `OWNER_USERNAME` and `OWNER_PASSWORD` from `.env`:
+
+- Defaults to **dark mode** (with anti-FOUC script and `localStorage` persistence).
+- Installable as a Progressive Web App (`/manifest.webmanifest`, `/sw.js` safely bypasses `/api/*`).
+- Tabs include **Overview**, **Items** (CRUD + CSV/JSON/NDJSON export + 30-day Trash Bin restore + Audit Log), **ML Flows**, **API & Metrics**, **Design System**, **Factory Studio**, and throwaway **Scaffold Demo** (remove cleanly with `./scripts/remove-demo.sh --apply`).

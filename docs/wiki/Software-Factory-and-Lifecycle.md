@@ -1,25 +1,27 @@
-# Software Factory & 18-Stage Lifecycle
+# Software Factory & Lifecycle
 
-This repository operates as a **Solo Autonomous Software Factory** supporting Pi, Codex, Claude Code, Antigravity, GitHub Copilot, DeepSeek Harness, and OpenHands.
+Designed so non-technical solo operators and low-cost/local coding agents (Pi, Codex, Claude Code, Antigravity, Copilot, DeepSeek Harness, OpenHands) can build reliable enterprise-grade Rust software safely.
 
-## Autonomous Loop
+## Software Factory v3 Loop
 
 ```mermaid
 flowchart LR
-  Idea["Plain-English Goal"] --> Tier{"Risk Tier"}
-  Tier --> Ctx["cargo factory context --budget 4000"]
-  Ctx --> Cards[".agent/cards/*.md + PITFALLS_LEDGER"]
-  Cards --> Build["Build (crates/* -> services/*)"]
-  Build --> Hook[".githooks/pre-commit (docs freshness + secret guard)"]
-  Hook --> Verify["cargo factory verify --json"]
-  Verify --> Contracts["make contracts & make env-sync"]
+  Task["Task / Plain-English Goal"] --> Ctx["AST Context v3 (cargo factory context)"]
+  Ctx --> Draft["FeatureSpec / AI Spec Drafter"]
+  Draft --> TX["Isolated Worktree (tx begin --from-origin)"]
+  TX --> Agent["Agent + 14-Tool MCP Server"]
+  Agent --> Loop["agent-loop.sh v2 (auto-revert + fmt/env-sync autofix)"]
+  Loop --> Ver["Verifier v3 (11 checks + repair hints)"]
+  Ver -- "2x same fingerprint" --> Esc["Escalate to Fallback Agent"]
+  Esc --> Ver
+  Ver -- "all_ok: true" --> PR["cargo factory tx pr --auto-merge"]
 ```
 
-## Key Tools
+## Core Components
 
-- **`cargo factory` (`crates/xtask`):** `context` (AST v2), `tx`, `mcp`, `env-sync`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-service`, `scaffold-adapter`, `scaffold-ui-page`, `scaffold-job`, `scaffold-entity`, `snapshot`, `undo`, `verify` (`--repair-hints`), `doctor`.
-- **2-Strike Autonomous Loop & Evals v2:** `scripts/agent-loop.sh` + 15-task `evals/tasks.json` (incl. 4 pitfall traps) + compile-tested `docs/exemplars/`.
-- **CodeGraph:** Query AST impact before editing (`make codegraph-init` / `make codegraph-status`).
-- **Beads (`bd`):** Recursive atomic task breakdown (< 5 min leaf tasks) with all required fields (`make beads-ready`).
-- **Pre-Commit Documentation Rule:** `.githooks/pre-commit` runs `scripts/check-docs-freshness.sh --staged` so every code/config/infra commit also keeps documentation, indexes, and Mermaid diagrams accurate.
-- **Harness Configs:** `.harnesses/{pi,deepseek,openhands}/` + optional local Ollama (`make up-llm`).
+- **AST Context v3 (`crates/xtask/src/context.rs`):** Strips function bodies via `syn`, scans all `src/**/*.rs` of up to 5 keyword-ranked direct `app-*` dependencies, preserves the `DECISION_LEDGER.md` header + newest 12 rows, ranks `PITFALLS_LEDGER.md`, and routes `.agent/cards/*.md` (incl. `add-integration.md` and `worktree-pr.md`).
+- **Verifier v3 (`crates/xtask/src/verify.rs`):** 11 checks (`arch`, `docs`, `docs_fresh`, `lifecycle`, `env_sync`, `migrations`, `fmt`, `clippy`, `test`, `benches`, `openapi_drift`) with deterministic FNV-1a fingerprinting and targeted repair hints (`DYN_COMPAT`, `TYPE_MISMATCH`, `MIGRATION_DESTRUCTIVE`, `OPENAPI_DRIFT`, `TOO_MANY_LINES`, `RUSTFMT`, `ENV_SYNC`, etc.).
+- **14-Tool Stdio MCP Server (`cargo factory mcp`):** `factory_context`, `factory_verify`, `factory_validate_spec`, `factory_generate`, `factory_doctor`, `factory_pitfall_record`, `factory_tx_status`, `factory_check_migrations`, `factory_env_sync`, `factory_openapi_export`, `factory_policy_check`, `factory_tx_begin`, `factory_tx_pr`, `factory_tx_abort`.
+- **Hardened `scripts/agent-loop.sh` v2:** Automatically reverts forbidden protected-file edits, runs zero-LLM `cargo fmt --all` / `cargo factory env-sync` auto-fixers, escalates on 2-strike identical fingerprints, and supports `--open-pr` / `--auto-merge`.
+- **Declarative Compiler & 22-Task Eval Suite:** `specs/schema.json` + `FACTORY_ANCHOR` + `FACTORY_FILL` code generation, `docs/exemplars/*.md` compile-tested examples, and `evals/tasks.json` (22 tasks incl. pitfall traps).
+- **18-Stage Lifecycle & Beads:** `intake → prd/rfc → ... → validate → close` enforced by `scripts/check-lifecycle.sh`, CodeGraph impact checks, and atomic `< 5 min` Beads tasks.

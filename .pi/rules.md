@@ -2,9 +2,9 @@
 
 Canonical policy: [../AGENTS.md](../AGENTS.md).
 
-- Bootstrap with `cargo factory context --task "<goal>" --budget 4000`, `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
-- Run all commands container-first via `make` / `docker compose -f compose.yaml -f compose.tools.yaml --profile tools` (`--profile obs` for monitoring, `--profile llm` for local Ollama).
-- Reuse `app-pools`, `app-auth`, `app-jobs`, `app-storage`, `app-notify`, `app-resilience`, `app_http::observe_router`, and `app_http::shutdown_signal`.
-- Enforce the 18-stage lifecycle (`docs/lifecycle/AGENTIC_LIFECYCLE.md`) and recursive atomic Beads decomposition (< 5 min leaf tasks).
-- Keep `.env.example` / `AppConfig` / OpenAPI contracts synced (`make env-sync`, `make contracts`), follow `docs/ENGINEERING_GUIDELINES.md`, and always update docs in the same commit (`./scripts/check-docs-freshness.sh --staged`).
-- Query CodeGraph before writing code; close no task until `./scripts/check-all.sh` and `cargo factory verify --json` pass.
+- Bootstrap with `cargo factory context --task "<goal>" --budget 4000` (AST v3), 14-tool MCP (`cargo factory mcp`), `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
+- Run all commands container-first via `make` / `compose.tools.yaml` (`--profile obs`, `--profile llm`, `--profile studio`, or zero-compile `make up-ghcr`).
+- Reuse `app-pools`, `app-auth`, `app-jobs`, `app-storage`, `app-notify`, `app-resilience`, `app-llm`, `app-io`, `app-audit`, `app-webhooks`, `app_http::observe_router`, and `app_http::shutdown_signal`.
+- `main` is strictly PR-only (zero bypass, squash-only). Isolate edits with `cargo factory tx begin <slug> --from-origin` -> `cargo factory tx pr` -> `cargo factory tx gc`. Protected guardrail edits require `Guardrail-Change: <reason>` or `allow-guardrail-change`.
+- Keep `.env.example` / `AppConfig` / OpenAPI contracts synced (`make env-sync`, `make contracts`), follow `docs/ENGINEERING_GUIDELINES.md`, and update docs in the same commit (`./scripts/check-docs-freshness.sh --staged`).
+- Query CodeGraph before writing code; close no task until `./scripts/check-all.sh` and `cargo factory verify --json` (11 checks) pass.
