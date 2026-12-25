@@ -53,12 +53,21 @@ pub struct ColumnSchemaHint {
     pub nullable: bool,
 }
 
+fn neutralize_csv_formula(field: &str) -> std::borrow::Cow<'_, str> {
+    if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        std::borrow::Cow::Owned(format!("'{field}"))
+    } else {
+        std::borrow::Cow::Borrowed(field)
+    }
+}
+
 fn escape_csv_field(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) {
-        let escaped = field.replace('"', "\"\"");
+    let safe = neutralize_csv_formula(field);
+    if safe.contains([',', '"', '\n', '\r']) {
+        let escaped = safe.replace('"', "\"\"");
         format!("\"{escaped}\"")
     } else {
-        field.to_string()
+        safe.into_owned()
     }
 }
 
@@ -83,6 +92,7 @@ pub fn decode_csv(input: &str) -> AppResult<(Vec<String>, Vec<Vec<String>>)> {
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
+    let mut just_closed_quote = false;
     let mut chars = input.chars().peekable();
 
     while let Some(ch) = chars.next() {
@@ -93,34 +103,43 @@ pub fn decode_csv(input: &str) -> AppResult<(Vec<String>, Vec<Vec<String>>)> {
                     field.push('"');
                 } else {
                     in_quotes = false;
+                    just_closed_quote = true;
                 }
             } else {
                 field.push(ch);
             }
         } else {
             match ch {
-                '"' if field.is_empty() => in_quotes = true,
+                '"' if field.is_empty() && !just_closed_quote => in_quotes = true,
                 ',' => {
+                    just_closed_quote = false;
                     row.push(std::mem::take(&mut field));
                 }
                 '\r' => {
                     if chars.peek() == Some(&'\n') {
                         chars.next();
                     }
-                    row.push(std::mem::take(&mut field));
-                    if !(row.len() == 1 && row[0].is_empty() && records.is_empty()) {
-                        records.push(std::mem::take(&mut row));
-                    } else {
-                        row.clear();
-                    }
-                }
-                '\n' => {
+                    just_closed_quote = false;
                     row.push(std::mem::take(&mut field));
                     if !(row.len() == 1 && row[0].is_empty()) {
                         records.push(std::mem::take(&mut row));
                     } else {
                         row.clear();
                     }
+                }
+                '\n' => {
+                    just_closed_quote = false;
+                    row.push(std::mem::take(&mut field));
+                    if !(row.len() == 1 && row[0].is_empty()) {
+                        records.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                }
+                other if just_closed_quote => {
+                    return Err(AppError::Validation(format!(
+                        "unexpected character '{other}' after closing quote in CSV"
+                    )));
                 }
                 other => field.push(other),
             }
@@ -227,6 +246,38 @@ pub fn export_records<T: Serialize>(format: TabularFormat, items: &[T]) -> AppRe
     }
 }
 
+fn parse_csv_cell(cell: String) -> Value {
+    let unescaped = cell
+        .strip_prefix('\'')
+        .filter(|rest| rest.starts_with(['=', '+', '-', '@', '\t', '\r']));
+    let s = unescaped.unwrap_or(&cell);
+    if s.is_empty() {
+        return Value::String(String::new());
+    }
+    if s == "true" {
+        return Value::Bool(true);
+    }
+    if s == "false" {
+        return Value::Bool(false);
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return Value::Number(n.into());
+    }
+    if let Ok(f) = s.parse::<f64>()
+        && f.is_finite()
+        && s.contains(['.', 'e', 'E'])
+        && let Some(num) = serde_json::Number::from_f64(f)
+    {
+        return Value::Number(num);
+    }
+    let looks_json =
+        (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('[') && s.ends_with(']'));
+    if looks_json && let Ok(v) = serde_json::from_str::<Value>(s) {
+        return v;
+    }
+    Value::String(s.to_string())
+}
+
 /// Import strongly typed records from CSV, JSON, or NDJSON text.
 pub fn import_records<T: DeserializeOwned>(format: TabularFormat, raw: &str) -> AppResult<Vec<T>> {
     match format {
@@ -239,7 +290,7 @@ pub fn import_records<T: DeserializeOwned>(format: TabularFormat, raw: &str) -> 
             for (idx, row) in rows.into_iter().enumerate() {
                 let mut map = Map::new();
                 for (h, cell) in headers.iter().zip(row) {
-                    map.insert(h.clone(), Value::String(cell));
+                    map.insert(h.clone(), parse_csv_cell(cell));
                 }
                 let item: T = serde_json::from_value(Value::Object(map)).map_err(|e| {
                     AppError::Validation(format!("csv row {} deserialize failed: {e}", idx + 2))
@@ -248,6 +299,17 @@ pub fn import_records<T: DeserializeOwned>(format: TabularFormat, raw: &str) -> 
             }
             Ok(out)
         }
+    }
+}
+
+fn widen_sql_type(existing: Option<&'static str>, incoming: &'static str) -> &'static str {
+    match (existing, incoming) {
+        (None, t) => t,
+        (Some(a), b) if a == b => a,
+        (Some("BIGINT"), "DOUBLE PRECISION") | (Some("DOUBLE PRECISION"), "BIGINT") => {
+            "DOUBLE PRECISION"
+        }
+        _ => "TEXT",
     }
 }
 
@@ -270,23 +332,16 @@ pub fn infer_tabular_schema(items: &[Value]) -> Vec<ColumnSchemaHint> {
                 let val = item.as_object().and_then(|m| m.get(&name));
                 match val {
                     None | Some(Value::Null) => nullable = true,
-                    Some(Value::Bool(_)) => detected = Some(detected.unwrap_or("BOOLEAN")),
+                    Some(Value::Bool(_)) => detected = Some(widen_sql_type(detected, "BOOLEAN")),
                     Some(Value::Number(n)) if n.is_i64() || n.is_u64() => {
-                        detected = Some(match detected {
-                            Some("DOUBLE PRECISION") => "DOUBLE PRECISION",
-                            Some("TEXT") => "TEXT",
-                            _ => "BIGINT",
-                        });
+                        detected = Some(widen_sql_type(detected, "BIGINT"));
                     }
                     Some(Value::Number(_)) => {
-                        detected = Some(match detected {
-                            Some("TEXT") => "TEXT",
-                            _ => "DOUBLE PRECISION",
-                        });
+                        detected = Some(widen_sql_type(detected, "DOUBLE PRECISION"));
                     }
-                    Some(Value::String(_)) => detected = Some("TEXT"),
+                    Some(Value::String(_)) => detected = Some(widen_sql_type(detected, "TEXT")),
                     Some(Value::Array(_)) | Some(Value::Object(_)) => {
-                        detected = Some("JSONB");
+                        detected = Some(widen_sql_type(detected, "JSONB"));
                     }
                 }
             }
@@ -334,11 +389,11 @@ mod tests {
     fn export_and_import_records_work_for_all_formats() {
         let items = vec![
             SampleRow {
-                id: "1".into(),
+                id: "a1".into(),
                 note: "alpha, beta".into(),
             },
             SampleRow {
-                id: "2".into(),
+                id: "b2".into(),
                 note: "gamma".into(),
             },
         ];

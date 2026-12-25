@@ -286,16 +286,19 @@ pub fn build_anthropic_payload(req: &LlmRequest, default_model: &str) -> Value {
     body
 }
 
-/// Parse an Anthropic `/v1/messages` JSON response into [`LlmResponse`].
+/// Parse an Anthropic `/v1/messages` JSON response into [`LlmResponse`], skipping non-text blocks
+/// such as extended-thinking blocks.
 pub fn parse_anthropic_response(val: &Value, fallback_model: &str) -> AppResult<LlmResponse> {
     let content = val
         .get("content")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|c| c.get("text"))
-        .and_then(Value::as_str)
+        .and_then(|arr| {
+            arr.iter()
+                .filter(|c| c.get("type").and_then(Value::as_str).unwrap_or("text") == "text")
+                .find_map(|c| c.get("text").and_then(Value::as_str))
+        })
         .ok_or_else(|| {
-            AppError::Upstream("anthropic response missing content[0].text".to_string())
+            AppError::Upstream("anthropic response missing text content block".to_string())
         })?
         .to_string();
     let model = val
@@ -324,6 +327,7 @@ pub struct OllamaLlmClient {
     http: HttpClientPool,
     base_url: String,
     model: String,
+    timeout_secs: u64,
 }
 
 impl OllamaLlmClient {
@@ -338,7 +342,15 @@ impl OllamaLlmClient {
             http,
             base_url: trim_trailing_slash(&base_url.into()).to_string(),
             model: model.into(),
+            timeout_secs: 120,
         }
+    }
+
+    /// Override per-request timeout in seconds.
+    #[must_use]
+    pub const fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
     }
 }
 
@@ -360,14 +372,17 @@ impl LlmClient for OllamaLlmClient {
             .http
             .client()
             .post(&url)
+            .timeout(Duration::from_secs(self.timeout_secs.max(1)))
             .json(&body)
             .send()
             .await
             .map_err(|e| AppError::Upstream(format!("ollama request failed: {e}")))?;
         if !resp.status().is_success() {
+            let status = resp.status();
+            let snippet = resp.text().await.unwrap_or_default();
+            let brief: String = snippet.chars().take(240).collect();
             return Err(AppError::Upstream(format!(
-                "ollama returned HTTP {}",
-                resp.status()
+                "ollama returned HTTP {status}: {brief}"
             )));
         }
         let val: Value = resp
@@ -385,6 +400,7 @@ pub struct OpenAiCompatibleLlmClient {
     base_url: String,
     model: String,
     api_key: Option<SecretString>,
+    timeout_secs: u64,
 }
 
 impl OpenAiCompatibleLlmClient {
@@ -401,7 +417,15 @@ impl OpenAiCompatibleLlmClient {
             base_url: trim_trailing_slash(&base_url.into()).to_string(),
             model: model.into(),
             api_key,
+            timeout_secs: 120,
         }
+    }
+
+    /// Override per-request timeout in seconds.
+    #[must_use]
+    pub const fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
     }
 
     fn endpoint(&self) -> String {
@@ -426,7 +450,12 @@ impl LlmClient for OpenAiCompatibleLlmClient {
     async fn chat(&self, req: LlmRequest) -> AppResult<LlmResponse> {
         let fallback_model = req.model.clone().unwrap_or_else(|| self.model.clone());
         let body = build_openai_payload(&req, &self.model);
-        let mut builder = self.http.client().post(self.endpoint()).json(&body);
+        let mut builder = self
+            .http
+            .client()
+            .post(self.endpoint())
+            .timeout(Duration::from_secs(self.timeout_secs.max(1)))
+            .json(&body);
         if let Some(key) = &self.api_key
             && !key.expose().trim().is_empty()
         {
@@ -437,9 +466,11 @@ impl LlmClient for OpenAiCompatibleLlmClient {
             .await
             .map_err(|e| AppError::Upstream(format!("openai-compatible request failed: {e}")))?;
         if !resp.status().is_success() {
+            let status = resp.status();
+            let snippet = resp.text().await.unwrap_or_default();
+            let brief: String = snippet.chars().take(240).collect();
             return Err(AppError::Upstream(format!(
-                "openai-compatible returned HTTP {}",
-                resp.status()
+                "openai-compatible returned HTTP {status}: {brief}"
             )));
         }
         let val: Value = resp
@@ -457,6 +488,7 @@ pub struct AnthropicLlmClient {
     base_url: String,
     model: String,
     api_key: SecretString,
+    timeout_secs: u64,
 }
 
 impl AnthropicLlmClient {
@@ -473,6 +505,22 @@ impl AnthropicLlmClient {
             base_url: trim_trailing_slash(&base_url.into()).to_string(),
             model: model.into(),
             api_key,
+            timeout_secs: 120,
+        }
+    }
+
+    /// Override per-request timeout in seconds.
+    #[must_use]
+    pub const fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs;
+        self
+    }
+
+    fn endpoint(&self) -> String {
+        if self.base_url.ends_with("/v1") {
+            format!("{}/messages", self.base_url)
+        } else {
+            format!("{}/v1/messages", self.base_url)
         }
     }
 }
@@ -489,12 +537,12 @@ impl LlmClient for AnthropicLlmClient {
 
     async fn chat(&self, req: LlmRequest) -> AppResult<LlmResponse> {
         let fallback_model = req.model.clone().unwrap_or_else(|| self.model.clone());
-        let url = format!("{}/v1/messages", self.base_url);
         let body = build_anthropic_payload(&req, &self.model);
         let resp = self
             .http
             .client()
-            .post(&url)
+            .post(self.endpoint())
+            .timeout(Duration::from_secs(self.timeout_secs.max(1)))
             .header("x-api-key", self.api_key.expose())
             .header("anthropic-version", "2023-06-01")
             .json(&body)
@@ -502,9 +550,11 @@ impl LlmClient for AnthropicLlmClient {
             .await
             .map_err(|e| AppError::Upstream(format!("anthropic request failed: {e}")))?;
         if !resp.status().is_success() {
+            let status = resp.status();
+            let snippet = resp.text().await.unwrap_or_default();
+            let brief: String = snippet.chars().take(240).collect();
             return Err(AppError::Upstream(format!(
-                "anthropic returned HTTP {}",
-                resp.status()
+                "anthropic returned HTTP {status}: {brief}"
             )));
         }
         let val: Value = resp
@@ -550,20 +600,38 @@ impl LlmClient for ResilientLlmClient {
     }
 
     async fn chat(&self, req: LlmRequest) -> AppResult<LlmResponse> {
-        self.rate_limiter.check(self.inner.provider_name()).await?;
+        let provider = self.inner.provider_name().to_string();
+        // Check breaker before consuming rate-limit quota.
         self.breaker.allow().await?;
+        self.rate_limiter.check(&provider).await?;
+        let started = std::time::Instant::now();
         match self.inner.chat(req).await {
             Ok(resp) => {
+                let elapsed = started.elapsed().as_secs_f64();
                 self.breaker.record_success().await;
+                metrics::counter!("llm_requests_total", "provider" => provider.clone(), "result" => "ok").increment(1);
+                metrics::counter!("llm_tokens_total", "provider" => provider.clone())
+                    .increment(u64::from(resp.usage.total_tokens));
+                metrics::histogram!("llm_request_duration_seconds", "provider" => provider)
+                    .record(elapsed);
                 Ok(resp)
             }
             Err(err) => {
-                self.breaker.record_failure().await;
-                tracing::warn!(
-                    provider = self.inner.provider_name(),
-                    error = %err,
-                    "llm request failed; failure recorded on circuit breaker"
-                );
+                let elapsed = started.elapsed().as_secs_f64();
+                metrics::counter!("llm_requests_total", "provider" => provider.clone(), "result" => "error").increment(1);
+                metrics::histogram!("llm_request_duration_seconds", "provider" => provider.clone())
+                    .record(elapsed);
+                let msg = err.to_string();
+                let is_client_err =
+                    matches!(err, AppError::Validation(_)) || msg.contains("returned HTTP 4");
+                if !is_client_err {
+                    self.breaker.record_failure().await;
+                    tracing::warn!(
+                        provider = %provider,
+                        error = %err,
+                        "llm request failed; failure recorded on circuit breaker"
+                    );
+                }
                 Err(err)
             }
         }
@@ -635,28 +703,35 @@ impl LlmClient for InMemoryLlmClient {
 
 /// Construct a rate-limited, circuit-broken [`LlmClient`] from [`AppConfig`].
 pub fn build_llm_client(config: &AppConfig, http: HttpClientPool) -> AppResult<Arc<dyn LlmClient>> {
+    let timeout_secs = config.llm_request_timeout_secs.max(1);
     let inner: Arc<dyn LlmClient> = match config.llm_provider.trim().to_ascii_lowercase().as_str() {
-        "ollama" => Arc::new(OllamaLlmClient::new(
-            http,
-            &config.llm_base_url,
-            &config.llm_model,
-        )),
-        "openai" | "openai_compatible" => Arc::new(OpenAiCompatibleLlmClient::new(
-            http,
-            &config.llm_base_url,
-            &config.llm_model,
-            config.llm_api_key.clone(),
-        )),
-        "anthropic" => {
-            let api_key = config.llm_api_key.clone().ok_or_else(|| {
-                AppError::Config("LLM_API_KEY is required when LLM_PROVIDER=anthropic".to_string())
-            })?;
-            Arc::new(AnthropicLlmClient::new(
+        "ollama" => Arc::new(
+            OllamaLlmClient::new(http, &config.llm_base_url, &config.llm_model)
+                .with_timeout_secs(timeout_secs),
+        ),
+        "openai" | "openai_compatible" => Arc::new(
+            OpenAiCompatibleLlmClient::new(
                 http,
                 &config.llm_base_url,
                 &config.llm_model,
-                api_key,
-            ))
+                config.llm_api_key.clone(),
+            )
+            .with_timeout_secs(timeout_secs),
+        ),
+        "anthropic" => {
+            let api_key = config
+                .llm_api_key
+                .clone()
+                .filter(|k| !k.expose().trim().is_empty())
+                .ok_or_else(|| {
+                    AppError::Config(
+                        "non-empty LLM_API_KEY is required when LLM_PROVIDER=anthropic".to_string(),
+                    )
+                })?;
+            Arc::new(
+                AnthropicLlmClient::new(http, &config.llm_base_url, &config.llm_model, api_key)
+                    .with_timeout_secs(timeout_secs),
+            )
         }
         "memory" | "noop" => Arc::new(InMemoryLlmClient::new(
             &config.llm_model,

@@ -8,7 +8,7 @@ use app_config::AppConfig;
 use app_core::RequestContext;
 use app_db::{ItemRepository, TelemetryRow, insert_telemetry_batch};
 use app_events::{EventPublisher, JetStreamPublisher, publish_event, subjects};
-use app_http::{ApiError, ErrorBody, HealthStatus, observe_router, render_metrics};
+use app_http::{ApiError, ErrorBody, HealthStatus, render_metrics};
 use app_jobs::{
     JobContext, JobEngine, JobHandler, JobRecord, JobRegistry, JobRunRecord, JobSchedule, JobSpec,
     SeaOrmJobStore,
@@ -21,6 +21,7 @@ use async_trait::async_trait;
 use axum::{
     Json, Router,
     extract::{Path, State},
+    http::StatusCode,
     middleware,
     response::IntoResponse,
     routing::get,
@@ -34,7 +35,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tower_http::trace::TraceLayer;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -281,14 +281,11 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&api)?);
         return Ok(());
     }
-    let config = Arc::new(AppConfig::from_env()?);
+    let config = app_http::hydrate_and_validate_config("scaffold-demo").await?;
+    let service_name = config.service_name.clone();
     let bind = config.scaffold_demo_bind.clone();
-    let service_name = if config.service_name == "app" {
-        config.scaffold_demo_name.clone()
-    } else {
-        config.service_name.clone()
-    };
     let _log_guard = app_telemetry::init(&service_name, &config)?;
+    let config = Arc::new(config);
 
     let db = DbPool::connect(&config).await?;
     let redis = RedisPool::connect(&config)?;
@@ -331,7 +328,7 @@ async fn main() -> anyhow::Result<()> {
         alert_active: Arc::new(AtomicBool::new(false)),
         metrics: _log_guard.metrics.clone(),
         service_name: service_name.clone(),
-        config,
+        config: Arc::clone(&config),
     };
 
     metrics::gauge!("scaffold_demo_alert_active").set(0.0);
@@ -364,10 +361,13 @@ async fn main() -> anyhow::Result<()> {
             }),
         )
         .layer(middleware::from_fn_with_state(auth, require_auth))
-        .layer(TraceLayer::new_for_http())
         .with_state(state);
 
-    let app = observe_router(app, service_name.clone());
+    let app = app_http::observe_router_with_timeout(
+        app,
+        service_name.clone(),
+        std::time::Duration::from_secs(config.http_server_timeout_secs),
+    );
 
     let listener = TcpListener::bind(&bind).await?;
     tracing::info!(service = %service_name, bind = %bind, "Scaffold Demo listening");
@@ -627,23 +627,19 @@ async fn list_jobs(State(state): State<DemoState>) -> Result<Json<Vec<JobDto>>, 
     path = "/api/v1/demo/jobs",
     request_body = CreateJobRequest,
     responses(
-        (status = 200, description = "Enqueued background/scheduled job", body = JobDto),
+        (status = 201, description = "Enqueued background/scheduled job", body = JobDto),
         (status = 400, description = "Validation error", body = ErrorBody)
     )
 )]
 async fn create_job(
     State(state): State<DemoState>,
     Json(req): Json<CreateJobRequest>,
-) -> Result<Json<JobDto>, ApiError> {
-    let schedule = match req.schedule_type.as_str() {
-        "interval" => JobSchedule::Interval {
-            seconds: req.interval_secs.unwrap_or(30),
-        },
-        "cron" => JobSchedule::Cron {
-            expression: req.cron_expr.unwrap_or_else(|| "0 */1 * * * *".to_string()),
-        },
-        _ => JobSchedule::Once,
-    };
+) -> Result<(StatusCode, Json<JobDto>), ApiError> {
+    let schedule = app_jobs::parse_job_schedule(
+        Some(req.schedule_type.as_str()),
+        req.interval_secs,
+        req.cron_expr.as_deref(),
+    )?;
     let payload = if req.payload.is_null() {
         serde_json::json!({})
     } else {
@@ -656,10 +652,10 @@ async fn create_job(
             kind: req.kind,
             schedule,
             payload,
-            max_attempts: req.max_attempts,
+            max_attempts: req.max_attempts.clamp(1, 20),
         })
         .await?;
-    Ok(Json(rec.into()))
+    Ok((StatusCode::CREATED, Json(rec.into())))
 }
 
 #[utoipa::path(

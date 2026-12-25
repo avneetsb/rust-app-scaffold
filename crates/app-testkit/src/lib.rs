@@ -11,9 +11,11 @@ use app_config::AppConfig;
 use app_core::AppResult;
 use app_ml::ModelRegistry;
 
-/// Build a validated default [`AppConfig`] suitable for isolated tests.
+/// Build a validated default [`AppConfig`] suitable for isolated tests (ignores live host env).
 pub fn test_config() -> AppResult<AppConfig> {
-    AppConfig::from_env()
+    let cfg = AppConfig::for_tests();
+    cfg.validate()?;
+    Ok(cfg)
 }
 
 /// Build a baseline [`ModelRegistry`] with deterministic embeddings for tests.

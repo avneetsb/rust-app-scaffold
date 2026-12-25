@@ -79,6 +79,11 @@ impl Embedder for DeterministicHashEmbedder {
             let sign = if (hash >> 63) == 0 { 1.0_f32 } else { -1.0_f32 };
             vec[idx] += sign;
         }
+        // Guard against exact cancellation producing an all-zero vector (which causes NaN in pgvector <=>).
+        if vec.iter().all(|v| v.abs() <= f32::EPSILON) {
+            let fallback = fnv1a_64(trimmed.to_ascii_lowercase().as_bytes());
+            vec[(fallback as usize) % self.dim] = 1.0;
+        }
         normalize_l2(&mut vec);
         Ok(vec)
     }
@@ -135,10 +140,13 @@ impl ModelRegistry {
     }
 }
 
-/// Compute cosine similarity between two equal-length vectors.
+/// Compute cosine similarity between two equal-length finite non-empty vectors.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> AppResult<f32> {
+    if a.is_empty() || b.is_empty() {
+        return Err(AppError::Validation("vectors cannot be empty".to_string()));
+    }
     if a.len() != b.len() {
-        return Err(AppError::Ml(format!(
+        return Err(AppError::Validation(format!(
             "vector dimension mismatch: {} vs {}",
             a.len(),
             b.len()
@@ -148,6 +156,11 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> AppResult<f32> {
     let mut norm_a = 0.0_f32;
     let mut norm_b = 0.0_f32;
     for (x, y) in a.iter().zip(b.iter()) {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(AppError::Validation(
+                "vectors must contain only finite numbers".to_string(),
+            ));
+        }
         dot += x * y;
         norm_a += x * x;
         norm_b += y * y;
@@ -177,17 +190,21 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Pure-Rust Burn (`NdArray` backend) tensor-backed embedder enabled with `--features burn`.
-#[cfg(feature = "burn")]
+/// Pure-Rust `ndarray` tensor-backed embedder enabled with `--features tensor` (or `--features burn`).
+#[cfg(feature = "tensor")]
 #[derive(Debug, Clone)]
-pub struct BurnLinearEmbedder {
+pub struct TensorLinearEmbedder {
     name: String,
     dim: usize,
 }
 
-#[cfg(feature = "burn")]
-impl BurnLinearEmbedder {
-    /// Construct a Burn tensor-backed embedder producing `dim`-dimensional unit vectors.
+/// Backwards-compatible alias for [`TensorLinearEmbedder`].
+#[cfg(feature = "tensor")]
+pub type BurnLinearEmbedder = TensorLinearEmbedder;
+
+#[cfg(feature = "tensor")]
+impl TensorLinearEmbedder {
+    /// Construct a tensor-backed embedder producing `dim`-dimensional unit vectors.
     #[must_use]
     pub fn new(name: impl Into<String>, dim: usize) -> Self {
         Self {
@@ -197,8 +214,8 @@ impl BurnLinearEmbedder {
     }
 }
 
-#[cfg(feature = "burn")]
-impl Embedder for BurnLinearEmbedder {
+#[cfg(feature = "tensor")]
+impl Embedder for TensorLinearEmbedder {
     fn model_name(&self) -> &str {
         &self.name
     }
@@ -208,8 +225,6 @@ impl Embedder for BurnLinearEmbedder {
     }
 
     fn embed(&self, input: &str) -> AppResult<Vec<f32>> {
-        use burn::tensor::{Device, Tensor};
-
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(AppError::Validation(
@@ -223,18 +238,15 @@ impl Embedder for BurnLinearEmbedder {
             let idx = (h as usize) % self.dim;
             features[idx] += if (h >> 63) == 0 { 1.0 } else { -1.0 };
         }
+        if features.iter().all(|v| v.abs() <= f32::EPSILON) {
+            let fallback = fnv1a_64(trimmed.to_ascii_lowercase().as_bytes());
+            features[(fallback as usize) % self.dim] = 1.0;
+        }
 
-        let device = Device::default();
-        let t = Tensor::<1>::from_floats(features.as_slice(), &device);
-        let norm: f32 = t.clone().powf_scalar(2.0).sum().sqrt().into_scalar();
-        let normalized = if norm > f32::EPSILON {
-            t.div_scalar(norm)
-        } else {
-            t
-        };
-        let data = normalized.into_data();
-        data.try_to_vec::<f32>()
-            .map_err(|e| AppError::Ml(format!("burn tensor conversion failed: {e:?}")))
+        let t = ndarray::Array1::from_vec(features);
+        let norm = t.dot(&t).sqrt();
+        let normalized = if norm > f32::EPSILON { t / norm } else { t };
+        Ok(normalized.to_vec())
     }
 }
 
@@ -242,13 +254,13 @@ impl Embedder for BurnLinearEmbedder {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "burn")]
+    #[cfg(feature = "tensor")]
     #[test]
     fn burn_linear_embedder_produces_normalized_vector() {
-        let embedder = BurnLinearEmbedder::new("burn-ndarray-v1", 16);
+        let embedder = BurnLinearEmbedder::new("tensor-ndarray-v1", 16);
         let v = embedder
-            .embed("rust burn tensor embedding")
-            .expect("burn embed succeeds");
+            .embed("rust ndarray tensor embedding")
+            .expect("tensor embed succeeds");
         assert_eq!(v.len(), 16);
         let sim = cosine_similarity(&v, &v).expect("cosine ok");
         assert!((sim - 1.0).abs() < 1e-4);

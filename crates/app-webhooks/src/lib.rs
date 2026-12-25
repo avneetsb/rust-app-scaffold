@@ -2,7 +2,7 @@
 //! webhook delivery built strictly on [`app_pools::HttpClientPool`] and [`app_resilience::CircuitBreaker`].
 
 use app_core::{AppError, AppResult, SecretString};
-use app_pools::HttpClientPool;
+use app_pools::{HttpClientPool, validate_external_url};
 use app_resilience::CircuitBreaker;
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -10,6 +10,7 @@ use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -29,6 +30,11 @@ pub fn sign_webhook_payload(
     timestamp_secs: i64,
     body: &[u8],
 ) -> AppResult<String> {
+    if secret.expose().trim().is_empty() {
+        return Err(AppError::Config(
+            "webhook signing secret cannot be empty".to_string(),
+        ));
+    }
     let mut mac = HmacSha256::new_from_slice(secret.expose().as_bytes())
         .map_err(|e| AppError::Internal(format!("webhook hmac init failed: {e}")))?;
     mac.update(timestamp_secs.to_string().as_bytes());
@@ -37,7 +43,7 @@ pub fn sign_webhook_payload(
     Ok(format!("v1={}", BASE64.encode(mac.finalize().into_bytes())))
 }
 
-/// Verify an inbound webhook signature with constant-time comparison and replay-window check.
+/// Verify an inbound webhook signature with constant-time comparison and overflow-safe replay window.
 pub fn verify_webhook_signature(
     secret: &SecretString,
     timestamp_secs: i64,
@@ -45,8 +51,14 @@ pub fn verify_webhook_signature(
     body: &[u8],
     max_skew_secs: i64,
 ) -> AppResult<()> {
+    if secret.expose().trim().is_empty() {
+        return Err(AppError::Unauthorized(
+            "webhook signing secret is not configured".to_string(),
+        ));
+    }
     let now = Utc::now().timestamp();
-    if (now - timestamp_secs).abs() > max_skew_secs.max(1) {
+    let max_skew = max_skew_secs.max(1).cast_unsigned();
+    if now.abs_diff(timestamp_secs) > max_skew {
         return Err(AppError::Unauthorized(
             "webhook timestamp outside allowed replay window".to_string(),
         ));
@@ -104,19 +116,53 @@ pub trait WebhookDispatcher: Send + Sync {
     ) -> AppResult<WebhookDeliveryReport>;
 }
 
-/// Retrying, circuit-broken outbound webhook dispatcher backed by [`HttpClientPool`].
+/// Retrying, per-host circuit-broken outbound webhook dispatcher backed by [`HttpClientPool`].
 #[derive(Clone)]
 pub struct PooledWebhookDispatcher {
     http: HttpClientPool,
-    breaker: CircuitBreaker,
+    template_breaker: CircuitBreaker,
+    breakers: Arc<Mutex<HashMap<String, CircuitBreaker>>>,
     cfg: WebhookDeliveryConfig,
+    require_https: bool,
+    allow_private_urls: bool,
 }
 
 impl PooledWebhookDispatcher {
-    /// Create a dispatcher using the workspace [`HttpClientPool`].
+    /// Create an SSRF-hardened dispatcher using the workspace [`HttpClientPool`].
     #[must_use]
     pub fn new(http: HttpClientPool, breaker: CircuitBreaker, cfg: WebhookDeliveryConfig) -> Self {
-        Self { http, breaker, cfg }
+        Self {
+            http,
+            template_breaker: breaker,
+            breakers: Arc::new(Mutex::new(HashMap::new())),
+            cfg,
+            require_https: false,
+            allow_private_urls: false,
+        }
+    }
+
+    /// Enforce `https://` for outbound webhook destinations.
+    #[must_use]
+    pub const fn with_require_https(mut self, require_https: bool) -> Self {
+        self.require_https = require_https;
+        self
+    }
+
+    /// Permit private/loopback URLs (strictly for local mock-server tests).
+    #[must_use]
+    pub const fn with_allow_private_urls(mut self, allow: bool) -> Self {
+        self.allow_private_urls = allow;
+        self
+    }
+
+    async fn host_breaker(&self, host_key: &str) -> CircuitBreaker {
+        let mut guard = self.breakers.lock().await;
+        if let Some(existing) = guard.get(host_key) {
+            return existing.clone();
+        }
+        let cloned = self.template_breaker.clone_fresh();
+        guard.insert(host_key.to_string(), cloned.clone());
+        cloned
     }
 }
 
@@ -129,7 +175,16 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
         payload: &serde_json::Value,
         secret: Option<&SecretString>,
     ) -> AppResult<WebhookDeliveryReport> {
-        self.breaker.allow().await?;
+        let parsed = if self.allow_private_urls {
+            app_pools::reqwest::Url::parse(url.trim())
+                .map_err(|e| AppError::Validation(format!("invalid webhook url: {e}")))?
+        } else {
+            validate_external_url(url, self.require_https).await?
+        };
+        let host_key = parsed.host_str().unwrap_or("unknown").to_ascii_lowercase();
+        let breaker = self.host_breaker(&host_key).await;
+        breaker.allow().await?;
+
         let body = serde_json::to_vec(payload)
             .map_err(|e| AppError::Internal(format!("webhook encode failed: {e}")))?;
         let ts = Utc::now().timestamp();
@@ -139,14 +194,20 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
         };
 
         let max_attempts = self.cfg.max_attempts.max(1);
+        let mut attempts_done = 0_u32;
+        let mut is_client_error = false;
         let mut last_status = None;
         let mut last_error = None;
+        let client = if self.allow_private_urls {
+            self.http.client()
+        } else {
+            self.http.external_client()
+        };
 
         for attempt in 1..=max_attempts {
-            let mut req = self
-                .http
-                .client()
-                .post(url)
+            attempts_done = attempt;
+            let mut req = client
+                .post(parsed.clone())
                 .header("Content-Type", "application/json")
                 .header("X-Webhook-Event", event)
                 .header("X-Webhook-Timestamp", ts.to_string());
@@ -155,7 +216,7 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
             }
             match req.body(body.clone()).send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    self.breaker.record_success().await;
+                    breaker.record_success().await;
                     return Ok(WebhookDeliveryReport {
                         delivered: true,
                         attempts: attempt,
@@ -167,8 +228,9 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
                     let code = resp.status().as_u16();
                     last_status = Some(code);
                     last_error = Some(format!("target returned HTTP {code}"));
-                    // Never retry client errors (4xx); only retry 5xx.
+                    // Never retry client errors (4xx) and never poison circuit breaker for them.
                     if resp.status().is_client_error() {
+                        is_client_error = true;
                         break;
                     }
                 }
@@ -183,11 +245,13 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
             }
         }
 
-        self.breaker.record_failure().await;
-        tracing::warn!(url, event, attempts = max_attempts, error = ?last_error, "webhook delivery failed");
+        if !is_client_error {
+            breaker.record_failure().await;
+        }
+        tracing::warn!(url = %parsed, event, attempts = attempts_done, error = ?last_error, "webhook delivery failed");
         Ok(WebhookDeliveryReport {
             delivered: false,
-            attempts: max_attempts,
+            attempts: attempts_done,
             status_code: last_status,
             last_error,
         })
@@ -258,6 +322,10 @@ mod tests {
         let stale = now - 600;
         let stale_sig = sign_webhook_payload(&secret, stale, body).expect("stale sign ok");
         assert!(verify_webhook_signature(&secret, stale, &stale_sig, body, 300).is_err());
+
+        // Extreme i64::MIN timestamp must never panic or wrap past replay window
+        assert!(verify_webhook_signature(&secret, i64::MIN, &sig, body, 300).is_err());
+        assert!(verify_webhook_signature(&SecretString::new(""), now, &sig, body, 300).is_err());
     }
 
     #[tokio::test]

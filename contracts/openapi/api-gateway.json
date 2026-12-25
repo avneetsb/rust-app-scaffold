@@ -119,7 +119,7 @@
         "operationId": "logout",
         "responses": {
           "204": {
-            "description": "Session cleared"
+            "description": "Session cleared and revoked server-side"
           }
         }
       }
@@ -193,14 +193,14 @@
         }
       }
     },
-    "/api/v1/blobs/{key}": {
+    "/api/v1/blobs/{*key}": {
       "get": {
         "operationId": "get_blob",
         "parameters": [
           {
             "name": "key",
             "in": "path",
-            "description": "Blob key",
+            "description": "Blob key (supports nested slash paths)",
             "required": true,
             "schema": {
               "type": "string"
@@ -236,7 +236,7 @@
           {
             "name": "key",
             "in": "path",
-            "description": "Blob key",
+            "description": "Blob key (supports nested slash paths)",
             "required": true,
             "schema": {
               "type": "string"

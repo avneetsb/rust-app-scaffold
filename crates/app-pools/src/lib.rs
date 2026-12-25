@@ -8,7 +8,9 @@ use app_core::{AppError, AppResult};
 use async_nats::jetstream;
 use deadpool_redis::{Config as RedisConfig, Pool as DeadPoolRedis, Runtime};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use std::collections::BTreeSet;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -144,50 +146,216 @@ impl RedisPool {
     }
 }
 
-/// Pooled HTTP client enforcing timeouts, connection reuse, and egress proxy routing.
+/// Pooled HTTP client enforcing timeouts, connection reuse, SSRF guards, and egress proxy routing.
 #[derive(Clone)]
 pub struct HttpClientPool {
-    client: reqwest::Client,
+    internal_client: reqwest::Client,
+    external_client: reqwest::Client,
     proxied: bool,
 }
 
+fn push_url_host(hosts: &mut BTreeSet<String>, raw_url: &str) {
+    if let Ok(parsed) = reqwest::Url::parse(raw_url)
+        && let Some(host) = parsed.host_str()
+    {
+        let trimmed = host.trim().trim_matches(|c| c == '[' || c == ']');
+        if !trimmed.is_empty() {
+            hosts.insert(trimmed.to_string());
+        }
+    }
+}
+
+fn build_dynamic_no_proxy(config: &AppConfig) -> String {
+    let mut hosts = BTreeSet::new();
+    for name in [
+        &config.api_gateway_name,
+        &config.event_worker_name,
+        &config.ml_service_name,
+        &config.migrator_name,
+        &config.ui_name,
+        &config.scaffold_demo_name,
+        &config.factory_control_name,
+    ] {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            hosts.insert(trimmed.to_string());
+        }
+    }
+    for fixed in [
+        "openbao",
+        "tempo",
+        "prometheus",
+        "alertmanager",
+        "db",
+        "redis",
+        "nats",
+        "ollama",
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    ] {
+        hosts.insert(fixed.to_string());
+    }
+    for raw_url in [
+        config.openbao_addr.as_str(),
+        config.ml_service_url.as_str(),
+        config.llm_base_url.as_str(),
+        config.database_url.as_str(),
+        config.redis_url.as_str(),
+        config.nats_url.as_str(),
+    ] {
+        push_url_host(&mut hosts, raw_url);
+    }
+    hosts.into_iter().collect::<Vec<_>>().join(",")
+}
+
+fn is_disallowed_external_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64 // CGNAT 100.64/10
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_disallowed_external_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        }
+    }
+}
+
+/// Validate an outbound external URL against SSRF (scheme + private/loopback/link-local/metadata IPs).
+pub async fn validate_external_url(raw_url: &str, require_https: bool) -> AppResult<reqwest::Url> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| AppError::Validation(format!("invalid external url: {e}")))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" if !require_https => {}
+        other => {
+            return Err(AppError::Validation(format!(
+                "disallowed url scheme '{other}'"
+            )));
+        }
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(AppError::Validation(
+            "external url missing host".to_string(),
+        ));
+    };
+    let clean_host = host.trim_matches(|c| c == '[' || c == ']');
+    if clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host.ends_with(".local")
+        || clean_host.ends_with(".internal")
+    {
+        return Err(AppError::Forbidden(
+            "outbound requests to internal/local hosts are blocked".to_string(),
+        ));
+    }
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        if is_disallowed_external_ip(ip) {
+            return Err(AppError::Forbidden(
+                "outbound requests to private or loopback IP addresses are blocked".to_string(),
+            ));
+        }
+        return Ok(parsed);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if let Ok(addrs) = tokio::net::lookup_host((clean_host, port)).await {
+        for addr in addrs {
+            if is_disallowed_external_ip(addr.ip()) {
+                return Err(AppError::Forbidden(
+                    "outbound url resolves to a private or loopback IP address".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
 impl HttpClientPool {
-    /// Construct a pooled egress HTTP client from [`AppConfig`].
+    /// Construct pooled internal + SSRF-hardened external HTTP clients from [`AppConfig`].
     pub fn build(config: &AppConfig) -> AppResult<Self> {
-        let mut builder = reqwest::Client::builder()
+        let mut internal_builder = reqwest::Client::builder()
             .pool_max_idle_per_host(config.http_pool_max_idle_per_host)
             .pool_idle_timeout(Duration::from_secs(config.http_pool_idle_timeout_secs))
             .connect_timeout(Duration::from_secs(config.http_connect_timeout_secs))
             .timeout(Duration::from_secs(config.http_request_timeout_secs));
 
+        let mut external_builder = reqwest::Client::builder()
+            .pool_max_idle_per_host(config.http_pool_max_idle_per_host)
+            .pool_idle_timeout(Duration::from_secs(config.http_pool_idle_timeout_secs))
+            .connect_timeout(Duration::from_secs(config.http_connect_timeout_secs))
+            .timeout(Duration::from_secs(config.http_request_timeout_secs))
+            .redirect(reqwest::redirect::Policy::none());
+
+        if let Some(ca_path) = config.openbao_ca_cert_path.as_deref()
+            && !ca_path.trim().is_empty()
+        {
+            let pem = std::fs::read(ca_path.trim()).map_err(|e| {
+                AppError::Config(format!(
+                    "failed to read OPENBAO_CA_CERT_PATH '{ca_path}': {e}"
+                ))
+            })?;
+            let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
+                AppError::Config(format!("invalid OPENBAO_CA_CERT_PATH PEM '{ca_path}': {e}"))
+            })?;
+            internal_builder = internal_builder.add_root_certificate(cert);
+        }
+
         let mut proxied = false;
         if let Some(proxy_url) = config.egress_proxy_url.as_deref()
             && !proxy_url.trim().is_empty()
         {
-            let internal_hosts = "openbao,api-gateway,ml-service,scaffold-demo,event-worker,factory-control,tempo,prometheus,alertmanager,ui,db,redis,nats,ollama,localhost,127.0.0.1";
-            let proxy = reqwest::Proxy::all(proxy_url)
+            let internal_hosts = build_dynamic_no_proxy(config);
+            let internal_proxy = reqwest::Proxy::all(proxy_url)
                 .map_err(|e| AppError::Config(format!("invalid egress proxy url: {e}")))?
-                .no_proxy(reqwest::NoProxy::from_string(internal_hosts));
-            builder = builder.proxy(proxy);
+                .no_proxy(reqwest::NoProxy::from_string(&internal_hosts));
+            let external_proxy = reqwest::Proxy::all(proxy_url)
+                .map_err(|e| AppError::Config(format!("invalid egress proxy url: {e}")))?;
+            internal_builder = internal_builder.proxy(internal_proxy);
+            external_builder = external_builder.proxy(external_proxy);
             proxied = true;
         }
 
-        let client = builder
+        let internal_client = internal_builder
             .build()
-            .map_err(|e| AppError::Internal(format!("http pool build failed: {e}")))?;
+            .map_err(|e| AppError::Internal(format!("internal http pool build failed: {e}")))?;
+        let external_client = external_builder
+            .build()
+            .map_err(|e| AppError::Internal(format!("external http pool build failed: {e}")))?;
 
         tracing::info!(
             max_idle_per_host = config.http_pool_max_idle_per_host,
             egress_proxied = proxied,
             "http client pool initialized"
         );
-        Ok(Self { client, proxied })
+        Ok(Self {
+            internal_client,
+            external_client,
+            proxied,
+        })
     }
 
-    /// Borrow the underlying pooled [`reqwest::Client`].
+    /// Borrow the underlying pooled internal [`reqwest::Client`] (allows internal service hosts).
     #[must_use]
     pub fn client(&self) -> &reqwest::Client {
-        &self.client
+        &self.internal_client
+    }
+
+    /// Borrow the SSRF-hardened external [`reqwest::Client`] (disables redirects; always uses egress proxy when set).
+    #[must_use]
+    pub fn external_client(&self) -> &reqwest::Client {
+        &self.external_client
     }
 
     /// Whether outbound traffic routes through the configured egress proxy container.
@@ -299,26 +467,47 @@ impl AsyncTaskPool {
         self.semaphore.available_permits()
     }
 
-    /// Execute `fut` while holding a bounded concurrency permit.
+    /// Execute `fut` while holding a bounded concurrency permit, updating the gauge on acquire & drop.
     pub async fn run_bounded<F, T>(&self, fut: F) -> AppResult<T>
     where
         F: Future<Output = T>,
     {
-        let _permit = self
+        struct GaugeGuard<'a>(&'a AsyncTaskPool);
+        impl Drop for GaugeGuard<'_> {
+            fn drop(&mut self) {
+                metrics::gauge!("app_async_pool_available").set(self.0.available() as f64);
+            }
+        }
+        let permit = self
             .semaphore
             .acquire()
             .await
             .map_err(|_| AppError::Unavailable("async task pool closed".to_string()))?;
         metrics::gauge!("app_async_pool_available").set(self.available() as f64);
+        let _guard = GaugeGuard(self);
         let out = fut.await;
+        drop(permit);
         Ok(out)
+    }
+
+    /// Execute `fut` with a bounded concurrency permit AND wall-clock timeout.
+    pub async fn run_bounded_timeout<F, T>(&self, timeout: Duration, fut: F) -> AppResult<T>
+    where
+        F: Future<Output = T>,
+    {
+        self.run_bounded(async {
+            tokio::time::timeout(timeout, fut)
+                .await
+                .map_err(|_| AppError::Unavailable("async task timed out".to_string()))
+        })
+        .await?
     }
 }
 
 /// Bounded, batched async writer pool providing backpressure and graceful flush on shutdown.
 pub struct WritePool<T: Send + 'static> {
     tx: mpsc::Sender<T>,
-    worker: JoinHandle<()>,
+    worker: JoinHandle<AppResult<()>>,
 }
 
 impl<T: Send + 'static> WritePool<T> {
@@ -335,11 +524,13 @@ impl<T: Send + 'static> WritePool<T> {
     {
         let (tx, mut rx) = mpsc::channel::<T>(capacity.max(1));
         let max_batch = batch_size.max(1);
+        let safe_interval = flush_interval.max(Duration::from_millis(10));
 
         let worker = tokio::spawn(async move {
             let mut buffer = Vec::with_capacity(max_batch);
-            let mut tick = tokio::time::interval(flush_interval);
+            let mut tick = tokio::time::interval(safe_interval);
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            let mut last_drain_err: Option<AppError> = None;
 
             loop {
                 tokio::select! {
@@ -349,16 +540,21 @@ impl<T: Send + 'static> WritePool<T> {
                                 buffer.push(item);
                                 if buffer.len() >= max_batch {
                                     let batch = std::mem::replace(&mut buffer, Vec::with_capacity(max_batch));
+                                    let len = batch.len();
                                     if let Err(err) = flush_fn(batch).await {
-                                        tracing::error!(error = %err, "write pool batch flush failed");
+                                        metrics::counter!("write_pool_dropped_total").increment(len as u64);
+                                        tracing::error!(error = %err, dropped = len, "write pool batch flush failed");
                                     }
                                 }
                             }
                             None => {
-                                if !buffer.is_empty()
-                                    && let Err(err) = flush_fn(buffer).await
-                                {
-                                    tracing::error!(error = %err, "write pool final drain failed");
+                                if !buffer.is_empty() {
+                                    let len = buffer.len();
+                                    if let Err(err) = flush_fn(buffer).await {
+                                        metrics::counter!("write_pool_dropped_total").increment(len as u64);
+                                        tracing::error!(error = %err, dropped = len, "write pool final drain failed");
+                                        last_drain_err = Some(err);
+                                    }
                                 }
                                 break;
                             }
@@ -367,12 +563,18 @@ impl<T: Send + 'static> WritePool<T> {
                     _ = tick.tick() => {
                         if !buffer.is_empty() {
                             let batch = std::mem::replace(&mut buffer, Vec::with_capacity(max_batch));
+                            let len = batch.len();
                             if let Err(err) = flush_fn(batch).await {
-                                tracing::error!(error = %err, "write pool interval flush failed");
+                                metrics::counter!("write_pool_dropped_total").increment(len as u64);
+                                tracing::error!(error = %err, dropped = len, "write pool interval flush failed");
                             }
                         }
                     }
                 }
+            }
+            match last_drain_err {
+                Some(err) => Err(err),
+                None => Ok(()),
             }
         });
 
@@ -406,7 +608,7 @@ impl<T: Send + 'static> WritePool<T> {
         drop(self.tx);
         self.worker
             .await
-            .map_err(|e| AppError::Internal(format!("write pool join failed: {e}")))
+            .map_err(|e| AppError::Internal(format!("write pool join failed: {e}")))?
     }
 }
 
@@ -480,9 +682,41 @@ mod tests {
 
     #[test]
     fn http_client_pool_builds_with_egress_proxy_and_no_proxy() {
-        let mut cfg = AppConfig::from_env().expect("default config");
+        let mut cfg = AppConfig::for_tests();
         cfg.egress_proxy_url = Some("http://egress:3128".to_string());
         let pool = HttpClientPool::build(&cfg).expect("http pool builds");
         assert!(pool.is_proxied());
+        let no_proxy = build_dynamic_no_proxy(&cfg);
+        assert!(no_proxy.contains("::1"));
+        assert!(no_proxy.contains(&cfg.api_gateway_name));
+    }
+
+    #[tokio::test]
+    async fn validate_external_url_blocks_loopback_and_private_ips() {
+        assert!(
+            validate_external_url("http://127.0.0.1:8200/v1/sys/health", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_external_url("http://169.254.169.254/latest/meta-data", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_external_url("http://10.0.0.1/secret", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_external_url("http://example.com/hook", true)
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_external_url("http://localhost:3000/api", false)
+                .await
+                .is_err()
+        );
     }
 }

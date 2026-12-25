@@ -84,7 +84,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "description": "Enqueued background/scheduled job",
             "content": {
               "application/json": {

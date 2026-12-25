@@ -88,8 +88,8 @@
               }
             }
           },
-          "500": {
-            "description": "Dimension mismatch",
+          "400": {
+            "description": "Dimension mismatch or invalid vector",
             "content": {
               "application/json": {
                 "schema": {

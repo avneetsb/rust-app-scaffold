@@ -14,6 +14,10 @@ use tokio::sync::RwLock;
 
 /// Maximum serialized payload size accepted by [`CacheStore`] writes (1 MiB).
 pub const MAX_CACHE_VALUE_BYTES: usize = 1024 * 1024;
+/// Default timeout applied to individual Redis/Valkey commands.
+pub const DEFAULT_REDIS_CMD_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum entries kept in [`InMemoryCache`] to mirror bounded production cache usage.
+pub const DEFAULT_IN_MEMORY_MAX_ENTRIES: usize = 10_000;
 
 /// Reject unbounded TTL (`0`) and oversized payloads before hitting Redis/Valkey.
 pub fn validate_cache_write(value: &str, ttl_secs: u64) -> AppResult<()> {
@@ -54,6 +58,8 @@ pub trait CacheStore: Send + Sync {
     async fn get_raw(&self, key: &str) -> AppResult<Option<String>>;
     /// Set a raw JSON string value with positive TTL in seconds.
     async fn set_raw(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<()>;
+    /// Atomically set `key` only if it does not already exist (`SET NX EX`), returning `true` if set.
+    async fn set_nx(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<bool>;
     /// Delete a key from cache.
     async fn del(&self, key: &str) -> AppResult<()>;
     /// Readiness probe.
@@ -141,7 +147,12 @@ impl PooledRedisCache {
 impl CacheStore for PooledRedisCache {
     async fn get_raw(&self, key: &str) -> AppResult<Option<String>> {
         let mut conn = self.pool.get().await?;
-        let res: Result<Option<String>, _> = conn.get(self.key(key)).await;
+        let res = tokio::time::timeout(
+            DEFAULT_REDIS_CMD_TIMEOUT,
+            conn.get::<_, Option<String>>(self.key(key)),
+        )
+        .await
+        .map_err(|_| AppError::Cache("redis GET timed out".to_string()))?;
         match res {
             Ok(Some(v)) => {
                 metrics::counter!("cache_ops_total", "op" => "get", "result" => "hit").increment(1);
@@ -163,7 +174,12 @@ impl CacheStore for PooledRedisCache {
     async fn set_raw(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<()> {
         validate_cache_write(value, ttl_secs)?;
         let mut conn = self.pool.get().await?;
-        let res: Result<(), _> = conn.set_ex(self.key(key), value, ttl_secs).await;
+        let res = tokio::time::timeout(
+            DEFAULT_REDIS_CMD_TIMEOUT,
+            conn.set_ex::<_, _, ()>(self.key(key), value, ttl_secs),
+        )
+        .await
+        .map_err(|_| AppError::Cache("redis SETEX timed out".to_string()))?;
         match res {
             Ok(()) => {
                 metrics::counter!("cache_ops_total", "op" => "set", "result" => "ok").increment(1);
@@ -177,9 +193,33 @@ impl CacheStore for PooledRedisCache {
         }
     }
 
+    async fn set_nx(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<bool> {
+        validate_cache_write(value, ttl_secs)?;
+        let mut conn = self.pool.get().await?;
+        let res: Result<Option<String>, _> = tokio::time::timeout(
+            DEFAULT_REDIS_CMD_TIMEOUT,
+            deadpool_redis::redis::cmd("SET")
+                .arg(self.key(key))
+                .arg(value)
+                .arg("NX")
+                .arg("EX")
+                .arg(ttl_secs)
+                .query_async(&mut conn),
+        )
+        .await
+        .map_err(|_| AppError::Cache("redis SET NX timed out".to_string()))?;
+        match res {
+            Ok(Some(ok)) => Ok(ok == "OK"),
+            Ok(None) => Ok(false),
+            Err(e) => Err(AppError::Cache(format!("redis SET NX failed: {e}"))),
+        }
+    }
+
     async fn del(&self, key: &str) -> AppResult<()> {
         let mut conn = self.pool.get().await?;
-        let res: Result<(), _> = conn.del(self.key(key)).await;
+        let res = tokio::time::timeout(DEFAULT_REDIS_CMD_TIMEOUT, conn.del::<_, ()>(self.key(key)))
+            .await
+            .map_err(|_| AppError::Cache("redis DEL timed out".to_string()))?;
         match res {
             Ok(()) => {
                 metrics::counter!("cache_ops_total", "op" => "del", "result" => "ok").increment(1);
@@ -195,10 +235,13 @@ impl CacheStore for PooledRedisCache {
 
     async fn ping(&self) -> AppResult<()> {
         let mut conn = self.pool.get().await?;
-        let pong: String = deadpool_redis::redis::cmd("PING")
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| AppError::Unavailable(format!("redis PING failed: {e}")))?;
+        let pong: String = tokio::time::timeout(
+            DEFAULT_REDIS_CMD_TIMEOUT,
+            deadpool_redis::redis::cmd("PING").query_async(&mut conn),
+        )
+        .await
+        .map_err(|_| AppError::Unavailable("redis PING timed out".to_string()))?
+        .map_err(|e| AppError::Unavailable(format!("redis PING failed: {e}")))?;
         if pong == "PONG" {
             Ok(())
         } else {
@@ -219,25 +262,55 @@ pub struct InMemoryCache {
 impl CacheStore for InMemoryCache {
     async fn get_raw(&self, key: &str) -> AppResult<Option<String>> {
         let now = Instant::now();
-        let mut guard = self.data.write().await;
-        match guard.get(key) {
-            Some((_, expires_at)) if *expires_at <= now => {
-                guard.remove(key);
-                Ok(None)
+        {
+            let guard = self.data.read().await;
+            match guard.get(key) {
+                Some((value, expires_at)) if *expires_at > now => return Ok(Some(value.clone())),
+                None => return Ok(None),
+                Some(_) => {}
             }
-            Some((value, _)) => Ok(Some(value.clone())),
-            None => Ok(None),
         }
+        let mut guard = self.data.write().await;
+        if let Some((_, expires_at)) = guard.get(key)
+            && *expires_at <= now
+        {
+            guard.remove(key);
+        }
+        Ok(None)
     }
 
     async fn set_raw(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<()> {
         validate_cache_write(value, ttl_secs)?;
-        let expires_at = Instant::now() + Duration::from_secs(ttl_secs);
-        self.data
-            .write()
-            .await
-            .insert(key.to_string(), (value.to_string(), expires_at));
+        let now = Instant::now();
+        let expires_at = now + Duration::from_secs(ttl_secs);
+        let mut guard = self.data.write().await;
+        if guard.len() >= DEFAULT_IN_MEMORY_MAX_ENTRIES && !guard.contains_key(key) {
+            guard.retain(|_, (_, exp)| *exp > now);
+            if guard.len() >= DEFAULT_IN_MEMORY_MAX_ENTRIES
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, (_, exp))| *exp)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(key.to_string(), (value.to_string(), expires_at));
         Ok(())
+    }
+
+    async fn set_nx(&self, key: &str, value: &str, ttl_secs: u64) -> AppResult<bool> {
+        validate_cache_write(value, ttl_secs)?;
+        let now = Instant::now();
+        let expires_at = now + Duration::from_secs(ttl_secs);
+        let mut guard = self.data.write().await;
+        if let Some((_, existing_exp)) = guard.get(key)
+            && *existing_exp > now
+        {
+            return Ok(false);
+        }
+        guard.insert(key.to_string(), (value.to_string(), expires_at));
+        Ok(true)
     }
 
     async fn del(&self, key: &str) -> AppResult<()> {

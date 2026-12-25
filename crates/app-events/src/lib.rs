@@ -9,8 +9,18 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+/// Maximum retained JetStream bytes per stream (512 MiB) to prevent unbounded disk exhaustion.
+pub const DEFAULT_STREAM_MAX_BYTES: i64 = 512 * 1024 * 1024;
+/// Maximum retained JetStream messages per stream.
+pub const DEFAULT_STREAM_MAX_MSGS: i64 = 1_000_000;
+/// Maximum retained JetStream message age (7 days).
+pub const DEFAULT_STREAM_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
+/// Default publish/ack timeout against JetStream.
+pub const DEFAULT_PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Standard subject hierarchy for platform events.
 pub mod subjects {
@@ -36,6 +46,12 @@ pub struct EventEnvelope<T> {
     pub event_type: String,
     /// Correlation ID propagated from the originating request.
     pub correlation_id: Uuid,
+    /// Optional W3C `traceparent` header for cross-service distributed trace correlation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<String>,
+    /// Optional originating service name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// UTC emission timestamp.
     pub occurred_at: DateTime<Utc>,
     /// Strongly-typed event payload.
@@ -50,9 +66,25 @@ impl<T> EventEnvelope<T> {
             event_id: Uuid::now_v7(),
             event_type: event_type.into(),
             correlation_id,
+            traceparent: None,
+            source: None,
             occurred_at: Utc::now(),
             payload,
         }
+    }
+
+    /// Attach a W3C `traceparent` context string.
+    #[must_use]
+    pub fn with_traceparent(mut self, traceparent: Option<String>) -> Self {
+        self.traceparent = traceparent;
+        self
+    }
+
+    /// Attach the originating service name.
+    #[must_use]
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
     }
 }
 
@@ -94,12 +126,15 @@ impl JetStreamPublisher {
         Self { pool }
     }
 
-    /// Idempotently ensure the primary JetStream stream exists.
+    /// Idempotently ensure the primary JetStream stream exists with bounded retention.
     pub async fn ensure_stream(&self, stream_name: &str) -> AppResult<stream::Stream> {
         let js = self.pool.jetstream();
         js.get_or_create_stream(stream::Config {
             name: stream_name.to_string(),
             subjects: vec![subjects::ALL_EVENTS.to_string(), "dlq.>".to_string()],
+            max_bytes: DEFAULT_STREAM_MAX_BYTES,
+            max_messages: DEFAULT_STREAM_MAX_MSGS,
+            max_age: DEFAULT_STREAM_MAX_AGE,
             ..Default::default()
         })
         .await
@@ -133,11 +168,16 @@ impl JetStreamPublisher {
 impl EventPublisher for JetStreamPublisher {
     async fn publish_raw(&self, subject: &str, payload: Vec<u8>) -> AppResult<()> {
         let js = self.pool.jetstream();
-        let ack = js
-            .publish(subject.to_string(), payload.into())
+        let ack = tokio::time::timeout(
+            DEFAULT_PUBLISH_TIMEOUT,
+            js.publish(subject.to_string(), payload.into()),
+        )
+        .await
+        .map_err(|_| AppError::Queue(format!("jetstream publish timed out on '{subject}'")))?
+        .map_err(|e| AppError::Queue(format!("jetstream publish failed: {e}")))?;
+        tokio::time::timeout(DEFAULT_PUBLISH_TIMEOUT, ack)
             .await
-            .map_err(|e| AppError::Queue(format!("jetstream publish failed: {e}")))?;
-        ack.await
+            .map_err(|_| AppError::Queue(format!("jetstream ack timed out on '{subject}'")))?
             .map_err(|e| AppError::Queue(format!("jetstream ack failed: {e}")))?;
         tracing::debug!(subject, "event published to jetstream");
         Ok(())

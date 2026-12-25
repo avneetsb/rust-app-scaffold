@@ -166,14 +166,15 @@ impl SeaOrmAuditStore {
     pub fn new(db: DbPool) -> Self {
         Self { db }
     }
-}
 
-#[async_trait]
-impl AuditStore for SeaOrmAuditStore {
-    async fn append_audit(&self, entry: NewAuditEntry) -> AppResult<AuditEntry> {
+    /// Append an audit entry inside an existing SeaORM connection or transaction.
+    pub async fn append_audit_with_conn<C: ConnectionTrait>(
+        conn: &C,
+        entry: NewAuditEntry,
+    ) -> AppResult<AuditEntry> {
         let id = Uuid::now_v7();
         let now = Utc::now();
-        let backend = self.db.conn().get_database_backend();
+        let backend = conn.get_database_backend();
         let stmt = Statement::from_sql_and_values(
             backend,
             "INSERT INTO audit_logs (id, actor, action, entity_type, entity_id, payload, created_at) \
@@ -188,9 +189,7 @@ impl AuditStore for SeaOrmAuditStore {
                 Value::from(now),
             ],
         );
-        self.db
-            .conn()
-            .execute_raw(stmt)
+        conn.execute_raw(stmt)
             .await
             .map_err(|e| AppError::Database(format!("append audit log failed: {e}")))?;
         Ok(AuditEntry {
@@ -202,6 +201,75 @@ impl AuditStore for SeaOrmAuditStore {
             payload: entry.payload,
             created_at: now,
         })
+    }
+
+    /// Move a record snapshot to the trash bin inside an existing connection or transaction.
+    pub async fn move_to_trash_with_conn<C: ConnectionTrait>(
+        conn: &C,
+        entry: NewTrashEntry,
+    ) -> AppResult<TrashRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now();
+        let expires_at = now + Duration::days(entry.retention_days.max(1));
+        let backend = conn.get_database_backend();
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            "INSERT INTO trash_bin (id, entity_type, entity_id, actor, snapshot, deleted_at, restored_at, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, NULL, $7)",
+            vec![
+                Value::from(id),
+                Value::from(entry.entity_type.clone()),
+                Value::from(entry.entity_id.clone()),
+                Value::from(entry.actor.clone()),
+                Value::from(entry.snapshot.clone()),
+                Value::from(now),
+                Value::from(expires_at),
+            ],
+        );
+        conn.execute_raw(stmt)
+            .await
+            .map_err(|e| AppError::Database(format!("move to trash failed: {e}")))?;
+        Ok(TrashRecord {
+            id,
+            entity_type: entry.entity_type,
+            entity_id: entry.entity_id,
+            actor: entry.actor,
+            snapshot: entry.snapshot,
+            deleted_at: now,
+            restored_at: None,
+            expires_at,
+        })
+    }
+
+    /// Mark an unexpired, un-restored trash entry restored inside an existing transaction.
+    pub async fn restore_from_trash_with_conn<C: ConnectionTrait>(
+        conn: &C,
+        trash_id: Uuid,
+    ) -> AppResult<Option<TrashRecord>> {
+        let now = Utc::now();
+        let backend = conn.get_database_backend();
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            "UPDATE trash_bin SET restored_at = $1 \
+             WHERE id = $2 AND restored_at IS NULL AND expires_at > $1 \
+             RETURNING id, entity_type, entity_id, actor, snapshot, deleted_at, restored_at, expires_at",
+            vec![Value::from(now), Value::from(trash_id)],
+        );
+        let row = conn
+            .query_one_raw(stmt)
+            .await
+            .map_err(|e| AppError::Database(format!("restore trash failed: {e}")))?;
+        match row {
+            Some(r) => Ok(Some(map_trash_row(&r)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+#[async_trait]
+impl AuditStore for SeaOrmAuditStore {
+    async fn append_audit(&self, entry: NewAuditEntry) -> AppResult<AuditEntry> {
+        Self::append_audit_with_conn(self.db.conn(), entry).await
     }
 
     async fn list_audit(
@@ -235,39 +303,7 @@ impl AuditStore for SeaOrmAuditStore {
     }
 
     async fn move_to_trash(&self, entry: NewTrashEntry) -> AppResult<TrashRecord> {
-        let id = Uuid::now_v7();
-        let now = Utc::now();
-        let expires_at = now + Duration::days(entry.retention_days.max(1));
-        let backend = self.db.conn().get_database_backend();
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            "INSERT INTO trash_bin (id, entity_type, entity_id, actor, snapshot, deleted_at, restored_at, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, NULL, $7)",
-            vec![
-                Value::from(id),
-                Value::from(entry.entity_type.clone()),
-                Value::from(entry.entity_id.clone()),
-                Value::from(entry.actor.clone()),
-                Value::from(entry.snapshot.clone()),
-                Value::from(now),
-                Value::from(expires_at),
-            ],
-        );
-        self.db
-            .conn()
-            .execute_raw(stmt)
-            .await
-            .map_err(|e| AppError::Database(format!("move to trash failed: {e}")))?;
-        Ok(TrashRecord {
-            id,
-            entity_type: entry.entity_type,
-            entity_id: entry.entity_id,
-            actor: entry.actor,
-            snapshot: entry.snapshot,
-            deleted_at: now,
-            restored_at: None,
-            expires_at,
-        })
+        Self::move_to_trash_with_conn(self.db.conn(), entry).await
     }
 
     async fn list_trash(&self, limit: u64, include_restored: bool) -> AppResult<Vec<TrashRecord>> {
@@ -291,33 +327,19 @@ impl AuditStore for SeaOrmAuditStore {
     }
 
     async fn restore_from_trash(&self, trash_id: Uuid) -> AppResult<Option<TrashRecord>> {
-        let now = Utc::now();
-        let backend = self.db.conn().get_database_backend();
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            "UPDATE trash_bin SET restored_at = $1 WHERE id = $2 AND restored_at IS NULL \
-             RETURNING id, entity_type, entity_id, actor, snapshot, deleted_at, restored_at, expires_at",
-            vec![Value::from(now), Value::from(trash_id)],
-        );
-        let row = self
-            .db
-            .conn()
-            .query_one_raw(stmt)
-            .await
-            .map_err(|e| AppError::Database(format!("restore trash failed: {e}")))?;
-        match row {
-            Some(r) => Ok(Some(map_trash_row(&r)?)),
-            None => Ok(None),
-        }
+        Self::restore_from_trash_with_conn(self.db.conn(), trash_id).await
     }
 
     async fn purge_expired_trash(&self) -> AppResult<u64> {
         let now = Utc::now();
+        let restored_cutoff = now - Duration::days(30);
         let backend = self.db.conn().get_database_backend();
         let stmt = Statement::from_sql_and_values(
             backend,
-            "DELETE FROM trash_bin WHERE restored_at IS NULL AND expires_at < $1",
-            vec![Value::from(now)],
+            "DELETE FROM trash_bin \
+             WHERE (restored_at IS NULL AND expires_at < $1) \
+                OR (restored_at IS NOT NULL AND restored_at < $2)",
+            vec![Value::from(now), Value::from(restored_cutoff)],
         );
         let res = self
             .db
@@ -395,14 +417,15 @@ impl AuditStore for InMemoryAuditStore {
     }
 
     async fn restore_from_trash(&self, trash_id: Uuid) -> AppResult<Option<TrashRecord>> {
+        let now = Utc::now();
         let mut guard = self.trash.lock().await;
         let Some(rec) = guard
             .iter_mut()
-            .find(|t| t.id == trash_id && t.restored_at.is_none())
+            .find(|t| t.id == trash_id && t.restored_at.is_none() && t.expires_at > now)
         else {
             return Ok(None);
         };
-        rec.restored_at = Some(Utc::now());
+        rec.restored_at = Some(now);
         Ok(Some(rec.clone()))
     }
 

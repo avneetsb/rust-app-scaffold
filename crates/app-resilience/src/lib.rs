@@ -26,12 +26,12 @@ impl RateLimiter {
         Self::with_max_entries(max_requests, window, DEFAULT_RATE_LIMITER_MAX_ENTRIES)
     }
 
-    /// Create a limiter with an explicit cap on tracked keys.
+    /// Create a limiter with an explicit cap on tracked keys (enforces non-zero window).
     #[must_use]
     pub fn with_max_entries(max_requests: u32, window: Duration, max_entries: usize) -> Self {
         Self {
             max_requests: max_requests.max(1),
-            window,
+            window: window.max(Duration::from_millis(1)),
             max_entries: max_entries.max(1),
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -49,13 +49,17 @@ impl RateLimiter {
         let mut guard = self.buckets.lock().await;
         if guard.len() >= self.max_entries && !guard.contains_key(key) {
             guard.retain(|_, (_, started)| now.duration_since(*started) < self.window);
-            if guard.len() >= self.max_entries
-                && let Some(oldest_key) = guard
+            if guard.len() >= self.max_entries {
+                // Prefer evicting an unblocked bucket so attackers cannot reset active rate-limit blocks.
+                let victim = guard
                     .iter()
+                    .filter(|(_, (count, _))| *count < self.max_requests)
                     .min_by_key(|(_, (_, started))| *started)
-                    .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest_key);
+                    .or_else(|| guard.iter().min_by_key(|(_, (_, started))| *started))
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = victim {
+                    guard.remove(&k);
+                }
             }
         }
         let entry = guard.entry(key.to_string()).or_insert((0, now));
@@ -90,9 +94,10 @@ pub enum BreakerState {
 struct BreakerInner {
     failures: u32,
     opened_at: Option<Instant>,
+    half_open_probe_in_flight: bool,
 }
 
-/// Simple thread-safe circuit breaker protecting flaky downstream dependencies.
+/// Simple thread-safe circuit breaker with single-probe Half-Open gating.
 #[derive(Clone)]
 pub struct CircuitBreaker {
     threshold: u32,
@@ -110,8 +115,15 @@ impl CircuitBreaker {
             inner: Arc::new(Mutex::new(BreakerInner {
                 failures: 0,
                 opened_at: None,
+                half_open_probe_in_flight: false,
             })),
         }
+    }
+
+    /// Create a fresh independent breaker sharing the same threshold and cooldown settings.
+    #[must_use]
+    pub fn clone_fresh(&self) -> Self {
+        Self::new(self.threshold, self.cooldown)
     }
 
     /// Current circuit state.
@@ -124,12 +136,23 @@ impl CircuitBreaker {
         }
     }
 
-    /// Verify whether a call is currently allowed.
+    /// Verify whether a call is currently allowed (permits only one probe while Half-Open).
     pub async fn allow(&self) -> AppResult<()> {
-        if self.state().await == BreakerState::Open {
-            return Err(AppError::Unavailable("circuit breaker open".to_string()));
+        let mut guard = self.inner.lock().await;
+        match guard.opened_at {
+            None => Ok(()),
+            Some(ts) if ts.elapsed() >= self.cooldown => {
+                if guard.half_open_probe_in_flight {
+                    Err(AppError::Unavailable(
+                        "circuit breaker half-open probe in flight".to_string(),
+                    ))
+                } else {
+                    guard.half_open_probe_in_flight = true;
+                    Ok(())
+                }
+            }
+            Some(_) => Err(AppError::Unavailable("circuit breaker open".to_string())),
         }
-        Ok(())
     }
 
     /// Record a successful call, closing the breaker.
@@ -137,19 +160,21 @@ impl CircuitBreaker {
         let mut guard = self.inner.lock().await;
         guard.failures = 0;
         guard.opened_at = None;
+        guard.half_open_probe_in_flight = false;
     }
 
     /// Record a failure, tripping the breaker once `threshold` is reached.
     pub async fn record_failure(&self) {
         let mut guard = self.inner.lock().await;
-        guard.failures += 1;
+        guard.failures = guard.failures.saturating_add(1);
+        guard.half_open_probe_in_flight = false;
         if guard.failures >= self.threshold {
             guard.opened_at = Some(Instant::now());
         }
     }
 }
 
-/// Deduplicates mutating requests by `Idempotency-Key` using any [`CacheStore`].
+/// Atomically claim or replay an `Idempotency-Key` via `SET NX EX` on any [`CacheStore`].
 pub async fn check_or_store_idempotency(
     cache: &dyn CacheStore,
     key: &str,
@@ -157,11 +182,10 @@ pub async fn check_or_store_idempotency(
     ttl_secs: u64,
 ) -> AppResult<Option<String>> {
     let namespaced = format!("idemp:{key}");
-    if let Some(existing) = cache.get_raw(&namespaced).await? {
-        return Ok(Some(existing));
+    if cache.set_nx(&namespaced, response_json, ttl_secs).await? {
+        return Ok(None);
     }
-    cache.set_raw(&namespaced, response_json, ttl_secs).await?;
-    Ok(None)
+    cache.get_raw(&namespaced).await
 }
 
 #[cfg(test)]
