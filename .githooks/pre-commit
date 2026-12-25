@@ -5,6 +5,16 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "${ROOT_DIR}"
 
+# 0. Block direct commits on `main` (strict PR-only workflow)
+BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+if [[ "${BRANCH}" == "main" && "${ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
+  echo "[PRE-COMMIT ERROR] Direct commits on 'main' are blocked (strict PR-only ruleset)." >&2
+  echo "Start an isolated worktree or branch first:" >&2
+  echo "  cargo factory tx begin <slug>   # or: git checkout -b feat/<slug>" >&2
+  echo "(Emergency local override only: ALLOW_MAIN_COMMIT=1 git commit ...)" >&2
+  exit 1
+fi
+
 # 1. Block committing .env or private key files
 STAGED="$(git diff --cached --name-only 2>/dev/null || true)"
 if [[ -n "${STAGED}" ]]; then

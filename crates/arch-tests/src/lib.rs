@@ -803,6 +803,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn github_rulesets_and_hooks_enforce_worktree_pr_flow() {
+        let root = workspace_root();
+
+        let main_rs_raw = fs::read_to_string(root.join("infra/github/main-ruleset.json"))
+            .expect("read main-ruleset.json");
+        let main_rs: serde_json::Value =
+            serde_json::from_str(&main_rs_raw).expect("main-ruleset.json valid JSON");
+        assert_eq!(main_rs["target"], "branch");
+        assert_eq!(main_rs["enforcement"], "active");
+        assert_eq!(
+            main_rs["bypass_actors"]
+                .as_array()
+                .expect("bypass_actors array")
+                .len(),
+            0,
+            "main ruleset must enforce zero bypass actors"
+        );
+        assert!(
+            main_rs_raw.contains("CI Gate")
+                && main_rs_raw.contains("Dependency, Secret & Posture Audit")
+                && main_rs_raw.contains("PR Hygiene & Guardrail Check")
+                && main_rs_raw.contains("squash"),
+            "main ruleset must require CI Gate, Security, PR Hygiene, and squash-only merges"
+        );
+
+        let tag_rs_raw = fs::read_to_string(root.join("infra/github/tag-ruleset.json"))
+            .expect("read tag-ruleset.json");
+        let tag_rs: serde_json::Value =
+            serde_json::from_str(&tag_rs_raw).expect("tag-ruleset.json valid JSON");
+        assert_eq!(tag_rs["target"], "tag");
+        assert_eq!(tag_rs["enforcement"], "active");
+        assert!(tag_rs_raw.contains("refs/tags/v*"));
+
+        let pre_commit =
+            fs::read_to_string(root.join(".githooks/pre-commit")).expect("read pre-commit");
+        assert!(
+            pre_commit.contains("ALLOW_MAIN_COMMIT") && pre_commit.contains("policy-proxy.sh"),
+            "pre-commit must block direct commits to main unless ALLOW_MAIN_COMMIT=1"
+        );
+
+        let pre_push = fs::read_to_string(root.join(".githooks/pre-push")).expect("read pre-push");
+        assert!(
+            pre_push.contains("refs/heads/main") && pre_push.contains("policy-proxy.sh"),
+            "pre-push must reject direct pushes to main and invoke policy-proxy.sh"
+        );
+
+        let pr_hygiene = fs::read_to_string(root.join(".github/workflows/pr-hygiene.yml"))
+            .expect("read pr-hygiene.yml");
+        assert!(
+            pr_hygiene.contains("PR Hygiene & Guardrail Check")
+                && pr_hygiene.contains("Guardrail-Change:"),
+            "pr-hygiene.yml must expose exact status check context and guardrail enforcement"
+        );
+
+        let policy_proxy =
+            fs::read_to_string(root.join("scripts/policy-proxy.sh")).expect("read policy-proxy.sh");
+        assert!(
+            policy_proxy.contains(".githooks/*")
+                && policy_proxy.contains("infra/github/*")
+                && policy_proxy.contains("crates/arch-tests/src/lib.rs")
+                && policy_proxy.contains("ls-files --others"),
+            "policy-proxy.sh must protect hooks/rulesets/arch-tests and inspect untracked files"
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

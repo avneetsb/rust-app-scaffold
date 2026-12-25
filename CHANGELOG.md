@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase C — Strict GitHub Rulesets & Worktree/PR Governance)
+- **Declarative GitHub Rulesets:** Added `infra/github/main-ruleset.json` (PR-only, zero bypass actors, squash-only, linear history, strict `CI Gate` + `Dependency, Secret & Posture Audit` + `PR Hygiene & Guardrail Check`) and `infra/github/tag-ruleset.json` (immutable `refs/tags/v*`), plus idempotent `scripts/apply-branch-protection.sh`.
+- **Local Hooks & Hardened Policy Proxy:** Blocked direct commits on `main` in `.githooks/pre-commit`, added `.githooks/pre-push` (blocks pushes to `main`, validates branch prefixes, invokes `policy-proxy.sh`), hardened `scripts/policy-proxy.sh` (safe line reading, untracked file checks, expanded protected paths), and updated `make install-hooks`.
+- **PR Hygiene CI & PR-Native `cargo factory tx`:** Added `.github/workflows/pr-hygiene.yml`, extended `cargo factory tx` with `begin --from-origin`, `commit --allow-local-main` guard, `pr`, `sync`, and `gc`, added `arch-tests::github_rulesets_and_hooks_enforce_worktree_pr_flow` (28 total), and refreshed [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md) with Mermaid diagram.
+- **Workflow Action Pin Fixes:** Pinned `aquasecurity/trivy-action@v0.36.0` in `.github/workflows/security.yml` and `snok/container-retention-policy@v3.1.0` in `.github/workflows/ghcr-cleanup.yml`.
+
 ### Added (Phase B — Fast BuildKit Builds, GHCR Packages & Automated Releases)
 - **BuildKit Cache Mounts & OCI Labels:** Added BuildKit registry/git/target cache mounts to `infra/docker/Dockerfile.rust` and OCI metadata labels across all 4 Dockerfiles (`Dockerfile.rust`, `Dockerfile.tools`, `infra/db/Dockerfile`, `ui/Dockerfile`).
 - **`CI Gate` & Trivy Scanning:** Switched CI `docker-build` to Buildx GHA caching, added single `CI Gate` aggregator job for stable branch protection, and added Trivy filesystem/IaC SARIF scanning to `.github/workflows/security.yml`.

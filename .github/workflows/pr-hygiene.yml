@@ -1,0 +1,90 @@
+name: PR Hygiene
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-hygiene-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-hygiene:
+    name: PR Hygiene & Guardrail Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_ACTOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [[ "${PR_ACTOR}" == "dependabot[bot]" ]]; then
+            echo "[PR-HYGIENE OK] Dependabot PR title exempted: ${PR_TITLE}"
+            exit 0
+          fi
+          PATTERN='^(feat|fix|chore|docs|refactor|perf|test|ci|build|style|revert)(\([a-z0-9._/-]+\))?!?: .+'
+          if [[ ! "${PR_TITLE}" =~ ${PATTERN} ]]; then
+            echo "[PR-HYGIENE ERROR] PR title must follow Conventional Commits (e.g. 'feat(api): add widget endpoint'): ${PR_TITLE}" >&2
+            exit 1
+          fi
+          echo "[PR-HYGIENE OK] Conventional Commit PR title verified."
+
+      - name: Check secret files and protected guardrail paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ACTOR: ${{ github.event.pull_request.user.login }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HAS_ALLOW_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'allow-guardrail-change') }}
+        run: |
+          CHANGED="$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}")"
+          if [[ -z "${CHANGED}" ]]; then
+            echo "[PR-HYGIENE OK] No changed files detected."
+            exit 0
+          fi
+
+          GUARDRAIL_TOUCHED=()
+          while IFS= read -r f; do
+            [[ -z "${f}" ]] && continue
+            case "${f}" in
+              .env|.env.local|*.pem|*.key|id_rsa|id_ed25519)
+                echo "[PR-HYGIENE ERROR] Refusing secret/env file in PR: ${f}" >&2
+                exit 1
+                ;;
+              deny.toml|scripts/check-architecture.sh|scripts/policy-proxy.sh|\
+              .githooks/*|crates/arch-tests/src/lib.rs|.github/workflows/*|infra/github/*)
+                GUARDRAIL_TOUCHED+=("${f}")
+                ;;
+            esac
+          done <<< "${CHANGED}"
+
+          if [[ ${#GUARDRAIL_TOUCHED[@]} -gt 0 ]]; then
+            if [[ "${PR_ACTOR}" == "dependabot[bot]" ]]; then
+              echo "[PR-HYGIENE OK] Dependabot allowed to touch workflow/guardrail files."
+              exit 0
+            fi
+            if [[ "${HAS_ALLOW_LABEL}" == "true" ]]; then
+              echo "[PR-HYGIENE OK] Label 'allow-guardrail-change' authorizes guardrail edits."
+              exit 0
+            fi
+            if [[ "${PR_ACTOR}" == "${REPO_OWNER}" && "${PR_BODY}" == *"Guardrail-Change:"* ]]; then
+              echo "[PR-HYGIENE OK] Repo owner provided Guardrail-Change justification."
+              exit 0
+            fi
+            echo "[PR-HYGIENE ERROR] Protected guardrail file(s) modified without authorization:" >&2
+            printf '  - %s\n' "${GUARDRAIL_TOUCHED[@]}" >&2
+            echo "Add label 'allow-guardrail-change' or (as repo owner) include 'Guardrail-Change: <reason>' in PR body." >&2
+            exit 1
+          fi
+          echo "[PR-HYGIENE OK] Zero secret files and no unauthorized guardrail edits."

@@ -68,7 +68,7 @@ bootstrap:
 	./scripts/bootstrap.sh
 
 install-hooks:
-	git config core.hooksPath .githooks && chmod +x .githooks/pre-commit && echo "[HOOKS OK] core.hooksPath set to .githooks"
+	git config core.hooksPath .githooks && chmod +x .githooks/pre-commit .githooks/pre-push && echo "[HOOKS OK] core.hooksPath set to .githooks (pre-commit + pre-push)"
 
 init-project:
 	./scripts/init-project.sh --project "$(PROJECT)" $(if $(API),--api "$(API)") $(if $(WORKER),--worker "$(WORKER)") $(if $(ML),--ml "$(ML)") $(if $(MIGRATOR),--migrator "$(MIGRATOR)") $(if $(UI),--ui "$(UI)") $(if $(DEMO),--demo "$(DEMO)")

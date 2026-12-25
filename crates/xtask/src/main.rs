@@ -227,6 +227,9 @@ enum TxAction {
     Begin {
         /// Transaction slug (`^[a-z0-9][a-z0-9_-]{0,31}$`).
         name: String,
+        /// Fetch `origin main` first and branch from `origin/main` when available.
+        #[arg(long)]
+        from_origin: bool,
     },
     /// List open worktree transactions and dirty file counts.
     Status,
@@ -240,7 +243,37 @@ enum TxAction {
         /// Skip policy-proxy and fast verification checks (use with care).
         #[arg(long)]
         skip_verify: bool,
+        /// Permit local merge into `main` (refused by default under strict PR-only rulesets).
+        #[arg(long)]
+        allow_local_main: bool,
     },
+    /// Verify, push `tx/<name>`, and open/update a GitHub pull request targeting `main`.
+    Pr {
+        /// Transaction slug.
+        name: String,
+        /// Conventional Commit pull request title.
+        #[arg(long)]
+        title: String,
+        /// Optional pull request body markdown.
+        #[arg(long)]
+        body: Option<String>,
+        /// Open pull request as draft.
+        #[arg(long)]
+        draft: bool,
+        /// Enable GitHub auto-merge (squash + delete branch).
+        #[arg(long)]
+        auto_merge: bool,
+        /// Skip policy-proxy and fast verification checks before pushing.
+        #[arg(long)]
+        skip_verify: bool,
+    },
+    /// Fetch `origin main` and rebase `tx/<name>` onto `origin/main`.
+    Sync {
+        /// Transaction slug.
+        name: String,
+    },
+    /// Remove orphaned, merged, or closed worktree transactions.
+    Gc,
     /// Abort and remove a transaction worktree and temporary branch.
     Abort {
         /// Transaction slug.
@@ -289,8 +322,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Tx { action } => match action {
-            TxAction::Begin { name } => {
-                let rec = tx::tx_begin(&root, &name)?;
+            TxAction::Begin { name, from_origin } => {
+                let rec = tx::tx_begin_with_origin(&root, &name, from_origin)?;
                 println!("{}", serde_json::to_string_pretty(&rec)?);
                 Ok(())
             }
@@ -303,9 +336,42 @@ fn main() -> Result<()> {
                 name,
                 message,
                 skip_verify,
+                allow_local_main,
             } => {
-                let sha = tx::tx_commit(&root, &name, &message, skip_verify)?;
+                let sha = tx::tx_commit(&root, &name, &message, skip_verify, allow_local_main)?;
                 println!("[TX COMMIT OK] Merged '{name}' ({sha})");
+                Ok(())
+            }
+            TxAction::Pr {
+                name,
+                title,
+                body,
+                draft,
+                auto_merge,
+                skip_verify,
+            } => {
+                let url = tx::tx_pr(
+                    &root,
+                    &name,
+                    &tx::TxPrOptions {
+                        title: &title,
+                        body: body.as_deref(),
+                        draft,
+                        auto_merge,
+                        skip_verify,
+                    },
+                )?;
+                println!("[TX PR OK] {url}");
+                Ok(())
+            }
+            TxAction::Sync { name } => {
+                let sha = tx::tx_sync(&root, &name)?;
+                println!("[TX SYNC OK] Rebased '{name}' onto origin/main ({sha})");
+                Ok(())
+            }
+            TxAction::Gc => {
+                let cleaned = tx::tx_gc(&root)?;
+                println!("{}", serde_json::to_string_pretty(&cleaned)?);
                 Ok(())
             }
             TxAction::Abort { name } => {
