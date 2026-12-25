@@ -181,22 +181,42 @@ impl OpenBaoClient {
     /// Check OpenBao `/v1/sys/health` readiness endpoint (accepts 200 active and 429 standby).
     pub async fn health(&self) -> AppResult<()> {
         self.ensure_transport_allowed()?;
-        let url = format!("{}/v1/sys/health", self.addr);
-        let resp = self
-            .http
-            .client()
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| AppError::Unavailable(format!("openbao health failed: {e}")))?;
-        let status = resp.status();
-        if status.is_success() || status.as_u16() == 429 {
-            Ok(())
-        } else {
-            Err(AppError::Unavailable(format!(
-                "openbao unhealthy: {status}"
-            )))
+        check_openbao_health(&self.http, &self.addr, self.require_tls).await
+    }
+}
+
+/// Probe OpenBao's unauthenticated `/v1/sys/health` endpoint without touching any secret token.
+pub async fn check_openbao_health(
+    http: &HttpClientPool,
+    openbao_addr: &str,
+    require_tls: bool,
+) -> AppResult<()> {
+    let base = openbao_addr.trim_end_matches('/');
+    let url = format!("{base}/v1/sys/health");
+    let parsed = app_pools::reqwest::Url::parse(&url)
+        .map_err(|e| AppError::Config(format!("invalid OPENBAO_ADDR url: {e}")))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" if !require_tls => {}
+        other => {
+            return Err(AppError::Config(format!(
+                "OpenBao health probe refuses insecure scheme '{other}' in production"
+            )));
         }
+    }
+    let resp = http
+        .client()
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| AppError::Unavailable(format!("openbao health failed: {e}")))?;
+    let status = resp.status();
+    if status.is_success() || status.as_u16() == 429 {
+        Ok(())
+    } else {
+        Err(AppError::Unavailable(format!(
+            "openbao unhealthy: {status}"
+        )))
     }
 }
 

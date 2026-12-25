@@ -25,7 +25,7 @@ use app_pools::{
     AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool, sea_orm::TransactionTrait,
 };
 use app_resilience::RateLimiter;
-use app_secrets::OpenBaoClient;
+use app_secrets::check_openbao_health;
 use app_storage::{BlobStore, LocalFsBlobStore};
 use app_webhooks::verify_webhook_signature;
 use axum::{
@@ -56,7 +56,7 @@ pub(crate) struct AppState {
     items: ItemRepository,
     pub(crate) cache: Arc<dyn CacheStore>,
     pub(crate) events: Arc<dyn EventPublisher>,
-    secrets: Arc<OpenBaoClient>,
+    http: HttpClientPool,
     notifier: Arc<dyn Notifier>,
     audit: Arc<dyn AuditStore>,
     jobs: JobEngine,
@@ -459,8 +459,7 @@ async fn main() -> anyhow::Result<()> {
     let db = DbPool::connect(&config).await?;
     let redis = RedisPool::connect(&config)?;
     let http = HttpClientPool::build(&config)?;
-    let secrets = Arc::new(OpenBaoClient::new(&config, http.clone()));
-    let notifier = build_notifier(&config, http);
+    let notifier = build_notifier(&config, http.clone());
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
     publisher.ensure_stream(&config.nats_stream_name).await?;
@@ -488,7 +487,7 @@ async fn main() -> anyhow::Result<()> {
         db,
         cache,
         events: Arc::new(publisher),
-        secrets,
+        http,
         notifier,
         audit,
         jobs,
@@ -548,7 +547,14 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
     let dep_timeout = std::time::Duration::from_secs(2);
     let db_fut = tokio::time::timeout(dep_timeout, state.db.ping());
     let redis_fut = tokio::time::timeout(dep_timeout, state.cache.ping());
-    let openbao_fut = tokio::time::timeout(dep_timeout, state.secrets.health());
+    let openbao_fut = tokio::time::timeout(
+        dep_timeout,
+        check_openbao_health(
+            &state.http,
+            &state.config.openbao_addr,
+            state.config.is_production(),
+        ),
+    );
     let (db_res, redis_res, openbao_res) = tokio::join!(db_fut, redis_fut, openbao_fut);
 
     let nats_ok = state.events.is_healthy();
