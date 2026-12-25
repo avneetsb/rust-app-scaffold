@@ -615,6 +615,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn compose_prod_hardens_resources_and_profiles() {
+        let root = workspace_root();
+        let src =
+            fs::read_to_string(root.join("compose.prod.yaml")).expect("read compose.prod.yaml");
+        assert!(
+            src.contains("limits:"),
+            "compose.prod.yaml must define container resource limits"
+        );
+        assert!(
+            src.contains("tailnet") && src.contains("public"),
+            "compose.prod.yaml must define both opt-in tailnet and public profiles"
+        );
+        assert!(
+            src.contains("APP_ENV: production"),
+            "compose.prod.yaml must enforce APP_ENV: production"
+        );
+        assert!(
+            !src.contains("scaffold-demo"),
+            "compose.prod.yaml must not reference throwaway scaffold-demo"
+        );
+
+        let env_example = fs::read_to_string(root.join(".env.example")).expect("read .env.example");
+        let bytes = src.as_bytes();
+        let mut i = 0;
+        let mut missing = Vec::new();
+        while i + 2 < bytes.len() {
+            if bytes[i] == b'$' && bytes[i + 1] == b'{' {
+                let mut j = i + 2;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > i + 2 {
+                    let var = String::from_utf8_lossy(&bytes[i + 2..j]).to_string();
+                    let pat = format!("{var}=");
+                    let present = env_example.lines().any(|l| {
+                        let t = l.trim();
+                        t.starts_with(&pat)
+                            || t.strip_prefix('#')
+                                .is_some_and(|c| c.trim().starts_with(&pat))
+                    });
+                    if !present && !missing.contains(&var) {
+                        missing.push(var);
+                    }
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            ".env.example is missing variables referenced by compose.prod.yaml: {}",
+            missing.join(", ")
+        );
+    }
+
+    #[test]
+    fn prod_caddyfile_enforces_hsts_and_forward_auth() {
+        let root = workspace_root();
+        let src = fs::read_to_string(root.join("infra/ingress/Caddyfile.prod"))
+            .expect("read Caddyfile.prod");
+        assert!(
+            src.contains("Strict-Transport-Security"),
+            "Caddyfile.prod must enforce HSTS"
+        );
+        assert!(
+            src.contains("forward_auth"),
+            "Caddyfile.prod must gate ops endpoints via forward_auth"
+        );
+        assert!(
+            !src.contains("/demo/"),
+            "Caddyfile.prod must not expose throwaway /demo/ routes"
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

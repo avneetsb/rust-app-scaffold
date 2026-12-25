@@ -3,8 +3,8 @@ COMPOSE := docker compose
 TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools
 FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
-.PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev down logs ps build \
-        fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore \
+.PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev up-prod-tailnet up-prod-public down logs ps build \
+        fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore restore-drill deploy-solo \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
         validate-spec generate mcp tx-status \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
@@ -18,6 +18,8 @@ help:
 	@echo "  make up-obs           Start stack + Prometheus/Grafana/Tempo/Alertmanager (--profile obs)"
 	@echo "  make up-llm           Start stack + optional local Ollama LLM (--profile llm)"
 	@echo "  make up-dev           Start stack with localhost inspection ports overlay"
+	@echo "  make up-prod-tailnet  Start hardened prod stack with private Tailscale HTTPS (--profile tailnet)"
+	@echo "  make up-prod-public   Start hardened prod stack with public Let's Encrypt TLS (--profile public)"
 	@echo "  make down             Stop stack (keeps persistent volumes)"
 	@echo "  make logs             Follow service logs"
 	@echo "  make ps               List container status"
@@ -37,6 +39,8 @@ help:
 	@echo "  make ui-check         Run UI typecheck, lint, and build inside node:22-alpine"
 	@echo "  make backup           Create DB + blob-storage backup archive under backups/"
 	@echo "  make restore          Restore DB + blob-storage archive (ARCHIVE=backups/...)"
+	@echo "  make restore-drill    Verify backup integrity in ephemeral tmpfs PostgreSQL"
+	@echo "  make deploy-solo      Zero-downtime deploy with snapshot, health gate & auto-rollback"
 	@echo "  make export-db        Export DB CSVs & pg_dump inside DB container"
 	@echo "  make remove-demo      Dry-run removal of throwaway Scaffold Demo (APPLY=1 to apply)"
 	@echo "  make fmt              Check Rust formatting inside tools container"
@@ -78,6 +82,12 @@ up-llm:
 
 up-dev:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up -d --build
+
+up-prod-tailnet:
+	$(COMPOSE) -f compose.yaml -f compose.prod.yaml --profile tailnet up -d --build
+
+up-prod-public:
+	$(COMPOSE) -f compose.yaml -f compose.prod.yaml --profile public up -d --build
 
 down:
 	$(COMPOSE) down
@@ -132,6 +142,12 @@ backup:
 
 restore:
 	./scripts/restore.sh "$(ARCHIVE)"
+
+restore-drill:
+	./scripts/restore-drill.sh "$(ARCHIVE)"
+
+deploy-solo:
+	./scripts/deploy-solo.sh $(ARGS)
 
 remove-demo:
 	./scripts/remove-demo.sh $(if $(filter 1 true yes,$(APPLY)),--apply,--dry-run)

@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # 1-Click Personal Backup: dumps PostgreSQL, blobs_data volume, and metadata into a compressed
-# archive under ./backups/. Optional AES-256 encryption when BACKUP_PASSPHRASE is set.
+# archive under ./backups/ (or $BACKUP_OUT_DIR). Supports optional AES-256 encryption via
+# BACKUP_PASSPHRASE, SHA-256 checksum manifest, and off-machine sync via containerized rclone.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
@@ -16,7 +17,7 @@ fi
 PROJ="${PROJECT_NAME:-rust-app-scaffold}"
 BLOBS_VOL="${PROJ}_blobs_data"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT_DIR="${ROOT_DIR}/backups"
+OUT_DIR="${BACKUP_OUT_DIR:-${ROOT_DIR}/backups}"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
@@ -47,10 +48,45 @@ cp -f .env.example "${WORK_DIR}/env.example"
 ARCHIVE="${OUT_DIR}/backup_${STAMP}.tar.gz"
 tar -czf "${ARCHIVE}" -C "${WORK_DIR}" .
 
+FINAL_ARCHIVE="${ARCHIVE}"
 if [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then
   openssl enc -aes-256-cbc -pbkdf2 -salt -in "${ARCHIVE}" -out "${ARCHIVE}.enc" -pass env:BACKUP_PASSPHRASE
   rm -f "${ARCHIVE}"
-  echo "[BACKUP OK] Encrypted backup written to ${ARCHIVE}.enc (db + blobs:${BLOBS_STATUS})"
+  FINAL_ARCHIVE="${ARCHIVE}.enc"
+  echo "[BACKUP OK] Encrypted backup written to ${FINAL_ARCHIVE} (db + blobs:${BLOBS_STATUS})"
 else
-  echo "[BACKUP OK] Backup written to ${ARCHIVE} (db + blobs:${BLOBS_STATUS})"
+  echo "[BACKUP OK] Backup written to ${FINAL_ARCHIVE} (db + blobs:${BLOBS_STATUS})"
+fi
+
+CHECKSUM_FILE="${FINAL_ARCHIVE}.sha256"
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$(dirname "${FINAL_ARCHIVE}")" && sha256sum "$(basename "${FINAL_ARCHIVE}")") > "${CHECKSUM_FILE}"
+else
+  (cd "$(dirname "${FINAL_ARCHIVE}")" && shasum -a 256 "$(basename "${FINAL_ARCHIVE}")") > "${CHECKSUM_FILE}"
+fi
+echo "[BACKUP OK] Checksum manifest written to ${CHECKSUM_FILE}"
+
+# Optional off-machine encrypted upload via containerized rclone.
+if [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]]; then
+  if [[ -z "${BACKUP_PASSPHRASE:-}" && "${BACKUP_ALLOW_UNENCRYPTED_REMOTE:-0}" != "1" ]]; then
+    echo "[BACKUP ERROR] Refusing off-machine upload without BACKUP_PASSPHRASE (set BACKUP_ALLOW_UNENCRYPTED_REMOTE=1 to override)." >&2
+    exit 1
+  fi
+  RCLONE_CFG="${BACKUP_RCLONE_CONFIG:-${HOME}/.config/rclone/rclone.conf}"
+  if [[ ! -f "${RCLONE_CFG}" ]]; then
+    echo "[BACKUP ERROR] rclone config not found at ${RCLONE_CFG}" >&2
+    exit 1
+  fi
+  echo "Uploading backup + checksum to remote '${BACKUP_RCLONE_REMOTE}' via rclone container..."
+  docker run --rm \
+    -v "${RCLONE_CFG}:/config/rclone/rclone.conf:ro" \
+    -v "${OUT_DIR}:/backups:ro" \
+    rclone/rclone:latest \
+    copy "/backups/$(basename "${FINAL_ARCHIVE}")" "${BACKUP_RCLONE_REMOTE}"
+  docker run --rm \
+    -v "${RCLONE_CFG}:/config/rclone/rclone.conf:ro" \
+    -v "${OUT_DIR}:/backups:ro" \
+    rclone/rclone:latest \
+    copy "/backups/$(basename "${CHECKSUM_FILE}")" "${BACKUP_RCLONE_REMOTE}"
+  echo "[BACKUP OK] Off-machine sync completed to ${BACKUP_RCLONE_REMOTE}"
 fi

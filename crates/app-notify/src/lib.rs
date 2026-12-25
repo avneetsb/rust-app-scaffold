@@ -1,6 +1,7 @@
 //! Personal notification port (`Notifier`) supporting `ntfy` push, HMAC-signed webhooks
 //! (Discord/Telegram/Slack/custom), and structured log/test adapters via `HttpClientPool`.
 
+use app_config::AppConfig;
 use app_core::{AppError, AppResult, SecretString};
 use app_pools::HttpClientPool;
 use async_trait::async_trait;
@@ -162,6 +163,27 @@ impl Notifier for RecordingNotifier {
     }
 }
 
+/// Build the configured personal [`Notifier`] from [`AppConfig`], falling back to
+/// [`RecordingNotifier`] when neither `NOTIFY_NTFY_URL` nor `NOTIFY_WEBHOOK_URL` is set.
+#[must_use]
+pub fn build_notifier(config: &AppConfig, http: HttpClientPool) -> Arc<dyn Notifier> {
+    if let Some(url) = config.notify_ntfy_url.as_deref()
+        && !url.trim().is_empty()
+    {
+        return Arc::new(NtfyNotifier::new(http, url.trim()));
+    }
+    if let Some(url) = config.notify_webhook_url.as_deref()
+        && !url.trim().is_empty()
+    {
+        return Arc::new(WebhookNotifier::new(
+            http,
+            url.trim(),
+            config.notify_webhook_secret.clone(),
+        ));
+    }
+    Arc::new(RecordingNotifier::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +201,30 @@ mod tests {
         let sig = WebhookNotifier::sign_body(&SecretString::new("top-secret"), b"hello")
             .expect("hmac signs");
         assert!(!sig.is_empty());
+    }
+
+    #[tokio::test]
+    async fn build_notifier_selects_expected_adapter() {
+        let mut cfg = AppConfig::from_env().expect("default config");
+        let http = HttpClientPool::build(&cfg).expect("http pool");
+
+        let fallback = build_notifier(&cfg, http.clone());
+        assert!(
+            fallback
+                .send(&Notification {
+                    title: "test".into(),
+                    message: "noop".into(),
+                    severity: NotifySeverity::Info,
+                })
+                .await
+                .is_ok()
+        );
+
+        cfg.notify_ntfy_url = Some("https://ntfy.sh/test-topic".to_string());
+        let _ntfy = build_notifier(&cfg, http.clone());
+
+        cfg.notify_ntfy_url = None;
+        cfg.notify_webhook_url = Some("https://example.invalid/hook".to_string());
+        let _webhook = build_notifier(&cfg, http);
     }
 }

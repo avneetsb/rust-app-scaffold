@@ -147,6 +147,17 @@ pub struct AppConfig {
     pub notify_webhook_url: Option<String>,
     /// Optional HMAC secret for signing outbound webhooks.
     pub notify_webhook_secret: Option<SecretString>,
+
+    /// Default LLM provider (`ollama`, `openai`, `openai_compatible`, `anthropic`, `memory`).
+    pub llm_provider: String,
+    /// Base URL for the configured LLM provider endpoint.
+    pub llm_base_url: String,
+    /// Default LLM model identifier.
+    pub llm_model: String,
+    /// Optional API key for cloud/authenticated LLM providers (redacted).
+    pub llm_api_key: Option<SecretString>,
+    /// Maximum LLM requests allowed per minute by the client-side rate limiter.
+    pub llm_rate_limit_rpm: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -214,6 +225,11 @@ struct DefaultConfig<'a> {
     notify_ntfy_url: Option<&'a str>,
     notify_webhook_url: Option<&'a str>,
     notify_webhook_secret: Option<&'a str>,
+    llm_provider: &'a str,
+    llm_base_url: &'a str,
+    llm_model: &'a str,
+    llm_api_key: Option<&'a str>,
+    llm_rate_limit_rpm: u32,
 }
 
 impl Default for DefaultConfig<'static> {
@@ -282,6 +298,11 @@ impl Default for DefaultConfig<'static> {
             notify_ntfy_url: None,
             notify_webhook_url: None,
             notify_webhook_secret: None,
+            llm_provider: "ollama",
+            llm_base_url: "http://ollama:11434",
+            llm_model: "qwen3:30b-a3b",
+            llm_api_key: None,
+            llm_rate_limit_rpm: 60,
         }
     }
 }
@@ -367,6 +388,16 @@ impl AppConfig {
         }
         if self.ml_embedding_dim == 0 {
             return Err(AppError::Config("ml_embedding_dim must be > 0".to_string()));
+        }
+        if self.llm_provider.trim().is_empty() || self.llm_base_url.trim().is_empty() {
+            return Err(AppError::Config(
+                "llm_provider and llm_base_url must be non-empty".to_string(),
+            ));
+        }
+        if self.llm_rate_limit_rpm == 0 {
+            return Err(AppError::Config(
+                "llm_rate_limit_rpm must be > 0".to_string(),
+            ));
         }
         if self.app_env == "production" {
             if self.openbao_token.expose() == "dev-root-token-change-in-prod" {

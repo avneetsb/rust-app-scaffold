@@ -212,6 +212,7 @@ dependencies = [
  "app-events",
  "app-http",
  "app-jobs",
+ "app-notify",
  "app-pools",
  "app-resilience",
  "app-secrets",
@@ -351,6 +352,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-llm"
+version = "0.1.0"
+dependencies = [
+ "app-config",
+ "app-core",
+ "app-pools",
+ "app-resilience",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "app-migrations"
 version = "0.1.0"
 dependencies = [
@@ -373,6 +389,7 @@ dependencies = [
 name = "app-notify"
 version = "0.1.0"
 dependencies = [
+ "app-config",
  "app-core",
  "app-pools",
  "async-trait",

@@ -50,6 +50,7 @@ jobs:
       - name: Validate Docker Compose Configs
         run: |
           docker compose -f compose.yaml -f compose.dev.yaml -f compose.tools.yaml -f compose.llm.yaml config --quiet
+          docker compose -f compose.yaml -f compose.prod.yaml --profile tailnet --profile public config --quiet
           docker compose -f compose.test.yaml config --quiet
 
       - name: Rust Format Check
@@ -104,7 +105,7 @@ jobs:
         run: |
           python3 -m pip install --quiet yamllint
           yamllint -c .yamllint.yml \
-            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml compose.test.yaml \
+            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml compose.test.yaml compose.prod.yaml \
             .github/workflows/*.yml \
             infra/observability/prometheus/*.yml \
             infra/observability/alertmanager/*.yml \

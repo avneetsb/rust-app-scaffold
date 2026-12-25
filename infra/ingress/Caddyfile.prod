@@ -1,0 +1,74 @@
+# Production Public Ingress Proxy (Caddy 2, Apache-2.0) — automatic Let's Encrypt TLS + HSTS.
+# Activated via `--profile public` with compose.prod.yaml (sets PUBLIC_DOMAIN + ACME_EMAIL).
+{
+	email {$ACME_EMAIL:admin@example.com}
+}
+
+{$PUBLIC_DOMAIN:localhost} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	handle /ml/* {
+		uri strip_prefix /ml
+		reverse_proxy ml-service:3001
+	}
+
+	handle /openapi/ml.json {
+		rewrite * /openapi.json
+		reverse_proxy ml-service:3001
+	}
+
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	handle /prometheus/* {
+		forward_auth api-gateway:3000 {
+			uri /api/v1/auth/me
+		}
+		uri strip_prefix /prometheus
+		reverse_proxy prometheus:9090
+	}
+
+	handle /alerts/* {
+		forward_auth api-gateway:3000 {
+			uri /api/v1/auth/me
+		}
+		uri strip_prefix /alerts
+		reverse_proxy alertmanager:9093
+	}
+
+	handle /api/* {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /openapi.json {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /healthz {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /readyz {
+		reverse_proxy api-gateway:3000
+	}
+
+	handle /metrics {
+		forward_auth api-gateway:3000 {
+			uri /api/v1/auth/me
+		}
+		reverse_proxy api-gateway:3000
+	}
+
+	handle {
+		reverse_proxy ui:8080
+	}
+}

@@ -21,7 +21,8 @@
 | `app-jobs` | Background & cron job engine | `JobStore` (`recover_stale_running`), `JobHandler`, `JobEngine`, `SeaOrmJobStore`, `InMemoryJobStore` |
 | `app-auth` | Single-owner auth (0 containers) | `AuthProvider`, `SingleOwnerAuth`, `AuthPrincipal`, `require_auth` (enforced on all `/api/*`) |
 | `app-storage` | Local-volume blob storage | `BlobStore`, `LocalFsBlobStore` (`blobs_data`), `InMemoryBlobStore` (S3 swap-ready) |
-| `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier` |
+| `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier`, `build_notifier` |
+| `app-llm` | Hexagonal LLM port | `LlmClient`, `OllamaLlmClient`, `OpenAiCompatibleLlmClient`, `AnthropicLlmClient`, `ResilientLlmClient`, `InMemoryLlmClient`, `build_llm_client` |
 | `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
 | `xtask` (`factory`) | Deterministic Software Factory CLI | `verify` (`--repair-hints`), `context` (AST v2), `tx`, `mcp`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
 | `arch-tests` | Executable fitness tests | Hexagonal DAG + SQL/observability/purity + `env_example_covers_all_app_config_fields` |
@@ -29,7 +30,7 @@
 
 ## Microservices (`services/*`)
 
-- `api-gateway` (`:3000`) — Auth login/logout/me (rate-limited), Items CRUD, `/api/v1/meta` (incl. `scaffold_demo`), `/healthz`, `/readyz`, `/metrics`, `/openapi.json`
+- `api-gateway` (`:3000`) — Auth login/logout/me (rate-limited, `X-API-Key` + `Authorization: ApiKey`), Items CRUD, Jobs, Blobs, `/api/v1/alerts/webhook` (Alertmanager -> `app-notify`), `/api/v1/meta` (incl. `scaffold_demo`), `/healthz`, `/readyz`, `/metrics`, `/openapi.json`
 - `event-worker` (`:9092`) — NATS JetStream consumer + DLQ routing (`event_worker_dlq_total`) + batched `WritePool<TelemetryRow>`
 - `ml-service` (`:3001`) — Authenticated `/api/v1/models`, `/api/v1/embed`, `/api/v1/similarity`, `/openapi.json`
 - `migrator` — One-shot SeaORM migration runner
@@ -42,6 +43,7 @@
 - **Lean default:** `ingress` (Caddy 2) · `egress` (Envoy 1.40) · `db` (PostgreSQL 17 + `pgvector`) · `redis` (Valkey 8) · `nats` (JetStream 2.15) · `openbao` (MPL-2.0)
 - **Opt-in `--profile obs` (`make up-obs`):** `prometheus` · `alertmanager` · `tempo` · `grafana`
 - **Opt-in `--profile llm` (`make up-llm`):** `ollama` (`compose.llm.yaml`)
+- **Production overlay (`compose.prod.yaml`):** resource limits, `read_only`, `APP_ENV=production`, opt-in `--profile tailnet` (`tailscale`) & `--profile public` (`ingress-public` + `Caddyfile.prod`)
 - **Tooling `--profile tools`:** `tools` (`compose.tools.yaml`)
 
 All long-running services include explicit `HEALTHCHECK`, log rotation (`json-file 10m × 3`), and Rust services enforce `cap_drop: [ALL]`, `no-new-privileges:true`, `stop_grace_period: 30s`, and `blobs_data` mount where needed.

@@ -11,6 +11,7 @@
 - [Migration](MIGRATION.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
 - [Observability, Tracing & Alerting](OBSERVABILITY.md)
+- [Production Single-Owner Operations](PRODUCTION_OPS.md)
 - [Background Jobs & Scheduler](JOBS_AND_SCHEDULER.md)
 - [Scaffold Demo Guide](SCAFFOLD_DEMO.md)
 - [Rust, UI, Docker & Secrets Standards](SECURITY_AND_SECRETS.md)

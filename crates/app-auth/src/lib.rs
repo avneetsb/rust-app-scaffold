@@ -247,27 +247,38 @@ pub async fn require_auth(
         return Ok(next.run(req).await);
     }
 
-    let principal =
-        if let Some(api_key) = req.headers().get("x-api-key").and_then(|v| v.to_str().ok()) {
-            auth.verify_api_key(api_key)?
-        } else if let Some(bearer) = req
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|h| h.strip_prefix("Bearer "))
-        {
-            auth.verify_session(bearer)?
-        } else if let Some(cookie_token) = extract_cookie(req.headers(), SESSION_COOKIE_NAME) {
-            validate_csrf_origin(req.method(), req.headers())?;
-            auth.verify_session(&cookie_token)?
-        } else {
-            return Err(ApiError::new(AppError::Unauthorized(
-                "missing credentials (cookie, Bearer token, or X-API-Key)".to_string(),
-            )));
-        };
+    let principal = if let Some(api_key) = extract_api_key_header(req.headers()) {
+        auth.verify_api_key(api_key)?
+    } else if let Some(bearer) = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+    {
+        auth.verify_session(bearer)?
+    } else if let Some(cookie_token) = extract_cookie(req.headers(), SESSION_COOKIE_NAME) {
+        validate_csrf_origin(req.method(), req.headers())?;
+        auth.verify_session(&cookie_token)?
+    } else {
+        return Err(ApiError::new(AppError::Unauthorized(
+            "missing credentials (cookie, Bearer token, or X-API-Key)".to_string(),
+        )));
+    };
 
     req.extensions_mut().insert(principal);
     Ok(next.run(req).await)
+}
+
+fn extract_api_key_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|h| h.strip_prefix("ApiKey "))
+        })
 }
 
 fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -342,5 +353,26 @@ mod tests {
         let auth = SingleOwnerAuth::from_config(&cfg);
         assert!(auth.verify_api_key("dev-owner-api-key-change-me").is_ok());
         assert!(auth.verify_api_key("wrong").is_err());
+    }
+
+    #[test]
+    fn extracts_api_key_from_x_api_key_and_authorization_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", HeaderValue::from_static("k-header"));
+        assert_eq!(extract_api_key_header(&headers), Some("k-header"));
+
+        let mut authz_headers = HeaderMap::new();
+        authz_headers.insert(
+            "authorization",
+            HeaderValue::from_static("ApiKey k-alertmanager"),
+        );
+        assert_eq!(
+            extract_api_key_header(&authz_headers),
+            Some("k-alertmanager")
+        );
+
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert("authorization", HeaderValue::from_static("Bearer tok"));
+        assert_eq!(extract_api_key_header(&bearer_headers), None);
     }
 }

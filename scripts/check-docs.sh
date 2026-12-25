@@ -96,6 +96,7 @@ MERMAID_REQUIRED = [
     "docs/API.md",
     "docs/CONFIGURATION.md",
     "docs/OBSERVABILITY.md",
+    "docs/PRODUCTION_OPS.md",
     "docs/JOBS_AND_SCHEDULER.md",
     "docs/SECURITY_AND_SECRETS.md",
     "docs/MIGRATION.md",

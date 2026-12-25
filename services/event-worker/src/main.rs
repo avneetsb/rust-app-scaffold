@@ -9,9 +9,7 @@ use app_http::render_metrics;
 use app_jobs::{
     JobContext, JobEngine, JobHandler, JobRegistry, JobSchedule, JobSpec, SeaOrmJobStore,
 };
-use app_notify::{
-    Notification, Notifier, NotifySeverity, NtfyNotifier, RecordingNotifier, WebhookNotifier,
-};
+use app_notify::{Notification, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, WritePool};
 use async_trait::async_trait;
 use axum::{Router, routing::get};
@@ -116,24 +114,6 @@ impl JobHandler for RefreshOlapViewsHandler {
             .await?;
         Ok(serde_json::json!({ "refreshed": "telemetry_hourly_summary" }))
     }
-}
-
-fn build_notifier(config: &AppConfig, http: HttpClientPool) -> Arc<dyn Notifier> {
-    if let Some(url) = config.notify_ntfy_url.as_deref()
-        && !url.trim().is_empty()
-    {
-        return Arc::new(NtfyNotifier::new(http, url.trim()));
-    }
-    if let Some(url) = config.notify_webhook_url.as_deref()
-        && !url.trim().is_empty()
-    {
-        return Arc::new(WebhookNotifier::new(
-            http,
-            url.trim(),
-            config.notify_webhook_secret.clone(),
-        ));
-    }
-    Arc::new(RecordingNotifier::default())
 }
 
 async fn ensure_system_jobs(jobs: &JobEngine) {

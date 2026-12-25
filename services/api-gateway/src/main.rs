@@ -10,6 +10,7 @@ use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metri
 use app_jobs::{
     JobEngine, JobRecord, JobRegistry, JobRunRecord, JobSchedule, JobSpec, SeaOrmJobStore,
 };
+use app_notify::{Notification, Notifier, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
 use app_resilience::RateLimiter;
 use app_secrets::{OpenBaoClient, hydrate_config_secrets};
@@ -44,6 +45,7 @@ pub(crate) struct AppState {
     pub(crate) cache: Arc<dyn CacheStore>,
     pub(crate) events: Arc<dyn EventPublisher>,
     secrets: OpenBaoClient,
+    notifier: Arc<dyn Notifier>,
     jobs: JobEngine,
     storage: LocalFsBlobStore,
     login_limiter: RateLimiter,
@@ -232,6 +234,31 @@ struct BlobListDto {
     keys: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+struct AlertmanagerAlert {
+    status: String,
+    #[serde(default)]
+    labels: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    annotations: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct AlertmanagerWebhookPayload {
+    status: String,
+    #[serde(default)]
+    receiver: Option<String>,
+    #[serde(default)]
+    alerts: Vec<AlertmanagerAlert>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AlertWebhookAckDto {
+    forwarded: usize,
+    failed: usize,
+    status: String,
+}
+
 fn resolve_service_name(config: &AppConfig) -> String {
     if config.service_name == "app" {
         config.api_gateway_name.clone()
@@ -273,6 +300,9 @@ struct AuthStatusDto {
         PutBlobRequest,
         BlobObjectDto,
         BlobListDto,
+        AlertmanagerAlert,
+        AlertmanagerWebhookPayload,
+        AlertWebhookAckDto,
         PlatformMetaDto,
         ServiceNamesDto,
         ErrorBody,
@@ -296,6 +326,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_job_runs))
         .routes(routes!(list_blobs, put_blob))
         .routes(routes!(get_blob, delete_blob))
+        .routes(routes!(receive_alertmanager_webhook))
     // FACTORY_ANCHOR:gateway_routes
 }
 
@@ -314,13 +345,14 @@ async fn main() -> anyhow::Result<()> {
     let db = DbPool::connect(&config).await?;
     let redis = RedisPool::connect(&config)?;
     let http = HttpClientPool::build(&config)?;
-    let secrets = OpenBaoClient::new(&config, http);
+    let secrets = OpenBaoClient::new(&config, http.clone());
     if config.openbao_hydrate
         && let Err(err) = hydrate_config_secrets(&mut config, &secrets).await
     {
         tracing::warn!(error = %err, "openbao secret hydration failed; continuing with env config");
     }
     let config = Arc::new(config);
+    let notifier = build_notifier(&config, http);
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
     publisher.ensure_stream(&config.nats_stream_name).await?;
@@ -339,6 +371,7 @@ async fn main() -> anyhow::Result<()> {
         cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
         events: Arc::new(publisher),
         secrets,
+        notifier,
         jobs,
         storage,
         login_limiter: RateLimiter::new(10, std::time::Duration::from_secs(60)),
@@ -881,4 +914,86 @@ async fn delete_blob(
         ))));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/alerts/webhook",
+    request_body = AlertmanagerWebhookPayload,
+    responses(
+        (status = 200, description = "Alertmanager batch processed and forwarded", body = AlertWebhookAckDto),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+async fn receive_alertmanager_webhook(
+    State(state): State<AppState>,
+    Json(payload): Json<AlertmanagerWebhookPayload>,
+) -> Result<Json<AlertWebhookAckDto>, ApiError> {
+    let mut forwarded = 0usize;
+    let mut failed = 0usize;
+    let receiver = payload.receiver.as_deref().unwrap_or("owner-notify");
+
+    for alert in &payload.alerts {
+        let name = alert
+            .labels
+            .get("alertname")
+            .map(String::as_str)
+            .unwrap_or("UnnamedAlert");
+        let service = alert
+            .labels
+            .get("service")
+            .or_else(|| alert.labels.get("job"))
+            .map(String::as_str)
+            .unwrap_or("platform");
+        let severity = match alert
+            .labels
+            .get("severity")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("critical") => NotifySeverity::Critical,
+            Some("warning") => NotifySeverity::Warning,
+            _ => NotifySeverity::Info,
+        };
+        let summary = alert
+            .annotations
+            .get("summary")
+            .or_else(|| alert.annotations.get("description"))
+            .cloned()
+            .unwrap_or_else(|| format!("alert status: {} (receiver: {receiver})", alert.status));
+        let notification = Notification {
+            title: format!("[{}] {name} ({service})", alert.status.to_ascii_uppercase()),
+            message: summary,
+            severity,
+        };
+        match state.notifier.send(&notification).await {
+            Ok(()) => forwarded += 1,
+            Err(err) => {
+                failed += 1;
+                tracing::warn!(
+                    alert = name,
+                    service,
+                    error = %err,
+                    "failed to forward alertmanager notification"
+                );
+            }
+        }
+    }
+
+    tracing::info!(
+        batch_status = %payload.status,
+        receiver,
+        forwarded,
+        failed,
+        "alertmanager webhook batch processed"
+    );
+    Ok(Json(AlertWebhookAckDto {
+        forwarded,
+        failed,
+        status: if failed == 0 {
+            "ok".to_string()
+        } else {
+            "partial".to_string()
+        },
+    }))
 }

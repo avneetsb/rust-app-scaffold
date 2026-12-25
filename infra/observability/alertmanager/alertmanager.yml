@@ -2,12 +2,20 @@ global:
   resolve_timeout: 1m
 
 route:
-  receiver: default-noop
+  receiver: owner-notify
   group_by: ["alertname", "service", "severity"]
   group_wait: 5s
   group_interval: 30s
   repeat_interval: 1h
 
 receivers:
-  # Default free OSS local receiver. Replace with Slack/Email/Mattermost/ntfy webhook in production.
-  - name: default-noop
+  # Forwards Alertmanager batches through api-gateway into the configured app-notify adapter
+  # (ntfy push, HMAC-signed webhook, or structured log fallback).
+  - name: owner-notify
+    webhook_configs:
+      - url: http://api-gateway:3000/api/v1/alerts/webhook
+        send_resolved: true
+        http_config:
+          authorization:
+            type: ApiKey
+            credentials_file: /tmp/alertmanager-api-key

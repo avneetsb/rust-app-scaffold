@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase 4 — Production Single-Owner Operations)
+- **Production Overlay & Dual Access Profiles:** Added `compose.prod.yaml` (`APP_ENV=production`, `restart: always`, CPU/memory `limits`, `read_only` + `tmpfs`), opt-in `--profile tailnet` (`infra/prod/tailscale-serve.json`), and opt-in `--profile public` (`infra/ingress/Caddyfile.prod` with Let's Encrypt TLS + HSTS + `forward_auth`).
+- **Hexagonal LLM Port (`crates/app-llm`):** Added `LlmClient` trait with `OllamaLlmClient`, `OpenAiCompatibleLlmClient`, `AnthropicLlmClient`, `ResilientLlmClient` (`RateLimiter` + `CircuitBreaker`), and `InMemoryLlmClient` strictly over `HttpClientPool` (`ollama` added to `no_proxy`).
+- **Alertmanager Forwarding:** Extracted shared `app_notify::build_notifier`, accepted `Authorization: ApiKey` in `app-auth::require_auth`, added `POST /api/v1/alerts/webhook` in `api-gateway`, and wired `infra/observability/alertmanager/alertmanager.yml` to forward alerts into `app-notify`.
+- **Backup, Restore Drill & Solo Deploy:** Enhanced `scripts/backup.sh` with `BACKUP_OUT_DIR`, `.sha256` manifests, and optional encrypted containerized `rclone` off-machine sync; added `scripts/restore-drill.sh` (ephemeral `tmpfs` Postgres verification) and `scripts/deploy-solo.sh` (pre-deploy snapshot, `:rollback` image tags, healthcheck gate, auto-rollback).
+- **Fitness Tests, CI & Docs:** Added `compose_prod_hardens_resources_and_profiles` and `prod_caddyfile_enforces_hsts_and_forward_auth` to `arch-tests` (22 total), validated `compose.prod.yaml` in `.github/workflows/ci.yml`, added `Makefile` targets (`up-prod-tailnet`, `up-prod-public`, `restore-drill`, `deploy-solo`), and added [docs/PRODUCTION_OPS.md](docs/PRODUCTION_OPS.md).
+
 ### Added (Phase 5 — Automated Quality, Property Tests, Ephemeral Integration & Benchmarks)
 - **Property-Based Tests (`proptest`):** Added `tests/props.rs` suites across `app-core`, `app-ml`, `app-storage`, and `app-resilience`.
 - **Ephemeral Real-Container Integration Stack:** Added `compose.test.yaml` (`tmpfs`-backed Postgres 17 + `pgvector`, Valkey 8, NATS JetStream), `crates/app-testkit/tests/integration_ephemeral.rs` (including `up -> down -> up` migration reversibility and mid-run cancel tx proof), and `scripts/run-integration-tests.sh` (`make test-integration`).
