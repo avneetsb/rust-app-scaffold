@@ -12,11 +12,15 @@ export type PlatformMeta = ApiComponents["schemas"]["PlatformMetaDto"];
 export type ItemDto = ApiComponents["schemas"]["ItemDto"];
 export type ItemPageDto = ApiComponents["schemas"]["ItemPageDto"];
 export type AuthStatus = ApiComponents["schemas"]["AuthStatusDto"];
+export type AuditEntryDto = ApiComponents["schemas"]["AuditEntryDto"];
+export type TrashRecordDto = ApiComponents["schemas"]["TrashRecordDto"];
+export type RestoreTrashResponse = ApiComponents["schemas"]["RestoreTrashResponse"];
 export type EmbedResponse = MlComponents["schemas"]["EmbedResponse"];
 export type SimilarityResponse = MlComponents["schemas"]["SimilarityResponse"];
 export type ModelsResponse = MlComponents["schemas"]["ModelsResponse"];
 export type StudioStatus = StudioComponents["schemas"]["StudioStatusDto"];
 export type BlueprintDto = StudioComponents["schemas"]["BlueprintDto"];
+export type SpecDraftResponse = StudioComponents["schemas"]["SpecDraftResponse"];
 export type SpecPreviewResponse = StudioComponents["schemas"]["SpecPreviewResponse"];
 export type SpecApplyResponse = StudioComponents["schemas"]["SpecApplyResponse"];
 export type TimeMachineDto = StudioComponents["schemas"]["TimeMachineDto"];
@@ -83,6 +87,24 @@ export const api = {
     requestJson<ItemDto>("/api/v1/items", { method: "POST", body: JSON.stringify(payload) }),
   deleteItem: (id: string) =>
     requestJson<void>(`/api/v1/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  exportItems: async (format: "csv" | "json" | "ndjson") => {
+    const res = await fetch(`/api/v1/items/export?format=${format}`, { credentials: "include" });
+    if (!res.ok) {
+      throw new Error(`Export failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("content-disposition") ?? "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] ?? `items.${format}`;
+    const exportedRows = Number(res.headers.get("x-exported-rows") ?? "0");
+    return { blob, filename, exportedRows };
+  },
+  listAudit: (limit = 25) => requestJson<AuditEntryDto[]>(`/api/v1/audit?limit=${limit}`),
+  listTrash: (limit = 25) => requestJson<TrashRecordDto[]>(`/api/v1/trash?limit=${limit}`),
+  restoreTrash: (id: string) =>
+    requestJson<RestoreTrashResponse>(`/api/v1/trash/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+    }),
   listModels: () => requestJson<ModelsResponse>("/ml/api/v1/models"),
   embed: (text: string, model?: string) =>
     requestJson<EmbedResponse>("/ml/api/v1/embed", {
@@ -124,6 +146,11 @@ export const api = {
   // DEMO_END
   studioStatus: () => requestJson<StudioStatus>("/studio-api/api/v1/studio/status"),
   studioBlueprints: () => requestJson<BlueprintDto[]>("/studio-api/api/v1/studio/blueprints"),
+  studioDraftSpec: (prompt: string) =>
+    requestJson<SpecDraftResponse>("/studio-api/api/v1/studio/specs/draft", {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    }),
   studioPreviewSpec: (yaml: string, layers: string[] = []) =>
     requestJson<SpecPreviewResponse>("/studio-api/api/v1/studio/specs/preview", {
       method: "POST",

@@ -84,6 +84,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/studio/specs/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["draft_spec"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/studio/specs/preview": {
         parameters: {
             query?: never;
@@ -308,6 +324,28 @@ export interface components {
             /** @description Files written or patched. */
             written_files: string[];
         };
+        /** @description Request body to draft a `FeatureSpec` YAML from a plain-English description. */
+        SpecDraftRequest: {
+            /** @description Plain-English description of the personal feature or entity to build. */
+            prompt: string;
+        };
+        /** @description Result of drafting a `FeatureSpec` YAML via `app-llm` or deterministic fallback. */
+        SpecDraftResponse: {
+            /** @description Validation errors (empty when `valid == true`). */
+            errors: string[];
+            /** @description Model name (or `"heuristic-v1"` when using deterministic fallback). */
+            model: string;
+            /** @description Provider name used to produce the draft (`ollama`, `openai`, `anthropic`, or `deterministic`). */
+            provider: string;
+            /** @description `true` when deterministic fallback produced the draft instead of a live LLM call. */
+            used_fallback: boolean;
+            /** @description Whether the returned YAML passed `parse_spec_yaml` and `validate_spec`. */
+            valid: boolean;
+            /** @description Non-fatal warnings explaining fallback or spec suggestions. */
+            warnings: string[];
+            /** @description Generated `FeatureSpec` YAML document. */
+            yaml: string;
+        };
         /** @description Request body to validate and dry-run compile a `FeatureSpec` YAML document. */
         SpecPreviewRequest: {
             /** @description Optional layer filter (`migration`, `db`, `api`, `job`, `ui`). */
@@ -510,6 +548,39 @@ export interface operations {
             };
             /** @description Workspace writes disabled */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    draft_spec: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpecDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Drafted FeatureSpec YAML from plain English */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpecDraftResponse"];
+                };
+            };
+            /** @description Empty prompt */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

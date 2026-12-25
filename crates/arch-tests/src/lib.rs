@@ -869,6 +869,76 @@ mod tests {
         );
     }
 
+    #[test]
+    fn justfile_and_makefile_core_targets_stay_in_parity() {
+        let root = workspace_root();
+        let make_src = fs::read_to_string(root.join("Makefile")).expect("read Makefile");
+        let just_src = fs::read_to_string(root.join("justfile")).expect("read justfile");
+        for target in [
+            "install-hooks",
+            "up-studio",
+            "up-ghcr",
+            "up-prod-tailnet",
+            "up-prod-public",
+            "cut-release",
+            "restore-drill",
+            "deploy-solo",
+            "check-migrations",
+            "new-app-instance",
+            "tx-status",
+            "tx-pr",
+            "tx-sync",
+            "tx-gc",
+        ] {
+            assert!(
+                make_src.contains(&format!("{target}:")),
+                "Makefile missing target '{target}'"
+            );
+            assert!(
+                just_src.contains(&format!("{target}:"))
+                    || just_src.contains(&format!("{target} ")),
+                "justfile missing target '{target}'"
+            );
+        }
+    }
+
+    #[test]
+    fn evals_suite_has_at_least_twenty_tasks_and_mcp_exposes_fourteen_tools() {
+        let root = workspace_root();
+        let evals_raw =
+            fs::read_to_string(root.join("evals/tasks.json")).expect("read evals/tasks.json");
+        let tasks: serde_json::Value =
+            serde_json::from_str(&evals_raw).expect("evals/tasks.json valid JSON");
+        let count = tasks.as_array().expect("tasks array").len();
+        assert!(
+            count >= 20,
+            "expected >= 20 eval tasks in evals/tasks.json, found {count}"
+        );
+
+        let mcp_src = fs::read_to_string(root.join("crates/xtask/src/mcp.rs")).expect("read mcp");
+        for tool in [
+            "factory_context",
+            "factory_verify",
+            "factory_validate_spec",
+            "factory_generate",
+            "factory_doctor",
+            "factory_pitfall_record",
+            "factory_tx_status",
+            "factory_check_migrations",
+            "factory_env_sync",
+            "factory_openapi_export",
+            "factory_policy_check",
+            "factory_tx_begin",
+            "factory_tx_pr",
+            "factory_tx_abort",
+        ] {
+            assert!(
+                mcp_src.contains(&format!("\"{tool}\"")),
+                "mcp.rs missing tool '{tool}'"
+            );
+        }
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

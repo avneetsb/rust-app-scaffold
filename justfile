@@ -10,7 +10,7 @@ bootstrap:
     ./scripts/bootstrap.sh
 
 install-hooks:
-    git config core.hooksPath .githooks && chmod +x .githooks/pre-commit && echo "[HOOKS OK] core.hooksPath set to .githooks"
+    git config core.hooksPath .githooks && chmod +x .githooks/pre-commit .githooks/pre-push && echo "[HOOKS OK] core.hooksPath set to .githooks (pre-commit + pre-push)"
 
 init-project project api="api-gateway" worker="event-worker" ml="ml-service" migrator="migrator" ui="ui" demo="scaffold-demo":
     ./scripts/init-project.sh --project "{{project}}" --api "{{api}}" --worker "{{worker}}" --ml "{{ml}}" --migrator "{{migrator}}" --ui "{{ui}}" --demo "{{demo}}"
@@ -26,6 +26,21 @@ up-llm:
 
 up-dev:
     docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+
+up-studio:
+    docker compose -f compose.yaml -f compose.studio.yaml --profile studio up -d --build
+
+up-ghcr:
+    docker compose -f compose.yaml -f compose.ghcr.yaml pull && docker compose -f compose.yaml -f compose.ghcr.yaml up -d --no-build
+
+up-prod-tailnet:
+    docker compose -f compose.yaml -f compose.prod.yaml --profile tailnet up -d --build
+
+up-prod-public:
+    docker compose -f compose.yaml -f compose.prod.yaml --profile public up -d --build
+
+cut-release version dry_run="false":
+    if [[ "{{dry_run}}" == "true" ]]; then ./scripts/cut-release.sh --version "{{version}}" --dry-run; else ./scripts/cut-release.sh --version "{{version}}"; fi
 
 down:
     docker compose down
@@ -77,6 +92,25 @@ mcp:
 tx-status:
     command -v cargo >/dev/null && cargo factory tx status || {{tools}} cargo factory tx status
 
+tx-pr name title auto_merge="false":
+    if [[ "{{auto_merge}}" == "true" ]]; then \
+      command -v cargo >/dev/null && cargo factory tx pr "{{name}}" --title "{{title}}" --auto-merge || {{tools}} cargo factory tx pr "{{name}}" --title "{{title}}" --auto-merge; \
+    else \
+      command -v cargo >/dev/null && cargo factory tx pr "{{name}}" --title "{{title}}" || {{tools}} cargo factory tx pr "{{name}}" --title "{{title}}"; \
+    fi
+
+tx-sync name:
+    command -v cargo >/dev/null && cargo factory tx sync "{{name}}" || {{tools}} cargo factory tx sync "{{name}}"
+
+tx-gc:
+    command -v cargo >/dev/null && cargo factory tx gc || {{tools}} cargo factory tx gc
+
+check-migrations:
+    command -v cargo >/dev/null && cargo factory check-migrations || {{tools}} cargo factory check-migrations
+
+new-app-instance *args:
+    ./scripts/new-app-instance.sh {{args}}
+
 refresh-context:
     ./scripts/refresh-context.sh
 
@@ -91,6 +125,12 @@ backup:
 
 restore archive:
     ./scripts/restore.sh "{{archive}}"
+
+restore-drill archive="":
+    ./scripts/restore-drill.sh "{{archive}}"
+
+deploy-solo *args:
+    ./scripts/deploy-solo.sh {{args}}
 
 remove-demo apply="false":
     if [[ "{{apply}}" == "true" ]]; then ./scripts/remove-demo.sh --apply; else ./scripts/remove-demo.sh --dry-run; fi

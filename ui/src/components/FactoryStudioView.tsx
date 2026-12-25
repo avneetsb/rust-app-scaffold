@@ -31,6 +31,7 @@ import {
   type IntegrationsDto,
   type SelfHealResponse,
   type SpecApplyResponse,
+  type SpecDraftResponse,
   type SpecPreviewResponse,
   type StudioStatus,
   type TimeMachineDto,
@@ -65,6 +66,8 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
 
   // Spec editor & compiler preview/apply state
   const [specYaml, setSpecYaml] = useState("");
+  const [draftPrompt, setDraftPrompt] = useState("");
+  const [draftMeta, setDraftMeta] = useState<SpecDraftResponse | null>(null);
   const [preview, setPreview] = useState<SpecPreviewResponse | null>(null);
   const [applyResult, setApplyResult] = useState<SpecApplyResponse | null>(null);
   const [healResult, setHealResult] = useState<SelfHealResponse | null>(null);
@@ -172,6 +175,26 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     await navigator.clipboard.writeText(cliSnippet);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleDraftSpec = async () => {
+    if (!draftPrompt.trim()) {
+      setActionError("Enter a plain-English description before drafting a spec.");
+      return;
+    }
+    setBusy(true);
+    setActionError(null);
+    setPreview(null);
+    setApplyResult(null);
+    try {
+      const drafted = await api.studioDraftSpec(draftPrompt.trim());
+      setDraftMeta(drafted);
+      setSpecYaml(drafted.yaml);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Draft spec failed");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handlePreview = async () => {
@@ -406,6 +429,41 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {studioOnline && (
+            <div className="space-y-2 rounded-lg border bg-muted/40 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="studio-draft-prompt" className="flex items-center gap-1.5 font-medium">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Plain-English AI Spec Drafter
+                </Label>
+                {draftMeta && (
+                  <Badge variant={draftMeta.used_fallback ? "warning" : "success"}>
+                    {draftMeta.provider} ({draftMeta.model})
+                    {draftMeta.used_fallback ? " · fallback" : ""}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id="studio-draft-prompt"
+                  value={draftPrompt}
+                  onChange={(e) => setDraftPrompt(e.target.value)}
+                  placeholder="e.g. Track recurring subscriptions with amount cents, renewal date, active flag, and nightly reminder"
+                />
+                <Button
+                  size="sm"
+                  onClick={() => void handleDraftSpec()}
+                  disabled={busy || !draftPrompt.trim()}
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> Draft Spec
+                </Button>
+              </div>
+              {draftMeta && draftMeta.warnings.length > 0 && (
+                <p className="text-xs text-muted-foreground">{draftMeta.warnings.join(" ")}</p>
+              )}
+            </div>
+          )}
+
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="studio-entity">Entity name (singular)</Label>

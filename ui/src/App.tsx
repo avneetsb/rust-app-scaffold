@@ -4,13 +4,16 @@ import {
   Box,
   Brain,
   Database,
+  Download,
   FileCode2,
+  History,
   Lock,
   LogOut,
   Moon,
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   // DEMO_BEGIN
   Sparkles,
   // DEMO_END
@@ -39,7 +42,15 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api, type EmbedResponse, type HealthStatus, type ItemDto, type PlatformMeta } from "@/lib/api";
+import {
+  api,
+  type AuditEntryDto,
+  type EmbedResponse,
+  type HealthStatus,
+  type ItemDto,
+  type PlatformMeta,
+  type TrashRecordDto,
+} from "@/lib/api";
 
 export function App() {
   const [dark, setDark] = useState<boolean>(() => {
@@ -57,6 +68,9 @@ export function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [items, setItems] = useState<ItemDto[]>([]);
   const [totalItems, setTotalItems] = useState(0);
+  const [auditLogs, setAuditLogs] = useState<AuditEntryDto[]>([]);
+  const [trashRecords, setTrashRecords] = useState<TrashRecordDto[]>([]);
+  const [exportNote, setExportNote] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -107,11 +121,13 @@ export function App() {
     }
 
     try {
-      const [mRes, hRes, listRes, modRes] = await Promise.allSettled([
+      const [mRes, hRes, listRes, modRes, auditRes, trashRes] = await Promise.allSettled([
         api.meta(),
         api.readyz(),
         api.listItems(1, 50),
         api.listModels(),
+        api.listAudit(25),
+        api.listTrash(25),
       ]);
       const warnings: string[] = [];
       if (mRes.status === "fulfilled") {
@@ -135,6 +151,12 @@ export function App() {
         setModels(modRes.value.models);
       } else {
         warnings.push("ml-service");
+      }
+      if (auditRes.status === "fulfilled") {
+        setAuditLogs(auditRes.value);
+      }
+      if (trashRes.status === "fulfilled") {
+        setTrashRecords(trashRes.value);
       }
       if (warnings.length > 0) {
         setError(`Degraded services (still signed in): ${warnings.join(", ")}`);
@@ -195,6 +217,35 @@ export function App() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create item");
+    }
+  };
+
+  const handleExportItems = async (format: "csv" | "json" | "ndjson") => {
+    setError(null);
+    setExportNote(null);
+    try {
+      const { blob, filename, exportedRows } = await api.exportItems(format);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportNote(`Exported ${exportedRows} row(s) as ${filename}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to export items");
+    }
+  };
+
+  const handleRestoreTrash = async (id: string) => {
+    setError(null);
+    try {
+      await api.restoreTrash(id);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to restore trashed item");
     }
   };
 
@@ -495,13 +546,39 @@ export function App() {
                     <CardTitle>Items ({filteredItems.length})</CardTitle>
                     <CardDescription>Backed by SeaORM repository + Valkey read-through cache.</CardDescription>
                   </div>
-                  <Input
-                    className="max-w-xs"
-                    placeholder="Filter items..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleExportItems("csv")}
+                    >
+                      <Download className="h-3.5 w-3.5" /> CSV
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleExportItems("json")}
+                    >
+                      <Download className="h-3.5 w-3.5" /> JSON
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleExportItems("ndjson")}
+                    >
+                      <Download className="h-3.5 w-3.5" /> NDJSON
+                    </Button>
+                    <Input
+                      className="max-w-xs"
+                      placeholder="Filter items..."
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </div>
                 </div>
+                {exportNote && (
+                  <p className="mt-2 text-xs text-muted-foreground">{exportNote}</p>
+                )}
               </CardHeader>
               <CardContent>
                 <Table>
@@ -541,6 +618,108 @@ export function App() {
                 </Table>
               </CardContent>
             </Card>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Trash2 className="h-4 w-4" />
+                    Trash Bin ({trashRecords.filter((t) => !t.restored_at).length})
+                  </CardTitle>
+                  <CardDescription>
+                    30-day soft-delete snapshots with one-click restore.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Entity</TableHead>
+                        <TableHead>Deleted</TableHead>
+                        <TableHead className="text-right">Action</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {trashRecords.map((rec) => (
+                        <TableRow key={rec.id}>
+                          <TableCell className="font-mono text-xs">
+                            {rec.entity_type}:{rec.entity_id.slice(0, 8)}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {new Date(rec.deleted_at).toLocaleString()}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {rec.restored_at ? (
+                              <Badge variant="secondary">Restored</Badge>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void handleRestoreTrash(rec.id)}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" /> Restore
+                              </Button>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {trashRecords.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={3} className="text-center text-muted-foreground">
+                            Trash bin is empty.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <History className="h-4 w-4" />
+                    Recent Audit Log ({auditLogs.length})
+                  </CardTitle>
+                  <CardDescription>
+                    Immutable log of item mutations and restores.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Action</TableHead>
+                        <TableHead>Entity</TableHead>
+                        <TableHead>Actor</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {auditLogs.map((entry) => (
+                        <TableRow key={entry.id}>
+                          <TableCell>
+                            <Badge variant="outline">{entry.action}</Badge>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {entry.entity_type}:{entry.entity_id.slice(0, 8)}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {entry.actor}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {auditLogs.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={3} className="text-center text-muted-foreground">
+                            No audit entries recorded yet.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </div>
           </TabsContent>
 
           <TabsContent value="ml" className="space-y-6">
@@ -609,6 +788,7 @@ export function App() {
                 )}
               </CardContent>
             </Card>
+
           </TabsContent>
 
           <TabsContent value="api" className="space-y-6">
@@ -644,6 +824,7 @@ export function App() {
                 )}
               </CardContent>
             </Card>
+
           </TabsContent>
 
           <TabsContent value="design">

@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase D — Software Factory v3)
+- **AST Context v3 & New Micro-Cards:** Upgraded `crates/xtask/src/context.rs` to preserve the `DECISION_LEDGER.md` header plus newest 12 rows, rank up to 5 direct `app-*` dependencies across all `src/**/*.rs` files, and route `.agent/cards/add-integration.md` and `.agent/cards/worktree-pr.md`.
+- **Verifier v3 & `check-all.sh` Parity:** Added `migrations` and `openapi_drift` checks plus 5 new repair hints (`DYN_COMPAT`, `TYPE_MISMATCH`, `MIGRATION_DESTRUCTIVE`, `OPENAPI_DRIFT`, `TOO_MANY_LINES`) to `crates/xtask/src/verify.rs` and added `cargo factory check-migrations` to `scripts/check-all.sh`.
+- **14-Tool MCP Server & Hardened `agent-loop.sh` v2:** Expanded `crates/xtask/src/mcp.rs` from 7 to 14 tools (`factory_check_migrations`, `factory_env_sync`, `factory_openapi_export`, `factory_policy_check`, `factory_tx_begin`, `factory_tx_pr`, `factory_tx_abort`) and upgraded `scripts/agent-loop.sh` with automatic protected-file revert, deterministic `RUSTFMT`/`ENV_SYNC` auto-fixers, and `--open-pr`/`--auto-merge`.
+- **Plain-English AI Spec Drafter:** Added `POST /api/v1/studio/specs/draft` in `services/factory-control` (`app-llm` with deterministic validated YAML fallback) and wired it into `FactoryStudioView.tsx`.
+- **UI Audit, Trash Restore & Export Controls:** Exposed `GET /api/v1/items/export` (CSV/JSON/NDJSON), `GET /api/v1/audit`, `GET /api/v1/trash`, and `POST /api/v1/trash/{id}/restore` in `ui/src/lib/api.ts` and the Items tab of `ui/src/App.tsx`.
+- **Parity, Evals, `arch-tests` & Action Upgrades:** Synced `Makefile` and `justfile` (`tx-pr`, `tx-sync`, `tx-gc`, `up-studio`, `up-ghcr`, `up-prod-*`, `cut-release`, `restore-drill`, `deploy-solo`, `check-migrations`, `new-app-instance`), expanded `evals/tasks.json` to 22 tasks, added 2 `arch-tests` (30 total), and bumped deprecated Node 20 GitHub Actions tags (`upload-sarif@v4`, `build-push-action@v7`, `setup-buildx-action@v4`, `setup-qemu-action@v4`).
+
 ### Added (Phase C — Strict GitHub Rulesets & Worktree/PR Governance)
 - **Declarative GitHub Rulesets:** Added `infra/github/main-ruleset.json` (PR-only, zero bypass actors, squash-only, linear history, strict `CI Gate` + `Dependency, Secret & Posture Audit` + `PR Hygiene & Guardrail Check`) and `infra/github/tag-ruleset.json` (immutable `refs/tags/v*`), plus idempotent `scripts/apply-branch-protection.sh`.
 - **Local Hooks & Hardened Policy Proxy:** Blocked direct commits on `main` in `.githooks/pre-commit`, added `.githooks/pre-push` (blocks pushes to `main`, validates branch prefixes, invokes `policy-proxy.sh`), hardened `scripts/policy-proxy.sh` (safe line reading, untracked file checks, expanded protected paths), and updated `make install-hooks`.
