@@ -6,12 +6,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 
 FROM chef AS builder
 ARG BIN_NAME
+ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY services ./services
 RUN --mount=type=cache,id=cargo-reg,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=cargo-target-${BIN_NAME},target=/app/target \
+    --mount=type=cache,id=cargo-target-${BIN_NAME}-${TARGETARCH},target=/app/target \
     cargo build --release --locked --bin "${BIN_NAME}" \
     && cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
 

@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-25
+
 ### Changed (Phase E — Complete Documentation, Agent Mirrors & GitHub Wiki Refresh)
 - **Root & Core Docs:** Refreshed `README.md` (23 workspace crates / 6 microservices, `Rust 1.100.1`, updated Mermaid architecture diagram), `docs/context/PROJECT_CONTEXT.md`, `docs/CI_CD_SETUP.md`, `docs/CONFIGURATION.md`, `docs/API.md`, `docs/TESTING.md`, `docs/USER_GUIDE.md`, `docs/USAGE.md`, `docs/TOOLS_AND_TECH_STACK.md`, and `docs/ROADMAP.md`.
 - **Agent Rules & Harnesses:** Synced `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.pi/rules.md`, `.codex/instructions.md`, `.antigravity/rules.md`, `.harnesses/mcp.json` (14 tools), and `.harnesses/{pi,deepseek,openhands}/*` with strict PR-only rulesets, `cargo factory tx`, Verifier v3, and `Guardrail-Change:` policy.
