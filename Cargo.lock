@@ -204,6 +204,7 @@ name = "api-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-audit",
  "app-auth",
  "app-cache",
  "app-config",
@@ -211,6 +212,7 @@ dependencies = [
  "app-db",
  "app-events",
  "app-http",
+ "app-io",
  "app-jobs",
  "app-notify",
  "app-pools",
@@ -218,6 +220,7 @@ dependencies = [
  "app-secrets",
  "app-storage",
  "app-telemetry",
+ "app-webhooks",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -229,6 +232,22 @@ dependencies = [
  "tracing",
  "utoipa",
  "utoipa-axum",
+ "uuid",
+]
+
+[[package]]
+name = "app-audit"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "app-pools",
+ "async-trait",
+ "chrono",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -331,6 +350,15 @@ dependencies = [
  "tracing",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "app-io"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -493,6 +521,25 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "app-webhooks"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "app-pools",
+ "app-resilience",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hmac 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "subtle",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

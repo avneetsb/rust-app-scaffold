@@ -98,6 +98,7 @@ MERMAID_REQUIRED = [
     "docs/OBSERVABILITY.md",
     "docs/PRODUCTION_OPS.md",
     "docs/FACTORY_STUDIO.md",
+    "docs/POWER_USER_TOOLKIT.md",
     "docs/JOBS_AND_SCHEDULER.md",
     "docs/SECURITY_AND_SECRETS.md",
     "docs/MIGRATION.md",

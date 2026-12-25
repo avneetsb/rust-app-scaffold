@@ -17,6 +17,9 @@ members = [
     "crates/app-storage",
     "crates/app-notify",
     "crates/app-llm",
+    "crates/app-io",
+    "crates/app-audit",
+    "crates/app-webhooks",
     "crates/app-resilience",
     "crates/app-testkit",
     "crates/arch-tests",
@@ -137,6 +140,9 @@ app-auth = { path = "crates/app-auth" }
 app-storage = { path = "crates/app-storage" }
 app-notify = { path = "crates/app-notify" }
 app-llm = { path = "crates/app-llm" }
+app-io = { path = "crates/app-io" }
+app-audit = { path = "crates/app-audit" }
+app-webhooks = { path = "crates/app-webhooks" }
 app-resilience = { path = "crates/app-resilience" }
 xtask = { path = "crates/xtask" }
 

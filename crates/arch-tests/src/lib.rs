@@ -738,6 +738,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pwa_manifest_and_service_worker_exist_and_bypass_api() {
+        let root = workspace_root();
+        let manifest_raw = fs::read_to_string(root.join("ui/public/manifest.webmanifest"))
+            .expect("read manifest.webmanifest");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&manifest_raw).expect("manifest must be valid JSON");
+        assert!(manifest.get("name").is_some());
+        let sw = fs::read_to_string(root.join("ui/public/sw.js")).expect("read sw.js");
+        assert!(
+            sw.contains("/api/"),
+            "service worker must explicitly bypass /api/ routes"
+        );
+        let html = fs::read_to_string(root.join("ui/index.html")).expect("read index.html");
+        assert!(
+            html.contains("manifest.webmanifest"),
+            "ui/index.html must link manifest.webmanifest"
+        );
+    }
+
+    #[test]
+    fn audit_migration_m0006_is_reversible_and_documented() {
+        let root = workspace_root();
+        let mig =
+            fs::read_to_string(root.join("crates/app-migrations/src/m0006_create_audit_logs.rs"))
+                .expect("read m0006");
+        assert!(mig.contains("async fn up(") && mig.contains("async fn down("));
+        let doc = fs::read_to_string(root.join("docs/MIGRATION.md")).expect("read MIGRATION.md");
+        assert!(
+            doc.contains("m0006"),
+            "docs/MIGRATION.md must document m0006"
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

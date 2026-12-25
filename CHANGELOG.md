@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase 6 — Solo Power-User Polish)
+- **Migration Safety Analyzer:** Added `cargo factory check-migrations` (`crates/xtask/src/migrations_lint.rs`) and CI gate flagging destructive SQL in `up()` while permitting reversible `DROP TABLE` in `down()`.
+- **Portable Data Bridge (`crates/app-io`):** Added RFC 4180 CSV, JSON, and NDJSON import/export helpers, Parquet/DuckDB column schema inference, and `GET /api/v1/items/export`.
+- **Immutable Audit Log & Trash Bin (`crates/app-audit` + `m0006`):** Added `audit_logs` + `trash_bin` migration (`m0006_create_audit_logs`), `AuditStore` (`SeaOrmAuditStore`, `InMemoryAuditStore`), item mutation auditing + 30-day soft-delete snapshots, `GET /api/v1/audit`, `GET /api/v1/trash`, and `POST /api/v1/trash/{id}/restore`.
+- **Signed Webhook Connectors (`crates/app-webhooks`):** Added constant-time replay-protected HMAC-SHA256 verification (`POST /api/v1/webhooks/verify`) and retrying circuit-broken `PooledWebhookDispatcher` over `HttpClientPool`.
+- **PWA Offline Shell & Multi-App Pack:** Added `manifest.webmanifest`, `icon.svg`, safe `/sw.js` (bypassing `/api/*` and ops routes), offline banner in `App.tsx`, `scripts/new-app-instance.sh`, 2 new `arch-tests` (26 total), and [docs/POWER_USER_TOOLKIT.md](docs/POWER_USER_TOOLKIT.md).
+
 ### Added (Phase 3 — Interactive Factory Studio & Self-Healing Control Plane)
 - **Shared Compiler Library (`crates/xtask/src/lib.rs`):** Exported `anchors`, `compiler`, and `spec` (with `parse_spec_yaml`) so CLI and control plane share one deterministic engine.
 - **`services/factory-control` (`--profile studio`):** Added opt-in localhost-only (`127.0.0.1:3099`) authenticated OpenAPI 3.1 control plane (strictly refused when `APP_ENV=production`, zero `docker.sock`) providing status, Blueprint Gallery, spec dry-run preview/apply (`FACTORY_ALLOW_WRITE` gated), pure-Rust Time Machine scanner, plain-English incidents, safe self-heal actions (`recover_stale_jobs`, `cancel_job`, `test_notification`, `test_llm`), and redacted integrations overview.

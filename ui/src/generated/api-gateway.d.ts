@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_audit_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -116,6 +132,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/items/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/{id}": {
         parameters: {
             query?: never;
@@ -196,6 +228,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_trash_entries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/trash/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["restore_trash_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["verify_inbound_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -218,6 +298,17 @@ export interface components {
             alerts?: components["schemas"]["AlertmanagerAlert"][];
             receiver?: string | null;
             status: string;
+        };
+        AuditEntryDto: {
+            action: string;
+            actor: string;
+            /** Format: date-time */
+            created_at: string;
+            entity_id: string;
+            entity_type: string;
+            /** Format: uuid */
+            id: string;
+            payload: unknown;
         };
         AuthStatusDto: {
             authenticated: boolean;
@@ -353,6 +444,13 @@ export interface components {
             content_base64: string;
             key: string;
         };
+        RestoreTrashResponse: {
+            restored: boolean;
+            /** Format: uuid */
+            restored_entity_id?: string | null;
+            /** Format: uuid */
+            trash_id: string;
+        };
         ServiceNamesDto: {
             api_gateway: string;
             event_worker: string;
@@ -360,6 +458,30 @@ export interface components {
             ml_service: string;
             scaffold_demo: string;
             ui: string;
+        };
+        TrashRecordDto: {
+            actor: string;
+            /** Format: date-time */
+            deleted_at: string;
+            entity_id: string;
+            entity_type: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            restored_at?: string | null;
+            snapshot: unknown;
+        };
+        WebhookVerifyDto: {
+            detail: string;
+            valid: boolean;
+        };
+        WebhookVerifyRequest: {
+            payload: string;
+            signature: string;
+            /** Format: int64 */
+            timestamp_secs: number;
         };
     };
     responses: never;
@@ -399,6 +521,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_audit_logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable audit log entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEntryDto"][];
                 };
             };
         };
@@ -649,6 +791,35 @@ export interface operations {
             };
         };
     };
+    export_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exported items in csv, json, or ndjson format */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": unknown;
+                };
+            };
+            /** @description Unsupported format */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     get_item: {
         parameters: {
             query?: never;
@@ -860,6 +1031,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlatformMetaDto"];
+                };
+            };
+        };
+    };
+    list_trash_entries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Soft-deleted records in trash bin */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashRecordDto"][];
+                };
+            };
+        };
+    };
+    restore_trash_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Trash entry UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Trash entry restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreTrashResponse"];
+                };
+            };
+            /** @description Trash entry not found or already restored */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    verify_inbound_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description HMAC-SHA256 signature verification outcome */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookVerifyDto"];
                 };
             };
         };

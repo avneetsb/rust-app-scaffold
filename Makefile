@@ -6,7 +6,7 @@ FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory
 .PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev up-studio up-prod-tailnet up-prod-public down logs ps build \
         fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore restore-drill deploy-solo \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
-        validate-spec generate mcp tx-status \
+        validate-spec generate mcp tx-status check-migrations new-app-instance \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
 
 help:
@@ -35,6 +35,8 @@ help:
 	@echo "  make generate         Compile FeatureSpec (SPEC=specs/...yaml APPLY=1)"
 	@echo "  make mcp              Run stdio MCP server (7 Software Factory tools)"
 	@echo "  make tx-status        List active Git worktree transactions"
+	@echo "  make check-migrations Analyze SeaORM migrations (up()) for destructive SQL"
+	@echo "  make new-app-instance Clone isolated app instance (ARGS='--name app2 --dest ../app2')"
 	@echo "  make refresh-context  Regenerate .context/repo-snapshot.md for agents"
 	@echo "  make visual-qa        Capture desktop & mobile UI screenshots via Playwright container"
 	@echo "  make ui-check         Run UI typecheck, lint, and build inside node:22-alpine"
@@ -134,6 +136,12 @@ mcp:
 
 tx-status:
 	$(FACTORY) tx status
+
+check-migrations:
+	$(FACTORY) check-migrations
+
+new-app-instance:
+	./scripts/new-app-instance.sh $(ARGS)
 
 refresh-context:
 	./scripts/refresh-context.sh

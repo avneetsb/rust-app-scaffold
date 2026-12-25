@@ -5,6 +5,7 @@
 
 mod context;
 mod mcp;
+mod migrations_lint;
 mod tx;
 mod verify;
 
@@ -80,6 +81,15 @@ enum Commands {
     },
     /// Run zero-dependency stdio MCP (JSON-RPC 2.0) server exposing 7 factory tools.
     Mcp,
+    /// Analyze SeaORM migrations (`up()`) for destructive SQL operations.
+    CheckMigrations {
+        /// Emit machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
+        /// Treat warnings as errors.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Create a reversible Git + DB safety snapshot before an agent runs a feature.
     Snapshot {
         /// Short label for the snapshot (default: timestamp).
@@ -305,6 +315,27 @@ fn main() -> Result<()> {
             }
         },
         Commands::Mcp => mcp::run_stdio_server(&root),
+        Commands::CheckMigrations { json, strict } => {
+            let report = migrations_lint::lint_migrations(&root)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "[CHECK-MIGRATIONS] scanned {} file(s): {} error(s), {} warning(s)",
+                    report.files_scanned, report.error_count, report.warning_count
+                );
+                for f in &report.findings {
+                    println!(
+                        "  [{:?}] {}:{} ({}) — {}",
+                        f.severity, f.file, f.line, f.rule, f.message
+                    );
+                }
+            }
+            if report.error_count > 0 || (strict && report.warning_count > 0) {
+                anyhow::bail!("migration safety check failed");
+            }
+            Ok(())
+        }
         Commands::Snapshot { label } => cmd_snapshot(&root, label.as_deref()),
         Commands::Undo { tag, apply } => cmd_undo(&root, tag.as_deref(), apply),
         Commands::Doctor => cmd_doctor(&root),

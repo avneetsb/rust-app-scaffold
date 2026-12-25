@@ -69,6 +69,9 @@ jobs:
       - name: Environment Template Sync Check
         run: cargo factory env-sync --check
 
+      - name: Migration Safety Check
+        run: cargo factory check-migrations
+
       - name: OpenAPI Contract Drift Check
         run: |
           cargo factory openapi-export

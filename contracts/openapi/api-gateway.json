@@ -47,6 +47,26 @@
         }
       }
     },
+    "/api/v1/audit": {
+      "get": {
+        "operationId": "list_audit_logs",
+        "responses": {
+          "200": {
+            "description": "Immutable audit log entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEntryDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "operationId": "login",
@@ -274,6 +294,29 @@
           },
           "400": {
             "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/items/export": {
+      "get": {
+        "operationId": "export_items",
+        "responses": {
+          "200": {
+            "description": "Exported items in csv, json, or ndjson format",
+            "content": {
+              "text/plain": {}
+            }
+          },
+          "400": {
+            "description": "Unsupported format",
             "content": {
               "application/json": {
                 "schema": {
@@ -526,6 +569,92 @@
           }
         }
       }
+    },
+    "/api/v1/trash": {
+      "get": {
+        "operationId": "list_trash_entries",
+        "responses": {
+          "200": {
+            "description": "Soft-deleted records in trash bin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TrashRecordDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/trash/{id}/restore": {
+      "post": {
+        "operationId": "restore_trash_entry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Trash entry UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Trash entry restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreTrashResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Trash entry not found or already restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/verify": {
+      "post": {
+        "operationId": "verify_inbound_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "HMAC-SHA256 signature verification outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookVerifyDto"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -601,6 +730,41 @@
           "status": {
             "type": "string"
           }
+        }
+      },
+      "AuditEntryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "actor",
+          "action",
+          "entity_type",
+          "entity_id",
+          "payload",
+          "created_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "entity_type": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payload": {}
         }
       },
       "AuthStatusDto": {
@@ -1037,6 +1201,29 @@
           }
         }
       },
+      "RestoreTrashResponse": {
+        "type": "object",
+        "required": [
+          "restored",
+          "trash_id"
+        ],
+        "properties": {
+          "restored": {
+            "type": "boolean"
+          },
+          "restored_entity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "trash_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ServiceNamesDto": {
         "type": "object",
         "required": [
@@ -1065,6 +1252,84 @@
           },
           "ui": {
             "type": "string"
+          }
+        }
+      },
+      "TrashRecordDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "entity_type",
+          "entity_id",
+          "actor",
+          "snapshot",
+          "deleted_at",
+          "expires_at"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "entity_type": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "restored_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "snapshot": {}
+        }
+      },
+      "WebhookVerifyDto": {
+        "type": "object",
+        "required": [
+          "valid",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebhookVerifyRequest": {
+        "type": "object",
+        "required": [
+          "timestamp_secs",
+          "signature",
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "timestamp_secs": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       }

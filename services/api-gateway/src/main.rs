@@ -1,5 +1,8 @@
 //! `api-gateway`: primary OpenAPI 3.1 REST microservice composing reusable `app-*` crates.
 
+use app_audit::{
+    AuditEntry, AuditStore, NewAuditEntry, NewTrashEntry, SeaOrmAuditStore, TrashRecord,
+};
 use app_auth::{AuthPrincipal, AuthProvider, SESSION_COOKIE_NAME, SingleOwnerAuth, require_auth};
 use app_cache::{CacheStore, PooledRedisCache, get_or_load_json, jittered_ttl, set_json};
 use app_config::AppConfig;
@@ -7,6 +10,7 @@ use app_core::{AppError, PageRequest, RequestContext, validate_non_empty};
 use app_db::ItemRepository;
 use app_events::{EventPublisher, JetStreamPublisher, publish_event, subjects};
 use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metrics};
+use app_io::{TabularFormat, export_records};
 use app_jobs::{
     JobEngine, JobRecord, JobRegistry, JobRunRecord, JobSchedule, JobSpec, SeaOrmJobStore,
 };
@@ -15,6 +19,7 @@ use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
 use app_resilience::RateLimiter;
 use app_secrets::{OpenBaoClient, hydrate_config_secrets};
 use app_storage::{BlobStore, LocalFsBlobStore};
+use app_webhooks::verify_webhook_signature;
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -46,6 +51,7 @@ pub(crate) struct AppState {
     pub(crate) events: Arc<dyn EventPublisher>,
     secrets: OpenBaoClient,
     notifier: Arc<dyn Notifier>,
+    audit: Arc<dyn AuditStore>,
     jobs: JobEngine,
     storage: LocalFsBlobStore,
     login_limiter: RateLimiter,
@@ -259,6 +265,95 @@ struct AlertWebhookAckDto {
     status: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    entity_type: Option<String>,
+    limit: Option<u64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AuditEntryDto {
+    id: Uuid,
+    actor: String,
+    action: String,
+    entity_type: String,
+    entity_id: String,
+    payload: serde_json::Value,
+    created_at: DateTime<Utc>,
+}
+
+impl From<AuditEntry> for AuditEntryDto {
+    fn from(a: AuditEntry) -> Self {
+        Self {
+            id: a.id,
+            actor: a.actor,
+            action: a.action,
+            entity_type: a.entity_type,
+            entity_id: a.entity_id,
+            payload: a.payload,
+            created_at: a.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TrashQuery {
+    include_restored: Option<bool>,
+    limit: Option<u64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct TrashRecordDto {
+    id: Uuid,
+    entity_type: String,
+    entity_id: String,
+    actor: String,
+    snapshot: serde_json::Value,
+    deleted_at: DateTime<Utc>,
+    restored_at: Option<DateTime<Utc>>,
+    expires_at: DateTime<Utc>,
+}
+
+impl From<TrashRecord> for TrashRecordDto {
+    fn from(t: TrashRecord) -> Self {
+        Self {
+            id: t.id,
+            entity_type: t.entity_type,
+            entity_id: t.entity_id,
+            actor: t.actor,
+            snapshot: t.snapshot,
+            deleted_at: t.deleted_at,
+            restored_at: t.restored_at,
+            expires_at: t.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct RestoreTrashResponse {
+    restored: bool,
+    trash_id: Uuid,
+    restored_entity_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportQuery {
+    format: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct WebhookVerifyRequest {
+    timestamp_secs: i64,
+    signature: String,
+    payload: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct WebhookVerifyDto {
+    valid: bool,
+    detail: String,
+}
+
 fn resolve_service_name(config: &AppConfig) -> String {
     if config.service_name == "app" {
         config.api_gateway_name.clone()
@@ -303,6 +398,11 @@ struct AuthStatusDto {
         AlertmanagerAlert,
         AlertmanagerWebhookPayload,
         AlertWebhookAckDto,
+        AuditEntryDto,
+        TrashRecordDto,
+        RestoreTrashResponse,
+        WebhookVerifyRequest,
+        WebhookVerifyDto,
         PlatformMetaDto,
         ServiceNamesDto,
         ErrorBody,
@@ -320,6 +420,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(me))
         .routes(routes!(platform_meta))
         .routes(routes!(list_items, create_item))
+        .routes(routes!(export_items))
         .routes(routes!(get_item, update_item, delete_item))
         .routes(routes!(list_jobs, create_job))
         .routes(routes!(cancel_job))
@@ -327,6 +428,10 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_blobs, put_blob))
         .routes(routes!(get_blob, delete_blob))
         .routes(routes!(receive_alertmanager_webhook))
+        .routes(routes!(list_audit_logs))
+        .routes(routes!(list_trash_entries))
+        .routes(routes!(restore_trash_entry))
+        .routes(routes!(verify_inbound_webhook))
     // FACTORY_ANCHOR:gateway_routes
 }
 
@@ -361,6 +466,7 @@ async fn main() -> anyhow::Result<()> {
     let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
     let jobs = JobEngine::new(job_store, Arc::new(JobRegistry::new()), async_pool.clone());
     let storage = LocalFsBlobStore::new(&config.storage_local_dir);
+    let audit: Arc<dyn AuditStore> = Arc::new(SeaOrmAuditStore::new(db.clone()));
 
     let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
     let state = AppState {
@@ -372,6 +478,7 @@ async fn main() -> anyhow::Result<()> {
         events: Arc::new(publisher),
         secrets,
         notifier,
+        audit,
         jobs,
         storage,
         login_limiter: RateLimiter::new(10, std::time::Duration::from_secs(60)),
@@ -614,6 +721,7 @@ async fn list_items(
 )]
 async fn create_item(
     State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Json(payload): Json<CreateItemRequest>,
 ) -> Result<(StatusCode, Json<ItemDto>), ApiError> {
     let ctx = RequestContext::new("api-gateway");
@@ -628,6 +736,20 @@ async fn create_item(
         .run_bounded(state.items.create(name, payload.description, metadata))
         .await??;
     let dto = ItemDto::from(model);
+
+    if let Err(err) = state
+        .audit
+        .append_audit(NewAuditEntry {
+            actor: principal.subject,
+            action: "item.created".to_string(),
+            entity_type: "item".to_string(),
+            entity_id: dto.id.to_string(),
+            payload: serde_json::json!({ "name": dto.name }),
+        })
+        .await
+    {
+        tracing::warn!(error = %err, item_id = %dto.id, "audit log failed on item create");
+    }
 
     if let Err(err) = set_json(
         state.cache.as_ref(),
@@ -698,6 +820,7 @@ async fn get_item(
 )]
 async fn update_item(
     State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<Uuid>,
     Json(payload): Json<CreateItemRequest>,
 ) -> Result<Json<ItemDto>, ApiError> {
@@ -716,6 +839,19 @@ async fn update_item(
     if let Err(err) = state.cache.del(&format!("item:{id}")).await {
         tracing::warn!(error = %err, item_id = %id, "cache invalidation failed after item update");
     }
+    if let Err(err) = state
+        .audit
+        .append_audit(NewAuditEntry {
+            actor: principal.subject,
+            action: "item.updated".to_string(),
+            entity_type: "item".to_string(),
+            entity_id: id.to_string(),
+            payload: serde_json::json!({ "name": dto.name }),
+        })
+        .await
+    {
+        tracing::warn!(error = %err, item_id = %id, "audit log failed on item update");
+    }
     Ok(Json(dto))
 }
 
@@ -727,8 +863,33 @@ async fn update_item(
 )]
 async fn delete_item(
     State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
+    let existing = state
+        .async_pool
+        .run_bounded(state.items.find_by_id(id))
+        .await??
+        .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
+    let snapshot = serde_json::json!({
+        "id": existing.id,
+        "name": existing.name,
+        "description": existing.description,
+        "metadata": existing.metadata,
+    });
+    if let Err(err) = state
+        .audit
+        .move_to_trash(NewTrashEntry {
+            entity_type: "item".to_string(),
+            entity_id: id.to_string(),
+            actor: principal.subject.clone(),
+            snapshot,
+            retention_days: 30,
+        })
+        .await
+    {
+        tracing::warn!(error = %err, item_id = %id, "trash snapshot failed before item delete");
+    }
     let removed = state
         .async_pool
         .run_bounded(state.items.delete(id))
@@ -740,6 +901,19 @@ async fn delete_item(
     }
     if let Err(err) = state.cache.del(&format!("item:{id}")).await {
         tracing::warn!(error = %err, item_id = %id, "cache invalidation failed after item deletion");
+    }
+    if let Err(err) = state
+        .audit
+        .append_audit(NewAuditEntry {
+            actor: principal.subject,
+            action: "item.deleted".to_string(),
+            entity_type: "item".to_string(),
+            entity_id: id.to_string(),
+            payload: serde_json::json!({ "name": existing.name }),
+        })
+        .await
+    {
+        tracing::warn!(error = %err, item_id = %id, "audit log failed on item delete");
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -996,4 +1170,160 @@ async fn receive_alertmanager_webhook(
             "partial".to_string()
         },
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/items/export",
+    responses(
+        (status = 200, description = "Exported items in csv, json, or ndjson format", content_type = "text/plain"),
+        (status = 400, description = "Unsupported format", body = ErrorBody)
+    )
+)]
+async fn export_items(
+    State(state): State<AppState>,
+    Query(q): Query<ExportQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let fmt = TabularFormat::parse(q.format.as_deref().unwrap_or("json"))?;
+    let page = state
+        .async_pool
+        .run_bounded(state.items.list(PageRequest {
+            page: 1,
+            per_page: 100,
+        }))
+        .await??;
+    let dtos: Vec<ItemDto> = page.items.into_iter().map(ItemDto::from).collect();
+    let body = export_records(fmt, &dtos)?;
+    let mut headers = HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(fmt.content_type()) {
+        headers.insert(axum::http::header::CONTENT_TYPE, val);
+    }
+    Ok((headers, body))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/audit",
+    responses((status = 200, description = "Immutable audit log entries", body = Vec<AuditEntryDto>))
+)]
+async fn list_audit_logs(
+    State(state): State<AppState>,
+    Query(q): Query<AuditQuery>,
+) -> Result<Json<Vec<AuditEntryDto>>, ApiError> {
+    let entries = state
+        .audit
+        .list_audit(q.limit.unwrap_or(100), q.entity_type.as_deref())
+        .await?;
+    Ok(Json(entries.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/trash",
+    responses((status = 200, description = "Soft-deleted records in trash bin", body = Vec<TrashRecordDto>))
+)]
+async fn list_trash_entries(
+    State(state): State<AppState>,
+    Query(q): Query<TrashQuery>,
+) -> Result<Json<Vec<TrashRecordDto>>, ApiError> {
+    let entries = state
+        .audit
+        .list_trash(q.limit.unwrap_or(100), q.include_restored.unwrap_or(false))
+        .await?;
+    Ok(Json(entries.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/trash/{id}/restore",
+    params(("id" = Uuid, Path, description = "Trash entry UUID")),
+    responses(
+        (status = 200, description = "Trash entry restored", body = RestoreTrashResponse),
+        (status = 404, description = "Trash entry not found or already restored", body = ErrorBody)
+    )
+)]
+async fn restore_trash_entry(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<RestoreTrashResponse>, ApiError> {
+    let entry = state
+        .audit
+        .restore_from_trash(id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("trash entry {id} not found or restored")))?;
+    let restored_entity_id = if entry.entity_type == "item" {
+        let name = entry
+            .snapshot
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("restored-item")
+            .to_string();
+        let description = entry
+            .snapshot
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let metadata = entry
+            .snapshot
+            .get("metadata")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let created = state
+            .async_pool
+            .run_bounded(state.items.create(name, description, metadata))
+            .await??;
+        let _ = state
+            .audit
+            .append_audit(NewAuditEntry {
+                actor: principal.subject,
+                action: "item.restored".to_string(),
+                entity_type: "item".to_string(),
+                entity_id: created.id.to_string(),
+                payload: serde_json::json!({ "trash_id": id }),
+            })
+            .await;
+        Some(created.id)
+    } else {
+        None
+    };
+    Ok(Json(RestoreTrashResponse {
+        restored: true,
+        trash_id: id,
+        restored_entity_id,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/webhooks/verify",
+    request_body = WebhookVerifyRequest,
+    responses((status = 200, description = "HMAC-SHA256 signature verification outcome", body = WebhookVerifyDto))
+)]
+async fn verify_inbound_webhook(
+    State(state): State<AppState>,
+    Json(req): Json<WebhookVerifyRequest>,
+) -> Json<WebhookVerifyDto> {
+    let secret = state
+        .config
+        .notify_webhook_secret
+        .as_ref()
+        .unwrap_or(&state.config.owner_api_key);
+    match verify_webhook_signature(
+        secret,
+        req.timestamp_secs,
+        &req.signature,
+        req.payload.as_bytes(),
+        300,
+    ) {
+        Ok(()) => Json(WebhookVerifyDto {
+            valid: true,
+            detail: "signature verified within 300s window".to_string(),
+        }),
+        Err(err) => Json(WebhookVerifyDto {
+            valid: false,
+            detail: err.public_message(),
+        }),
+    }
 }
