@@ -20,10 +20,10 @@ Tracking completed milestones and upcoming capabilities for the Solo Autonomous 
 - [x] Phase C: Strict zero-bypass GitHub Rulesets (`main-strict-pr-only` + `immutable-release-tags`), `.githooks/pre-commit` + `.githooks/pre-push`, hardened `policy-proxy.sh`, PR-native `tx pr/sync/gc`, `pr-hygiene.yml`.
 - [x] Phase D: Software Factory v3 (AST Context v3, Verifier v3, 14-tool MCP, `agent-loop.sh` v2, AI Spec Drafter, UI Audit/Trash/Export, `justfile` parity, 22 evals, 30 `arch-tests`, Node 24 GH Actions bumps).
 - [x] Phase E: Complete docs, `AGENTS.md` + 5 mirrors, `.harnesses/*`, and full GitHub Wiki refresh (10 wiki pages synced via `wiki-sync.yml`).
+- [x] Phase F: Tightened `.github/dependabot.yml`, applied safe patch bumps (`deadpool-redis`, `sha2`), upgraded `release.yml` to native multi-arch (`ubuntu-latest` + `ubuntu-24.04-arm`) split-build/merge with dual semver tags (`1.0.0` + `v1.0.0`), and prepared immutable `v1.0.0` release.
 
 ## Upcoming (Post-`v1.0.0`)
 
-- [ ] Phase F: Dependabot grouping tightening, triage of open PRs, immutable `v1.0.0` release & live GHCR pull verification.
 - [ ] Optional `pg_duckdb` container image profile for in-DB columnar OLAP and direct Parquet export.
 - [ ] OpenBao AppRole automated auth + dynamic database credential lease rotation.
 - [ ] Full Burn tensor training & inference pipeline example (`app-ml --features burn`).
