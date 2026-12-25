@@ -14,6 +14,7 @@
 		reverse_proxy ml-service:3001
 	}
 
+	# DEMO_BEGIN
 	handle /demo/* {
 		uri strip_prefix /demo
 		reverse_proxy scaffold-demo:3002
@@ -23,17 +24,24 @@
 		rewrite * /openapi.json
 		reverse_proxy scaffold-demo:3002
 	}
+	# DEMO_END
 
 	handle /grafana* {
 		reverse_proxy grafana:3000
 	}
 
 	handle /prometheus/* {
+		forward_auth api-gateway:3000 {
+			uri /api/v1/auth/me
+		}
 		uri strip_prefix /prometheus
 		reverse_proxy prometheus:9090
 	}
 
 	handle /alerts/* {
+		forward_auth api-gateway:3000 {
+			uri /api/v1/auth/me
+		}
 		uri strip_prefix /alerts
 		reverse_proxy alertmanager:9093
 	}
@@ -60,6 +68,9 @@
 	}
 
 	handle /metrics {
+		forward_auth api-gateway:3000 {
+			uri /api/v1/auth/me
+		}
 		reverse_proxy api-gateway:3000
 	}
 

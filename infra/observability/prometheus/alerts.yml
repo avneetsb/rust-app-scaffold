@@ -37,6 +37,7 @@ groups:
           summary: "High p95 latency on {{ $labels.service }}"
           description: "p95 HTTP latency exceeded 500ms for 2 minutes."
 
+      # DEMO_BEGIN
       - alert: ScaffoldDemoAlertTriggered
         expr: scaffold_demo_alert_active == 1
         for: 5s
@@ -46,6 +47,7 @@ groups:
         annotations:
           summary: "Scaffold Demo provisional alert fired"
           description: "Triggered via POST /demo/api/v1/demo/alert to verify Prometheus -> Alertmanager pipeline."
+      # DEMO_END
 
       - alert: ProvisionalDemoHeartbeat
         expr: vector(1)

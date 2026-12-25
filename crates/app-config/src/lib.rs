@@ -123,14 +123,22 @@ pub struct AppConfig {
 
     /// Single-owner auth username.
     pub owner_username: String,
-    /// Single-owner auth password (redacted; hydrate from OpenBao in production).
+    /// Single-owner auth password (redacted; dev convenience — prefer `OWNER_PASSWORD_HASH` in prod).
     pub owner_password: SecretString,
+    /// Optional Argon2id PHC password hash (`OWNER_PASSWORD_HASH`); takes precedence over `owner_password`.
+    pub owner_password_hash: Option<SecretString>,
     /// Personal API key accepted via `X-API-Key` header (redacted).
     pub owner_api_key: SecretString,
     /// HMAC signing secret for session tokens (redacted).
     pub auth_signing_key: SecretString,
+    /// Monotonic session version; bump to revoke all active browser sessions immediately.
+    pub auth_session_version: u32,
     /// Session token TTL in seconds.
     pub auth_session_ttl_secs: u64,
+    /// Whether services hydrate runtime secrets from OpenBao KVv2 on startup.
+    pub openbao_hydrate: bool,
+    /// Retention horizon (days) for monthly `telemetry_events` partitions.
+    pub telemetry_retention_days: u32,
     /// Local directory for `app-storage` blob files (backed by Docker volume).
     pub storage_local_dir: String,
     /// Optional `ntfy` push topic URL (e.g. `https://ntfy.sh/my-private-topic`).
@@ -195,9 +203,13 @@ struct DefaultConfig<'a> {
     ml_service_url: &'a str,
     owner_username: &'a str,
     owner_password: &'a str,
+    owner_password_hash: Option<&'a str>,
     owner_api_key: &'a str,
     auth_signing_key: &'a str,
+    auth_session_version: u32,
     auth_session_ttl_secs: u64,
+    openbao_hydrate: bool,
+    telemetry_retention_days: u32,
     storage_local_dir: &'a str,
     notify_ntfy_url: Option<&'a str>,
     notify_webhook_url: Option<&'a str>,
@@ -259,9 +271,13 @@ impl Default for DefaultConfig<'static> {
             ml_service_url: "http://ml-service:3001",
             owner_username: "owner",
             owner_password: "change-me-owner-pass",
+            owner_password_hash: None,
             owner_api_key: "dev-owner-api-key-change-me",
             auth_signing_key: "dev-auth-signing-key-change-in-prod",
+            auth_session_version: 1,
             auth_session_ttl_secs: 86_400,
+            openbao_hydrate: false,
+            telemetry_retention_days: 90,
             storage_local_dir: "/data/blobs",
             notify_ntfy_url: None,
             notify_webhook_url: None,
@@ -358,9 +374,13 @@ impl AppConfig {
                     "production environment requires a non-default OPENBAO_TOKEN".to_string(),
                 ));
             }
-            if self.owner_password.expose() == "change-me-owner-pass" {
+            let has_valid_hash = self
+                .owner_password_hash
+                .as_ref()
+                .is_some_and(|h| h.expose().starts_with("$argon2id$"));
+            if !has_valid_hash && self.owner_password.expose() == "change-me-owner-pass" {
                 return Err(AppError::Config(
-                    "production environment requires a non-default OWNER_PASSWORD".to_string(),
+                    "production environment requires a valid Argon2id OWNER_PASSWORD_HASH or non-default OWNER_PASSWORD".to_string(),
                 ));
             }
             if self.owner_api_key.expose() == "dev-owner-api-key-change-me" {

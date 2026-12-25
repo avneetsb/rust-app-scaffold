@@ -47,6 +47,9 @@ done
 for dir in services/*; do
   [[ -d "${dir}" ]] || continue
   name="$(basename "${dir}")"
+  if [[ "${name}" == "scaffold-demo" && ! -d "services/scaffold-demo" ]]; then
+    continue
+  fi
   if ! grep -q "${name}" "${CTX}"; then
     fail "Service '${name}' is not documented in ${CTX}"
   fi

@@ -36,9 +36,9 @@ An architecture test (`env_example_covers_all_app_config_fields` in `crates/arch
 | **Naming** | `PROJECT_NAME`, `API_GATEWAY_NAME`, `EVENT_WORKER_NAME`, `ML_SERVICE_NAME`, `MIGRATOR_NAME`, `UI_NAME`, `SCAFFOLD_DEMO_NAME` | Propagates to Docker, logs, OpenAPI & UI |
 | **Network** | `INGRESS_HTTP_PORT`, `INGRESS_HTTPS_PORT`, `API_GATEWAY_BIND`, `ML_SERVICE_BIND`, `SCAFFOLD_DEMO_BIND`, `HTTP_EGRESS_PROXY_URL` | Internal services stay on `internal: true` |
 | **Data & Pools** | `DATABASE_URL`, `DB_POOL_*`, `REDIS_URL`, `REDIS_POOL_*`, `NATS_URL`, `NATS_POOL_SIZE`, `WRITE_POOL_*`, `ASYNC_POOL_MAX_CONCURRENCY` | All enforced by `crates/app-pools` |
-| **Auth & Secrets** | `OPENBAO_ADDR`, `OPENBAO_TOKEN`, `OWNER_USERNAME`, `OWNER_PASSWORD`, `OWNER_API_KEY`, `AUTH_SIGNING_KEY`, `AUTH_SESSION_TTL_SECS` | Production rejects all 5 default dev values |
-| **Storage & Notify** | `STORAGE_LOCAL_DIR`, `NOTIFY_NTFY_URL`, `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | `blobs_data` mounted at `/data/blobs` |
-| **Observability** | `OTEL_EXPORTER_OTLP_ENDPOINT` (empty in lean mode), `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `APP_LOG_*` | Enabled automatically by `make up-obs` |
+| **Auth & Secrets** | `OPENBAO_ADDR`, `OPENBAO_TOKEN`, `OPENBAO_HYDRATE`, `OWNER_USERNAME`, `OWNER_PASSWORD` / `OWNER_PASSWORD_HASH`, `OWNER_API_KEY`, `AUTH_SIGNING_KEY`, `AUTH_SESSION_VERSION`, `AUTH_SESSION_TTL_SECS` | Production prefers Argon2id `OWNER_PASSWORD_HASH` (via `cargo factory hash-password`) & rejects default dev values |
+| **Storage & Notify** | `STORAGE_LOCAL_DIR`, `NOTIFY_NTFY_URL`, `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | `blobs_data` mounted at `/data/blobs`; Envoy supports HTTPS `CONNECT` allowlist |
+| **Observability** | `OTEL_EXPORTER_OTLP_ENDPOINT` (empty in lean mode), `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `GRAFANA_ANONYMOUS_ENABLED`, `TELEMETRY_RETENTION_DAYS`, `APP_LOG_*` | Anonymous Grafana disabled by default; ops routes gated via Caddy `forward_auth` |
 
 ## Startup Validation Invariants
 

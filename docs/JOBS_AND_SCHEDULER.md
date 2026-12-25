@@ -25,7 +25,9 @@ stateDiagram-v2
 - **Domain:** `JobSpec`, `JobRecord`, `JobRunRecord`, `JobStatus`, `JobSchedule` (`once`, `interval`, `cron`).
 - **Ports:** `JobStore` (persistence incl. `recover_stale_running`) and `JobHandler` (business logic).
 - **Adapters:** `SeaOrmJobStore` (PostgreSQL via `app_pools::DbPool` using `FOR UPDATE SKIP LOCKED` safe multi-worker claiming) and `InMemoryJobStore` (fast unit tests).
-- **Engine:** `JobEngine::spawn_scheduler(poll_interval, max_batch, stale_timeout, shutdown_rx)` executes jobs via `app_pools::AsyncTaskPool`, performs **startup + periodic stale `running` recovery** (every 30 ticks), applies exponential backoff (`2^attempt` seconds, capped at 300s), supports cooperative cancellation (`ctx.is_cancelled()`), reports progress (`ctx.report_progress(pct, msg)`), emits OpenTelemetry spans (`job.execute`), and stops cleanly on `watch` shutdown signal.
+- **Engine:** `JobEngine::spawn_scheduler(poll_interval, max_batch, stale_timeout, shutdown_rx)` executes jobs via `app_pools::AsyncTaskPool` with permit-bounded claiming, `JoinSet` tracking, **graceful in-flight drain (25s timeout)**, **startup + periodic stale `running` recovery** (every 30 ticks), exponential backoff (`2^attempt` seconds, capped at 300s), transactional live cancellation checks (`SELECT cancel_requested FOR UPDATE` inside `tx`), progress reporting (`ctx.report_progress(pct, msg)`), OpenTelemetry spans (`job.execute`), and Prometheus metrics.
+- **Production Runtime (`event-worker`):** Runs the production scheduler even if `scaffold-demo` is removed, pre-seeding `sys.ensure_partitions` (creates current + next 2 monthly `telemetry_events_YYYY_MM` partitions) and `sys.refresh_olap_views` (`REFRESH MATERIALIZED VIEW CONCURRENTLY telemetry_hourly_summary`).
+- **Production API (`api-gateway`):** `GET/POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel`, `GET /api/v1/jobs/{id}/runs`.
 
 ## Database Tables (`m0005_create_jobs_tables.rs`)
 

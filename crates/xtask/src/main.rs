@@ -31,9 +31,18 @@ enum Commands {
         /// Maximum error lines emitted per failed check.
         #[arg(long, default_value_t = 10)]
         max_errors: usize,
+        /// Fast inner-loop mode (skips benches and cargo-deny).
+        #[arg(long)]
+        fast: bool,
         /// Also verify containerized UI (typecheck + lint).
         #[arg(long)]
         ui: bool,
+    },
+    /// Generate an Argon2id PHC password hash for `OWNER_PASSWORD_HASH`.
+    HashPassword {
+        /// Plaintext password to hash.
+        #[arg(long)]
+        password: String,
     },
     /// Assemble a token-budgeted Context Pack (<4k tokens) for small/local LLMs.
     Context {
@@ -134,8 +143,14 @@ fn main() -> Result<()> {
         Commands::Verify {
             json,
             max_errors,
+            fast,
             ui,
-        } => cmd_verify(&root, json, max_errors, ui),
+        } => cmd_verify(&root, json, max_errors, fast, ui),
+        Commands::HashPassword { password } => {
+            let hash = app_auth::hash_password(&password)?;
+            println!("{hash}");
+            Ok(())
+        }
         Commands::Context {
             task,
             focus,
@@ -221,6 +236,8 @@ fn extract_actionable_lines(raw: &str, max_errors: usize) -> Vec<String> {
                 || l.starts_with("--> ")
                 || l.contains("[ARCH ERROR]")
                 || l.contains("[DOCS ERROR]")
+                || l.contains("[DOCS-FRESHNESS ERROR]")
+                || l.contains("[ENV-SYNC DRIFT]")
                 || l.contains("[LIFECYCLE ERROR]")
                 || l.contains("FAILED")
                 || l.starts_with("Diff in ")
@@ -243,7 +260,13 @@ fn extract_actionable_lines(raw: &str, max_errors: usize) -> Vec<String> {
     picked
 }
 
-fn cmd_verify(root: &Path, json_out: bool, max_errors: usize, include_ui: bool) -> Result<()> {
+fn cmd_verify(
+    root: &Path,
+    json_out: bool,
+    max_errors: usize,
+    fast: bool,
+    include_ui: bool,
+) -> Result<()> {
     let mut checks = vec![
         run_check(
             root,
@@ -255,9 +278,23 @@ fn cmd_verify(root: &Path, json_out: bool, max_errors: usize, include_ui: bool) 
         run_check(root, "docs", "./scripts/check-docs.sh", &[], max_errors),
         run_check(
             root,
+            "docs_fresh",
+            "./scripts/check-docs-freshness.sh",
+            &[],
+            max_errors,
+        ),
+        run_check(
+            root,
             "lifecycle",
             "./scripts/check-lifecycle.sh",
             &[],
+            max_errors,
+        ),
+        run_check(
+            root,
+            "env_sync",
+            "cargo",
+            &["factory", "env-sync", "--check"],
             max_errors,
         ),
         run_check(
@@ -290,6 +327,16 @@ fn cmd_verify(root: &Path, json_out: bool, max_errors: usize, include_ui: bool) 
             max_errors,
         ),
     ];
+
+    if !fast {
+        checks.push(run_check(
+            root,
+            "benches",
+            "cargo",
+            &["check", "--workspace", "--benches"],
+            max_errors,
+        ));
+    }
 
     if include_ui {
         let ui_dir = root.join("ui");
@@ -452,16 +499,22 @@ fn cmd_snapshot(root: &Path, label: Option<&str>) -> Result<()> {
         anyhow::bail!("git tag '{tag}' failed");
     }
 
-    // Best-effort DB dump when Docker DB container is running
-    let dump_path = snap_dir.join(format!("{tag}.sql"));
+    // Best-effort DB dump when Docker DB container is running (uses container env vars).
+    let dump_path = snap_dir.join(format!("{tag}.dump"));
     let db_out = Command::new("docker")
         .args([
-            "compose", "exec", "-T", "db", "pg_dump", "-U", "app", "appdb",
+            "compose",
+            "exec",
+            "-T",
+            "db",
+            "sh",
+            "-c",
+            "pg_dump -U \"$POSTGRES_USER\" -Fc \"$POSTGRES_DB\"",
         ])
         .current_dir(root)
         .output();
     match db_out {
-        Ok(o) if o.status.success() => {
+        Ok(o) if o.status.success() && !o.stdout.is_empty() => {
             fs::write(&dump_path, o.stdout)?;
             println!(
                 "[SNAPSHOT OK] Git tag `{tag}` + DB dump `{}`",
@@ -469,7 +522,7 @@ fn cmd_snapshot(root: &Path, label: Option<&str>) -> Result<()> {
             );
         }
         _ => {
-            println!("[SNAPSHOT OK] Git tag `{tag}` (DB container not running; skipped SQL dump)");
+            println!("[SNAPSHOT OK] Git tag `{tag}` (DB container not running; skipped DB dump)");
         }
     }
     Ok(())
@@ -496,8 +549,12 @@ fn cmd_undo(root: &Path, tag: Option<&str>, apply: bool) -> Result<()> {
         }
     };
 
+    let dump_path = root.join(".snapshots").join(format!("{target_tag}.dump"));
     if !apply {
         println!("[DRY-RUN] Would reset workspace to snapshot tag `{target_tag}`.");
+        if dump_path.exists() {
+            println!("[DRY-RUN] Would restore DB dump `{}`.", dump_path.display());
+        }
         println!("Run `cargo factory undo --tag {target_tag} --apply` to execute.");
         return Ok(());
     }
@@ -508,6 +565,32 @@ fn cmd_undo(root: &Path, tag: Option<&str>, apply: bool) -> Result<()> {
         .status()?;
     if !status.success() {
         anyhow::bail!("git reset --hard {target_tag} failed");
+    }
+    if dump_path.exists() {
+        let dump_bytes = fs::read(&dump_path)?;
+        let mut child = Command::new("docker")
+            .args([
+                "compose",
+                "exec",
+                "-T",
+                "db",
+                "sh",
+                "-c",
+                "pg_restore -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --clean --if-exists",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .current_dir(root)
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin.write_all(&dump_bytes)?;
+        }
+        let restore_status = child.wait()?;
+        if !restore_status.success() {
+            eprintln!("[UNDO WARN] DB restore exited with {restore_status}");
+        } else {
+            println!("[UNDO OK] Restored DB from `{}`.", dump_path.display());
+        }
     }
     println!("[UNDO OK] Restored git working tree to `{target_tag}`.");
     Ok(())
@@ -682,8 +765,38 @@ fn to_pascal(snake: &str) -> String {
         .collect()
 }
 
+fn validate_snake_ident(raw: &str, label: &str) -> Result<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 48 {
+        anyhow::bail!("{label} '{s}' must be 1..=48 characters");
+    }
+    let mut chars = s.chars();
+    let first = chars.next().unwrap_or('_');
+    if !first.is_ascii_lowercase()
+        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        anyhow::bail!("{label} '{s}' must match ^[a-z][a-z0-9_]*$");
+    }
+    Ok(s.to_string())
+}
+
+fn pluralize(singular: &str) -> String {
+    if singular.ends_with('y')
+        && !singular.ends_with("ay")
+        && !singular.ends_with("ey")
+        && !singular.ends_with("oy")
+    {
+        format!("{}ies", &singular[..singular.len() - 1])
+    } else if singular.ends_with('s') || singular.ends_with('x') {
+        format!("{singular}es")
+    } else {
+        format!("{singular}s")
+    }
+}
+
 fn cmd_scaffold_job(root: &Path, name: &str, dry_run: bool) -> Result<()> {
-    let pascal = to_pascal(name);
+    let name = validate_snake_ident(name, "job name")?;
+    let pascal = to_pascal(&name);
     let code = format!(
         r#"//! Generated JobHandler for `{name}`. Fill only inside FACTORY_FILL markers.
 
@@ -722,17 +835,21 @@ impl JobHandler for {pascal}Handler {{
         println!("[DRY-RUN] Would write {}:\n{code}", dest.display());
     } else {
         fs::write(&dest, code)?;
-        println!("[SCAFFOLD OK] Created {}", dest.display());
+        println!(
+            "[SCAFFOLD OK] Created {} — add `pub mod job_{name};` and register `{pascal}Handler`",
+            dest.display()
+        );
     }
     Ok(())
 }
 
 fn cmd_scaffold_entity(root: &Path, name: &str, fields: &str, dry_run: bool) -> Result<()> {
-    let table = format!("{name}s");
+    let name = validate_snake_ident(name, "entity name")?;
+    let table = pluralize(&name);
     let mut cols = Vec::new();
     for spec in fields.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let mut parts = spec.splitn(2, ':');
-        let col = parts.next().unwrap_or("value").trim();
+        let col = validate_snake_ident(parts.next().unwrap_or("value"), "column name")?;
         let ty = parts.next().unwrap_or("string").trim();
         let sql_ty = match ty {
             "text" => "TEXT NOT NULL DEFAULT ''",
@@ -751,7 +868,8 @@ fn cmd_scaffold_entity(root: &Path, name: &str, fields: &str, dry_run: bool) -> 
         .filter(|e| e.file_name().to_string_lossy().starts_with('m'))
         .count()
         + 1;
-    let file_name = format!("m{next_num:04}_create_{table}.rs");
+    let mod_stem = format!("m{next_num:04}_create_{table}");
+    let file_name = format!("{mod_stem}.rs");
     let code = format!(
         r##"use sea_orm_migration::prelude::*;
 
@@ -795,8 +913,22 @@ impl MigrationTrait for Migration {{
         println!("[DRY-RUN] Would write {}:\n{code}", dest.display());
     } else {
         fs::write(&dest, code)?;
+        // Auto-register module in crates/app-migrations/src/lib.rs so arch-tests stay green.
+        let lib_path = mig_dir.join("lib.rs");
+        let mut lib_src = fs::read_to_string(&lib_path)?;
+        if !lib_src.contains(&format!("mod {mod_stem};")) {
+            lib_src = lib_src.replace(
+                "/// Root workspace migrator",
+                &format!("mod {mod_stem};\n\n/// Root workspace migrator"),
+            );
+            lib_src = lib_src.replace(
+                "        ]\n    }",
+                &format!("            Box::new({mod_stem}::Migration),\n        ]\n    }}"),
+            );
+            fs::write(&lib_path, lib_src)?;
+        }
         println!(
-            "[SCAFFOLD OK] Created {} — register it in crates/app-migrations/src/lib.rs",
+            "[SCAFFOLD OK] Created {} and registered in crates/app-migrations/src/lib.rs",
             dest.display()
         );
     }

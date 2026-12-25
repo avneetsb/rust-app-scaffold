@@ -24,7 +24,7 @@ export PROMPT_FILE="${WORK_DIR}/.eval-prompt.md"
 cargo factory context --task "${PROMPT}" --focus "${FOCUS}" --budget 4000 > "${PROMPT_FILE}"
 
 START_TS="$(date +%s)"
-eval "${AGENT_CMD}"
+bash -c "${AGENT_CMD}"
 END_TS="$(date +%s)"
 
 ./scripts/policy-proxy.sh

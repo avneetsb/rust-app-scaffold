@@ -46,12 +46,14 @@ CI verifies zero contract drift via `git diff --exit-code contracts/openapi/`.
 
 ## Core Endpoints
 
-- **Auth (`api-gateway`):** `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`
-- **Metadata (`api-gateway`):** `GET /api/v1/meta` (returns `project_name`, `service_name`, and all `services` including `scaffold_demo`)
-- **Items (`api-gateway`):** `GET/POST /api/v1/items`, `GET/DELETE /api/v1/items/{id}`
-- **ML (`ml-service`):** `GET /api/v1/models`, `POST /api/v1/embed`, `POST /api/v1/similarity`
-- **Scaffold Demo (`scaffold-demo`):** `POST /api/v1/demo/run-e2e` (7 checks incl. `local-blob-storage`), `GET/POST /api/v1/demo/alert`, `GET/POST /api/v1/demo/jobs`, `POST /api/v1/demo/jobs/{id}/cancel`, `GET /api/v1/demo/jobs/{id}/runs`
-- **Probes (Unauthenticated):** `GET /healthz`, `GET /readyz`, `GET /metrics`, `GET /openapi.json`
+- **Auth (`api-gateway`):** `POST /api/v1/auth/login` (Argon2id/SHA-256 `ct_eq`, rate-limited by `(ip, username)` with HTTP `429` + `Retry-After`, `; Secure` in prod), `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`
+- **Metadata (`api-gateway`):** `GET /api/v1/meta` (returns `project_name`, `service_name`, and all `services`)
+- **Items (`api-gateway`):** `GET/POST /api/v1/items`, `GET/PUT/DELETE /api/v1/items/{id}` (cached with `get_or_load_json` + jittered TTL)
+- **Jobs (`api-gateway` + `event-worker`):** `GET/POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel`, `GET /api/v1/jobs/{id}/runs`
+- **Blobs (`api-gateway`):** `GET/POST /api/v1/blobs` (base64, max 1 MiB JSON), `GET/DELETE /api/v1/blobs/{key}`
+- **ML (`ml-service`):** `GET /api/v1/models`, `POST /api/v1/embed` (defaults to `config.ml_model_default`), `POST /api/v1/similarity`
+- **Scaffold Demo (`scaffold-demo`):** `POST /api/v1/demo/run-e2e` (7 checks incl. `local-blob-storage`), `GET/POST /api/v1/demo/alert`, `GET/POST /api/v1/demo/jobs`, `POST /demo/api/v1/demo/jobs/{id}/cancel`, `GET /api/v1/demo/jobs/{id}/runs`
+- **Probes:** Public `GET /healthz`, `GET /readyz`, `GET /openapi*.json`; authenticated (`forward_auth`) `GET /metrics`, `/prometheus/*`, `/alerts/*`
 
 ## Standard Error Envelope
 

@@ -177,9 +177,82 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Pure-Rust Burn (`NdArray` backend) tensor-backed embedder enabled with `--features burn`.
+#[cfg(feature = "burn")]
+#[derive(Debug, Clone)]
+pub struct BurnLinearEmbedder {
+    name: String,
+    dim: usize,
+}
+
+#[cfg(feature = "burn")]
+impl BurnLinearEmbedder {
+    /// Construct a Burn tensor-backed embedder producing `dim`-dimensional unit vectors.
+    #[must_use]
+    pub fn new(name: impl Into<String>, dim: usize) -> Self {
+        Self {
+            name: name.into(),
+            dim: dim.max(1),
+        }
+    }
+}
+
+#[cfg(feature = "burn")]
+impl Embedder for BurnLinearEmbedder {
+    fn model_name(&self) -> &str {
+        &self.name
+    }
+
+    fn dimension(&self) -> usize {
+        self.dim
+    }
+
+    fn embed(&self, input: &str) -> AppResult<Vec<f32>> {
+        use burn::tensor::{Device, Tensor};
+
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation(
+                "ml input text cannot be empty".to_string(),
+            ));
+        }
+
+        let mut features = vec![0.0_f32; self.dim];
+        for token in trimmed.split_whitespace() {
+            let h = fnv1a_64(token.to_ascii_lowercase().as_bytes());
+            let idx = (h as usize) % self.dim;
+            features[idx] += if (h >> 63) == 0 { 1.0 } else { -1.0 };
+        }
+
+        let device = Device::default();
+        let t = Tensor::<1>::from_floats(features.as_slice(), &device);
+        let norm: f32 = t.clone().powf_scalar(2.0).sum().sqrt().into_scalar();
+        let normalized = if norm > f32::EPSILON {
+            t.div_scalar(norm)
+        } else {
+            t
+        };
+        let data = normalized.into_data();
+        data.try_to_vec::<f32>()
+            .map_err(|e| AppError::Ml(format!("burn tensor conversion failed: {e:?}")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "burn")]
+    #[test]
+    fn burn_linear_embedder_produces_normalized_vector() {
+        let embedder = BurnLinearEmbedder::new("burn-ndarray-v1", 16);
+        let v = embedder
+            .embed("rust burn tensor embedding")
+            .expect("burn embed succeeds");
+        assert_eq!(v.len(), 16);
+        let sim = cosine_similarity(&v, &v).expect("cosine ok");
+        assert!((sim - 1.0).abs() < 1e-4);
+    }
 
     #[test]
     fn baseline_embedder_is_deterministic_and_normalized() {

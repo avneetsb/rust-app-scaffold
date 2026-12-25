@@ -125,6 +125,29 @@ impl ItemRepository {
         })
     }
 
+    /// Update an existing item by primary key, returning `None` if absent.
+    pub async fn update(
+        &self,
+        id: Uuid,
+        name: String,
+        description: String,
+        metadata: serde_json::Value,
+    ) -> AppResult<Option<item::Model>> {
+        let Some(existing) = self.find_by_id(id).await? else {
+            return Ok(None);
+        };
+        let mut active: item::ActiveModel = existing.into();
+        active.name = Set(name);
+        active.description = Set(description);
+        active.metadata = Set(metadata);
+        active.updated_at = Set(Utc::now());
+        active
+            .update(self.db.conn())
+            .await
+            .map(Some)
+            .map_err(|e| AppError::Database(format!("update item failed: {e}")))
+    }
+
     /// Delete an item by primary key, returning whether a row was removed.
     pub async fn delete(&self, id: Uuid) -> AppResult<bool> {
         let res = item::Entity::delete_many()
@@ -170,6 +193,69 @@ pub async fn insert_telemetry_batch(db: &DbPool, rows: &[TelemetryRow]) -> AppRe
         .await
         .map_err(|e| AppError::Database(format!("commit telemetry tx failed: {e}")))?;
     Ok(inserted)
+}
+
+/// Similarity search hit returned from `pgvector` HNSW cosine distance queries.
+#[derive(Debug, Clone, Serialize, Deserialize, sea_orm::FromQueryResult)]
+pub struct SimilarItemRow {
+    /// Matching item UUID.
+    pub item_id: Uuid,
+    /// Model name associated with the stored embedding.
+    pub model: String,
+    /// Cosine similarity (`1.0 - cosine_distance`).
+    pub similarity: f64,
+}
+
+/// Repository facade for `pgvector` embeddings stored in `public.item_embeddings`.
+#[derive(Clone)]
+pub struct ItemEmbeddingRepository {
+    db: DbPool,
+}
+
+impl ItemEmbeddingRepository {
+    /// Build a repository backed by [`DbPool`].
+    #[must_use]
+    pub fn new(db: DbPool) -> Self {
+        Self { db }
+    }
+
+    /// Insert or update an item's embedding vector.
+    pub async fn upsert(&self, item_id: Uuid, model: &str, embedding: &[f32]) -> AppResult<()> {
+        let lit = format_vector_literal(embedding);
+        let backend = self.db.conn().get_database_backend();
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            "INSERT INTO item_embeddings (item_id, model, embedding, created_at) VALUES ($1, $2, $3::vector, NOW()) ON CONFLICT (item_id) DO UPDATE SET model = EXCLUDED.model, embedding = EXCLUDED.embedding",
+            [item_id.into(), model.to_string().into(), lit.into()],
+        );
+        self.db
+            .conn()
+            .execute_raw(stmt)
+            .await
+            .map_err(|e| AppError::Database(format!("upsert embedding failed: {e}")))?;
+        Ok(())
+    }
+
+    /// Find the top `limit` (bounded `1..=100`) most similar items by cosine distance (`<=>`).
+    pub async fn search_similar(
+        &self,
+        model: &str,
+        query_embedding: &[f32],
+        limit: u64,
+    ) -> AppResult<Vec<SimilarItemRow>> {
+        let lit = format_vector_literal(query_embedding);
+        let bounded = i64::try_from(limit.clamp(1, 100)).unwrap_or(10);
+        let backend = self.db.conn().get_database_backend();
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            "SELECT item_id, model, (1.0 - (embedding <=> $1::vector))::double precision AS similarity FROM item_embeddings WHERE model = $2 ORDER BY embedding <=> $1::vector ASC LIMIT $3",
+            [lit.into(), model.to_string().into(), bounded.into()],
+        );
+        <SimilarItemRow as sea_orm::FromQueryResult>::find_by_statement(stmt)
+            .all(self.db.conn())
+            .await
+            .map_err(|e| AppError::Database(format!("vector similarity search failed: {e}")))
+    }
 }
 
 /// Format a float vector as a pgvector literal string (e.g. `[0.1,0.2]`).

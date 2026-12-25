@@ -18,7 +18,8 @@ flowchart TD
 
 ## Key Controls
 
-- **Authentication:** `app-auth` (`SingleOwnerAuth`) uses constant-time comparison and HMAC-SHA256 cookies/tokens across **all `/api/*` routes in all environments**.
+- **Authentication:** `app-auth` (`SingleOwnerAuth`) supports Argon2id `OWNER_PASSWORD_HASH` (or dev plaintext `OWNER_PASSWORD`), SHA-256 constant-time checks, `AUTH_SESSION_VERSION` revocation, production `; Secure` cookies, and CSRF `Origin` validation across **all `/api/*` routes**.
+- **Edge & Egress:** Caddy protects `/metrics`, `/prometheus/*`, and `/alerts/*` via `forward_auth`; Envoy enforces an explicit domain allowlist with HTTP `CONNECT` HTTPS tunneling.
 - **Secrets:** Never commit `.env` or private keys (blocked by `.githooks/pre-commit`, `check-architecture.sh`, and `security.yml`). `APP_ENV=production` rejects all 5 default dev secrets.
 - **Containers:** Multi-stage builds, `USER appuser` (UID `10001`), `cap_drop: [ALL]`, `no-new-privileges:true`, `stop_grace_period: 30s`, `json-file` log rotation (`10m × 3`), and explicit `HEALTHCHECK` on every service including `ingress`, `egress` (HTTP/1.1 `/ready`), and `grafana`.
 - **Backups:** `make backup` archives PostgreSQL `pg_dump`, `blobs_data` volume, `env.example`, and manifest (with optional AES-256 encryption via `BACKUP_PASSPHRASE`). Restore cleanly with `make restore ARCHIVE=...`.

@@ -395,10 +395,15 @@ impl JobEngine {
         self.registry.kinds()
     }
 
-    /// Execute one scheduler poll cycle, claiming and dispatching due jobs.
+    /// Execute one scheduler poll cycle, claiming and dispatching due jobs bounded by pool permits.
     pub async fn poll_once(&self, max_batch: u64) -> AppResult<usize> {
+        let available = self.async_pool.available();
+        if available == 0 {
+            return Ok(0);
+        }
+        let bounded = max_batch.min(u64::try_from(available).unwrap_or(1).max(1));
         let now = Utc::now();
-        let claimed = self.store.claim_due(now, max_batch).await?;
+        let claimed = self.store.claim_due(now, bounded).await?;
         let count = claimed.len();
         for job in claimed {
             let engine = self.clone();
@@ -420,7 +425,8 @@ impl JobEngine {
         Ok(count)
     }
 
-    /// Spawn a background polling loop that recovers stale jobs and shuts down cleanly on signal.
+    /// Spawn a background polling loop that bounds claims by available permits, tracks active
+    /// jobs in a `JoinSet`, recovers stale jobs, and drains in-flight jobs cleanly on shutdown.
     pub fn spawn_scheduler(
         self,
         poll_interval: Duration,
@@ -434,11 +440,20 @@ impl JobEngine {
             }
             let mut interval = tokio::time::interval(poll_interval);
             let mut ticks: u64 = 0;
+            let mut active_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
             loop {
+                while let Some(res) = active_tasks.try_join_next() {
+                    if let Err(err) = res {
+                        tracing::error!(error = %err, "background job task panicked or cancelled");
+                    }
+                }
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() {
-                            tracing::info!("job scheduler received shutdown signal");
+                            tracing::info!(
+                                in_flight = active_tasks.len(),
+                                "job scheduler received shutdown signal; draining active jobs"
+                            );
                             break;
                         }
                     }
@@ -449,11 +464,37 @@ impl JobEngine {
                         {
                             tracing::error!(error = %err, "periodic stale job recovery failed");
                         }
-                        if let Err(err) = self.poll_once(max_batch).await {
-                            tracing::error!(error = %err, "job scheduler poll cycle failed");
+                        let available = self.async_pool.available();
+                        if available == 0 {
+                            continue;
+                        }
+                        let bounded = max_batch.min(u64::try_from(available).unwrap_or(1).max(1));
+                        match self.store.claim_due(Utc::now(), bounded).await {
+                            Ok(claimed) => {
+                                for job in claimed {
+                                    let engine = self.clone();
+                                    active_tasks.spawn(async move {
+                                        engine.run_job(job).await;
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                tracing::error!(error = %err, "job scheduler poll cycle failed");
+                            }
                         }
                     }
                 }
+            }
+            let drain = tokio::time::timeout(Duration::from_secs(25), async {
+                while active_tasks.join_next().await.is_some() {}
+            })
+            .await;
+            if drain.is_err() {
+                tracing::warn!(
+                    remaining = active_tasks.len(),
+                    "job scheduler drain timed out; aborting remaining tasks"
+                );
+                active_tasks.abort_all();
             }
         })
     }
@@ -511,7 +552,16 @@ impl JobEngine {
                     }
                 }
                 Ok(Err(err)) | Err(err) => {
-                    let retry_at = if attempt < job.max_attempts && !job.cancel_requested {
+                    // Check live cancel_requested flag so mid-run cancellation never reschedules.
+                    let live_cancelled = self
+                        .store
+                        .get(job.id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|j| j.cancel_requested)
+                        || job.cancel_requested;
+                    let retry_at = if attempt < job.max_attempts && !live_cancelled {
                         let backoff_secs = 2_i64.saturating_pow(u32::try_from(attempt).unwrap_or(1)).min(300);
                         Some(Utc::now() + ChronoDuration::seconds(backoff_secs))
                     } else {
@@ -522,7 +572,7 @@ impl JobEngine {
                         .mark_failed(&job, run_id, &err.to_string(), retry_at)
                         .await;
                     metrics::counter!("jobs_failed_total", "kind" => job.kind.clone()).increment(1);
-                    tracing::warn!(error = %err, retry_at = ?retry_at, "background job attempt failed");
+                    tracing::warn!(error = %err, cancelled = live_cancelled, retry_at = ?retry_at, "background job attempt failed");
                 }
             }
         }
@@ -736,13 +786,6 @@ impl JobStore for SeaOrmJobStore {
     ) -> AppResult<()> {
         let backend = self.db.conn().get_database_backend();
         let now = Utc::now();
-        let next_status = if job.cancel_requested {
-            JobStatus::Cancelled.as_str()
-        } else if next_run.is_some() {
-            JobStatus::Pending.as_str()
-        } else {
-            JobStatus::Succeeded.as_str()
-        };
 
         let tx = self
             .db
@@ -750,11 +793,36 @@ impl JobStore for SeaOrmJobStore {
             .begin()
             .await
             .map_err(|e| AppError::Database(format!("begin complete job tx failed: {e}")))?;
+
+        #[derive(Debug, FromQueryResult)]
+        struct CancelFlagRow {
+            cancel_requested: bool,
+        }
+        let flag_stmt = Statement::from_sql_and_values(
+            backend,
+            "SELECT cancel_requested FROM background_jobs WHERE id = $1 FOR UPDATE",
+            [job.id.into()],
+        );
+        let live_cancelled = CancelFlagRow::find_by_statement(flag_stmt)
+            .one(&tx)
+            .await
+            .map_err(|e| AppError::Database(format!("lock job row failed: {e}")))?
+            .is_some_and(|r| r.cancel_requested);
+
+        let next_status = if live_cancelled {
+            JobStatus::Cancelled.as_str()
+        } else if next_run.is_some() {
+            JobStatus::Pending.as_str()
+        } else {
+            JobStatus::Succeeded.as_str()
+        };
+        let effective_next_run = if live_cancelled { None } else { next_run };
+
         let run_stmt = Statement::from_sql_and_values(
             backend,
             "UPDATE job_runs SET status = $1, output = $2, finished_at = $3 WHERE id = $4",
             [
-                if job.cancel_requested {
+                if live_cancelled {
                     "cancelled"
                 } else {
                     "succeeded"
@@ -773,21 +841,27 @@ impl JobStore for SeaOrmJobStore {
             backend,
             r#"
             UPDATE background_jobs
-            SET status = $1, attempts = $2, progress_pct = 100, progress_message = 'completed',
+            SET status = $1, attempts = $2, progress_pct = 100, progress_message = $6,
                 last_error = NULL, next_run_at = $3, updated_at = $4
             WHERE id = $5
             "#,
             [
                 next_status.into(),
-                (if next_run.is_some() {
+                (if effective_next_run.is_some() {
                     0
                 } else {
                     job.attempts + 1
                 })
                 .into(),
-                next_run.into(),
+                effective_next_run.into(),
                 now.into(),
                 job.id.into(),
+                if live_cancelled {
+                    "cancelled"
+                } else {
+                    "completed"
+                }
+                .into(),
             ],
         );
         tx.execute_raw(job_stmt)
@@ -814,22 +888,49 @@ impl JobStore for SeaOrmJobStore {
             .begin()
             .await
             .map_err(|e| AppError::Database(format!("begin fail job tx failed: {e}")))?;
-        let run_stmt = Statement::from_sql_and_values(
-            backend,
-            "UPDATE job_runs SET status = 'failed', error_message = $1, finished_at = $2 WHERE id = $3",
-            [error.to_string().into(), now.into(), run_id.into()],
-        );
-        tx.execute_raw(run_stmt)
-            .await
-            .map_err(|e| AppError::Database(format!("fail job run failed: {e}")))?;
 
-        let next_status = if job.cancel_requested {
+        #[derive(Debug, FromQueryResult)]
+        struct CancelFlagRow {
+            cancel_requested: bool,
+        }
+        let flag_stmt = Statement::from_sql_and_values(
+            backend,
+            "SELECT cancel_requested FROM background_jobs WHERE id = $1 FOR UPDATE",
+            [job.id.into()],
+        );
+        let live_cancelled = CancelFlagRow::find_by_statement(flag_stmt)
+            .one(&tx)
+            .await
+            .map_err(|e| AppError::Database(format!("lock job row failed: {e}")))?
+            .is_some_and(|r| r.cancel_requested);
+
+        let effective_retry = if live_cancelled { None } else { retry_at };
+        let run_status = if live_cancelled {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        let next_status = if live_cancelled {
             JobStatus::Cancelled.as_str()
-        } else if retry_at.is_some() {
+        } else if effective_retry.is_some() {
             JobStatus::Pending.as_str()
         } else {
             JobStatus::Failed.as_str()
         };
+
+        let run_stmt = Statement::from_sql_and_values(
+            backend,
+            "UPDATE job_runs SET status = $1, error_message = $2, finished_at = $3 WHERE id = $4",
+            [
+                run_status.into(),
+                error.to_string().into(),
+                now.into(),
+                run_id.into(),
+            ],
+        );
+        tx.execute_raw(run_stmt)
+            .await
+            .map_err(|e| AppError::Database(format!("fail job run failed: {e}")))?;
 
         let job_stmt = Statement::from_sql_and_values(
             backend,
@@ -842,7 +943,7 @@ impl JobStore for SeaOrmJobStore {
                 next_status.into(),
                 (job.attempts + 1).into(),
                 error.to_string().into(),
-                retry_at.into(),
+                effective_retry.into(),
                 now.into(),
                 job.id.into(),
             ],
@@ -1027,7 +1128,7 @@ impl JobStore for InMemoryJobStore {
             };
             j.progress_pct = 100;
             j.progress_message = "completed".to_string();
-            j.next_run_at = next_run;
+            j.next_run_at = if j.cancel_requested { None } else { next_run };
             j.updated_at = now;
         }
         if let Some(r) = self.runs.write().await.iter_mut().find(|r| r.id == run_id) {
@@ -1046,19 +1147,27 @@ impl JobStore for InMemoryJobStore {
         retry_at: Option<DateTime<Utc>>,
     ) -> AppResult<()> {
         let now = Utc::now();
+        let mut live_cancelled = false;
         if let Some(j) = self.jobs.write().await.get_mut(&job.id) {
+            live_cancelled = j.cancel_requested;
             j.attempts += 1;
             j.last_error = Some(error.to_string());
-            j.status = if retry_at.is_some() {
+            j.status = if live_cancelled {
+                JobStatus::Cancelled
+            } else if retry_at.is_some() {
                 JobStatus::Pending
             } else {
                 JobStatus::Failed
             };
-            j.next_run_at = retry_at;
+            j.next_run_at = if live_cancelled { None } else { retry_at };
             j.updated_at = now;
         }
         if let Some(r) = self.runs.write().await.iter_mut().find(|r| r.id == run_id) {
-            r.status = JobStatus::Failed;
+            r.status = if live_cancelled {
+                JobStatus::Cancelled
+            } else {
+                JobStatus::Failed
+            };
             r.error_message = Some(error.to_string());
             r.finished_at = Some(now);
         }
@@ -1236,5 +1345,54 @@ mod tests {
 
         let recovered = engine.get(job.id).await.ok().flatten().expect("exists");
         assert_eq!(recovered.status, JobStatus::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn mid_run_cancellation_is_not_overwritten_or_retried() {
+        struct SlowCancelHandler;
+        #[async_trait]
+        impl JobHandler for SlowCancelHandler {
+            fn kind(&self) -> &str {
+                "demo.slow_fail"
+            }
+            async fn execute(
+                &self,
+                _ctx: JobContext,
+                _payload: serde_json::Value,
+            ) -> AppResult<serde_json::Value> {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Err(AppError::Unavailable("transient".into()))
+            }
+        }
+
+        let store = Arc::new(InMemoryJobStore::default());
+        let mut registry = JobRegistry::new();
+        registry.register(Arc::new(SlowCancelHandler));
+        let engine = JobEngine::new(store.clone(), Arc::new(registry), AsyncTaskPool::new(2));
+        let job = engine
+            .enqueue(JobSpec {
+                name: "cancel-race".into(),
+                kind: "demo.slow_fail".into(),
+                schedule: JobSchedule::Interval { seconds: 60 },
+                payload: serde_json::json!({}),
+                max_attempts: 5,
+            })
+            .await
+            .expect("enqueue");
+
+        {
+            let mut guard = store.jobs.write().await;
+            if let Some(j) = guard.get_mut(&job.id) {
+                j.next_run_at = Some(Utc::now() - ChronoDuration::seconds(1));
+            }
+        }
+        assert_eq!(engine.poll_once(1).await.ok(), Some(1));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(engine.cancel(job.id).await.ok(), Some(true));
+        tokio::time::sleep(Duration::from_millis(90)).await;
+
+        let final_job = engine.get(job.id).await.ok().flatten().expect("exists");
+        assert_eq!(final_job.status, JobStatus::Cancelled);
+        assert!(final_job.next_run_at.is_none());
     }
 }

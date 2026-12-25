@@ -1,23 +1,28 @@
 //! `api-gateway`: primary OpenAPI 3.1 REST microservice composing reusable `app-*` crates.
 
 use app_auth::{AuthPrincipal, AuthProvider, SESSION_COOKIE_NAME, SingleOwnerAuth, require_auth};
-use app_cache::{CacheStore, PooledRedisCache, get_json, set_json};
+use app_cache::{CacheStore, PooledRedisCache, get_or_load_json, jittered_ttl, set_json};
 use app_config::AppConfig;
 use app_core::{AppError, PageRequest, RequestContext, validate_non_empty};
 use app_db::ItemRepository;
 use app_events::{EventPublisher, JetStreamPublisher, publish_event, subjects};
 use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metrics};
+use app_jobs::{
+    JobEngine, JobRecord, JobRegistry, JobRunRecord, JobSchedule, JobSpec, SeaOrmJobStore,
+};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
 use app_resilience::RateLimiter;
-use app_secrets::OpenBaoClient;
+use app_secrets::{OpenBaoClient, hydrate_config_secrets};
+use app_storage::{BlobStore, LocalFsBlobStore};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode, header::SET_COOKIE},
+    http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
     middleware,
     response::IntoResponse,
     routing::get,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
@@ -37,6 +42,8 @@ struct AppState {
     cache: Arc<dyn CacheStore>,
     events: Arc<dyn EventPublisher>,
     secrets: OpenBaoClient,
+    jobs: JobEngine,
+    storage: LocalFsBlobStore,
     login_limiter: RateLimiter,
     async_pool: AsyncTaskPool,
     metrics: PrometheusHandle,
@@ -95,7 +102,9 @@ struct ServiceNamesDto {
     ml_service: String,
     migrator: String,
     ui: String,
+    // DEMO_BEGIN
     scaffold_demo: String,
+    // DEMO_END
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -104,6 +113,121 @@ struct PlatformMetaDto {
     service_name: String,
     environment: String,
     services: ServiceNamesDto,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct CreateJobRequest {
+    name: String,
+    kind: String,
+    #[serde(default = "default_sched_type")]
+    schedule_type: String,
+    interval_secs: Option<u64>,
+    cron_expr: Option<String>,
+    #[serde(default)]
+    payload: serde_json::Value,
+    #[serde(default = "default_max_attempts")]
+    max_attempts: i32,
+}
+
+fn default_sched_type() -> String {
+    "once".to_string()
+}
+
+fn default_max_attempts() -> i32 {
+    3
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct JobDto {
+    id: Uuid,
+    name: String,
+    kind: String,
+    status: String,
+    schedule: String,
+    progress_pct: i16,
+    progress_message: String,
+    attempts: i32,
+    max_attempts: i32,
+    cancel_requested: bool,
+    last_error: Option<String>,
+    next_run_at: Option<DateTime<Utc>>,
+    last_run_at: Option<DateTime<Utc>>,
+}
+
+impl From<JobRecord> for JobDto {
+    fn from(r: JobRecord) -> Self {
+        let schedule = match r.schedule {
+            JobSchedule::Once => "once".to_string(),
+            JobSchedule::Interval { seconds } => format!("every {seconds}s"),
+            JobSchedule::Cron { expression } => format!("cron({expression})"),
+        };
+        Self {
+            id: r.id,
+            name: r.name,
+            kind: r.kind,
+            status: r.status.as_str().to_string(),
+            schedule,
+            progress_pct: r.progress_pct,
+            progress_message: r.progress_message,
+            attempts: r.attempts,
+            max_attempts: r.max_attempts,
+            cancel_requested: r.cancel_requested,
+            last_error: r.last_error,
+            next_run_at: r.next_run_at,
+            last_run_at: r.last_run_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct JobRunDto {
+    id: Uuid,
+    job_id: Uuid,
+    status: String,
+    attempt: i32,
+    output: serde_json::Value,
+    error_message: Option<String>,
+    started_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+impl From<JobRunRecord> for JobRunDto {
+    fn from(r: JobRunRecord) -> Self {
+        Self {
+            id: r.id,
+            job_id: r.job_id,
+            status: r.status.as_str().to_string(),
+            attempt: r.attempt,
+            output: r.output,
+            error_message: r.error_message,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct JobCancelResponse {
+    id: Uuid,
+    cancelled: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct PutBlobRequest {
+    key: String,
+    content_base64: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct BlobObjectDto {
+    key: String,
+    size_bytes: usize,
+    content_base64: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct BlobListDto {
+    keys: Vec<String>,
 }
 
 fn resolve_service_name(config: &AppConfig) -> String {
@@ -140,6 +264,13 @@ struct AuthStatusDto {
         CreateItemRequest,
         ItemDto,
         ItemPageDto,
+        CreateJobRequest,
+        JobDto,
+        JobRunDto,
+        JobCancelResponse,
+        PutBlobRequest,
+        BlobObjectDto,
+        BlobListDto,
         PlatformMetaDto,
         ServiceNamesDto,
         ErrorBody,
@@ -149,31 +280,51 @@ struct AuthStatusDto {
 )]
 struct ApiDoc;
 
+fn api_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(login))
+        .routes(routes!(logout))
+        .routes(routes!(me))
+        .routes(routes!(platform_meta))
+        .routes(routes!(list_items, create_item))
+        .routes(routes!(get_item, update_item, delete_item))
+        .routes(routes!(list_jobs, create_job))
+        .routes(routes!(cancel_job))
+        .routes(routes!(list_job_runs))
+        .routes(routes!(list_blobs, put_blob))
+        .routes(routes!(get_blob, delete_blob))
+}
+
 #[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--dump-openapi") {
-        let (_, api) = OpenApiRouter::<AppState>::with_openapi(ApiDoc::openapi())
-            .routes(routes!(login))
-            .routes(routes!(logout))
-            .routes(routes!(me))
-            .routes(routes!(platform_meta))
-            .routes(routes!(list_items, create_item))
-            .routes(routes!(get_item, delete_item))
-            .split_for_parts();
+        let (_, api) = api_router().split_for_parts();
         println!("{}", serde_json::to_string_pretty(&api)?);
         return Ok(());
     }
-    let config = Arc::new(AppConfig::from_env()?);
+    let mut config = AppConfig::from_env()?;
     let service_name = resolve_service_name(&config);
     let _log_guard = app_telemetry::init(&service_name, &config)?;
 
     let db = DbPool::connect(&config).await?;
     let redis = RedisPool::connect(&config)?;
     let http = HttpClientPool::build(&config)?;
+    let secrets = OpenBaoClient::new(&config, http);
+    if config.openbao_hydrate
+        && let Err(err) = hydrate_config_secrets(&mut config, &secrets).await
+    {
+        tracing::warn!(error = %err, "openbao secret hydration failed; continuing with env config");
+    }
+    let config = Arc::new(config);
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
     publisher.ensure_stream(&config.nats_stream_name).await?;
+
+    let async_pool = AsyncTaskPool::new(config.async_pool_max_concurrency);
+    let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
+    let jobs = JobEngine::new(job_store, Arc::new(JobRegistry::new()), async_pool.clone());
+    let storage = LocalFsBlobStore::new(&config.storage_local_dir);
 
     let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
     let state = AppState {
@@ -183,20 +334,15 @@ async fn main() -> anyhow::Result<()> {
         db,
         cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
         events: Arc::new(publisher),
-        secrets: OpenBaoClient::new(&config, http),
+        secrets,
+        jobs,
+        storage,
         login_limiter: RateLimiter::new(10, std::time::Duration::from_secs(60)),
-        async_pool: AsyncTaskPool::new(config.async_pool_max_concurrency),
+        async_pool,
         metrics: _log_guard.metrics.clone(),
     };
 
-    let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
-        .routes(routes!(login))
-        .routes(routes!(logout))
-        .routes(routes!(me))
-        .routes(routes!(platform_meta))
-        .routes(routes!(list_items, create_item))
-        .routes(routes!(get_item, delete_item))
-        .split_for_parts();
+    let (router, mut api) = api_router().split_for_parts();
     api.info.title = format!("{} — {}", config.project_name, service_name);
 
     let openapi_json = Arc::new(api);
@@ -269,26 +415,44 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
+fn client_ip_key(headers: &HeaderMap) -> &str {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local")
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Authenticated session issued", body = AuthStatusDto),
-        (status = 401, description = "Invalid credentials", body = ErrorBody)
+        (status = 401, description = "Invalid credentials", body = ErrorBody),
+        (status = 429, description = "Rate limit exceeded", body = ErrorBody)
     )
 )]
 async fn login(
     State(state): State<AppState>,
+    req_headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    state.login_limiter.check(&req.username).await?;
+    let limit_key = format!("{}:{}", client_ip_key(&req_headers), req.username);
+    state.login_limiter.check(&limit_key).await?;
     let (token, principal) = state.auth.login(&req.username, &req.password)?;
+    let secure = if state.config.app_env == "production" {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
         state.config.auth_session_ttl_secs
     );
-    let mut headers = axum::http::HeaderMap::new();
+    let mut headers = HeaderMap::new();
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         headers.insert(SET_COOKIE, val);
     }
@@ -307,9 +471,15 @@ async fn login(
     path = "/api/v1/auth/logout",
     responses((status = 204, description = "Session cleared"))
 )]
-async fn logout() -> impl IntoResponse {
-    let mut headers = axum::http::HeaderMap::new();
-    let clear = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+async fn logout(State(state): State<AppState>) -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    let secure = if state.config.app_env == "production" {
+        "; Secure"
+    } else {
+        ""
+    };
+    let clear =
+        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
     if let Ok(val) = HeaderValue::from_str(&clear) {
         headers.insert(SET_COOKIE, val);
     }
@@ -345,7 +515,9 @@ async fn platform_meta(State(state): State<AppState>) -> Json<PlatformMetaDto> {
             ml_service: state.config.ml_service_name.clone(),
             migrator: state.config.migrator_name.clone(),
             ui: state.config.ui_name.clone(),
+            // DEMO_BEGIN
             scaffold_demo: state.config.scaffold_demo_name.clone(),
+            // DEMO_END
         },
     })
 }
@@ -424,7 +596,7 @@ async fn create_item(
         state.cache.as_ref(),
         &format!("item:{}", dto.id),
         &dto,
-        state.config.redis_default_ttl_secs,
+        jittered_ttl(state.config.redis_default_ttl_secs),
     )
     .await
     {
@@ -459,22 +631,54 @@ async fn get_item(
     Path(id): Path<Uuid>,
 ) -> Result<Json<ItemDto>, ApiError> {
     let key = format!("item:{id}");
-    if let Ok(Some(cached)) = get_json::<ItemDto>(state.cache.as_ref(), &key).await {
-        return Ok(Json(cached));
-    }
-    let found = state
-        .async_pool
-        .run_bounded(state.items.find_by_id(id))
-        .await??
-        .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
-    let dto = ItemDto::from(found);
-    let _ = set_json(
+    let items = state.items.clone();
+    let async_pool = state.async_pool.clone();
+    let dto = get_or_load_json(
         state.cache.as_ref(),
         &key,
-        &dto,
         state.config.redis_default_ttl_secs,
+        || async move {
+            let found = async_pool
+                .run_bounded(items.find_by_id(id))
+                .await??
+                .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
+            Ok(ItemDto::from(found))
+        },
     )
-    .await;
+    .await?;
+    Ok(Json(dto))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/items/{id}",
+    params(("id" = Uuid, Path, description = "Item UUID")),
+    request_body = CreateItemRequest,
+    responses(
+        (status = 200, description = "Item updated", body = ItemDto),
+        (status = 404, description = "Item not found", body = ErrorBody)
+    )
+)]
+async fn update_item(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<CreateItemRequest>,
+) -> Result<Json<ItemDto>, ApiError> {
+    let name = validate_non_empty("name", &payload.name, 255)?;
+    let metadata = if payload.metadata.is_null() {
+        serde_json::json!({})
+    } else {
+        payload.metadata
+    };
+    let updated = state
+        .async_pool
+        .run_bounded(state.items.update(id, name, payload.description, metadata))
+        .await??
+        .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
+    let dto = ItemDto::from(updated);
+    if let Err(err) = state.cache.del(&format!("item:{id}")).await {
+        tracing::warn!(error = %err, item_id = %id, "cache invalidation failed after item update");
+    }
     Ok(Json(dto))
 }
 
@@ -497,6 +701,180 @@ async fn delete_item(
             "item {id} not found"
         ))));
     }
-    let _ = state.cache.del(&format!("item:{id}")).await;
+    if let Err(err) = state.cache.del(&format!("item:{id}")).await {
+        tracing::warn!(error = %err, item_id = %id, "cache invalidation failed after item deletion");
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/jobs",
+    responses((status = 200, description = "Recent background and scheduled jobs", body = Vec<JobDto>))
+)]
+async fn list_jobs(State(state): State<AppState>) -> Result<Json<Vec<JobDto>>, ApiError> {
+    let items = state.jobs.list(100).await?;
+    Ok(Json(items.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/jobs",
+    request_body = CreateJobRequest,
+    responses(
+        (status = 201, description = "Job enqueued (executed by event-worker scheduler)", body = JobDto),
+        (status = 400, description = "Validation error", body = ErrorBody)
+    )
+)]
+async fn create_job(
+    State(state): State<AppState>,
+    Json(req): Json<CreateJobRequest>,
+) -> Result<(StatusCode, Json<JobDto>), ApiError> {
+    let name = validate_non_empty("name", &req.name, 255)?;
+    let kind = validate_non_empty("kind", &req.kind, 128)?;
+    let schedule = match req.schedule_type.as_str() {
+        "interval" => JobSchedule::Interval {
+            seconds: req.interval_secs.unwrap_or(60),
+        },
+        "cron" => JobSchedule::Cron {
+            expression: req.cron_expr.unwrap_or_else(|| "0 0 * * * *".to_string()),
+        },
+        _ => JobSchedule::Once,
+    };
+    let payload = if req.payload.is_null() {
+        serde_json::json!({})
+    } else {
+        req.payload
+    };
+    // Enqueue directly to the shared PostgreSQL job store; `event-worker` executes registered kinds.
+    let store = SeaOrmJobStore::new(state.db.clone());
+    let rec = app_jobs::JobStore::create(
+        &store,
+        JobSpec {
+            name,
+            kind,
+            schedule,
+            payload,
+            max_attempts: req.max_attempts.clamp(1, 20),
+        },
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(rec.into())))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/jobs/{id}/cancel",
+    params(("id" = Uuid, Path, description = "Job UUID")),
+    responses((status = 200, description = "Cancellation request result", body = JobCancelResponse))
+)]
+async fn cancel_job(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<JobCancelResponse>, ApiError> {
+    let cancelled = state.jobs.cancel(id).await?;
+    Ok(Json(JobCancelResponse { id, cancelled }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/jobs/{id}/runs",
+    params(("id" = Uuid, Path, description = "Job UUID")),
+    responses((status = 200, description = "Job execution run history", body = Vec<JobRunDto>))
+)]
+async fn list_job_runs(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<JobRunDto>>, ApiError> {
+    let runs = state.jobs.runs(id, 50).await?;
+    Ok(Json(runs.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/blobs",
+    responses((status = 200, description = "List stored blob keys", body = BlobListDto))
+)]
+async fn list_blobs(State(state): State<AppState>) -> Result<Json<BlobListDto>, ApiError> {
+    let keys = state.storage.list("").await?;
+    Ok(Json(BlobListDto { keys }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/blobs",
+    request_body = PutBlobRequest,
+    responses(
+        (status = 201, description = "Blob stored", body = BlobObjectDto),
+        (status = 400, description = "Validation error", body = ErrorBody)
+    )
+)]
+async fn put_blob(
+    State(state): State<AppState>,
+    Json(req): Json<PutBlobRequest>,
+) -> Result<(StatusCode, Json<BlobObjectDto>), ApiError> {
+    let key = validate_non_empty("key", &req.key, 255)?;
+    let bytes = BASE64
+        .decode(&req.content_base64)
+        .map_err(|e| AppError::Validation(format!("invalid base64 payload: {e}")))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(ApiError::new(AppError::Validation(
+            "blob exceeds 1 MiB JSON upload limit".to_string(),
+        )));
+    }
+    let size_bytes = bytes.len();
+    state.storage.put(&key, bytes).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(BlobObjectDto {
+            key,
+            size_bytes,
+            content_base64: None,
+        }),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/blobs/{key}",
+    params(("key" = String, Path, description = "Blob key")),
+    responses(
+        (status = 200, description = "Blob retrieved", body = BlobObjectDto),
+        (status = 404, description = "Blob not found", body = ErrorBody)
+    )
+)]
+async fn get_blob(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<BlobObjectDto>, ApiError> {
+    let data = state
+        .storage
+        .get(&key)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("blob '{key}' not found")))?;
+    let size_bytes = data.len();
+    Ok(Json(BlobObjectDto {
+        key,
+        size_bytes,
+        content_base64: Some(BASE64.encode(data)),
+    }))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/blobs/{key}",
+    params(("key" = String, Path, description = "Blob key")),
+    responses((status = 204, description = "Blob deleted"), (status = 404, description = "Not found"))
+)]
+async fn delete_blob(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = state.storage.delete(&key).await?;
+    if !deleted {
+        return Err(ApiError::new(AppError::NotFound(format!(
+            "blob '{key}' not found"
+        ))));
+    }
     Ok(StatusCode::NO_CONTENT)
 }

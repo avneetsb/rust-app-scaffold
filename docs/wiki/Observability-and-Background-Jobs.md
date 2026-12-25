@@ -26,5 +26,5 @@ stateDiagram-v2
 
 ## Durability Guarantees
 
-- `app-jobs` wraps run/job updates in atomic SeaORM transactions (`mark_completed` / `mark_failed`), runs startup + periodic stale-lock recovery, and shuts down cleanly on `watch` signal.
-- `app-cache` emits `cache_ops_total{op, result}` counters; `event-worker` emits `event_worker_dlq_total{subject}` when routing malformed payloads to `dlq.*`.
+- `app-jobs` runs in **`event-worker`** (survives `remove-demo.sh`), pre-seeds `sys.ensure_partitions` and `sys.refresh_olap_views`, uses `SELECT cancel_requested FOR UPDATE` inside atomic SeaORM transactions, bounds claims by `AsyncTaskPool` permits, and drains active `JoinSet` jobs for up to 25s on shutdown.
+- `event-worker` ACKs NATS JetStream messages **only after** PostgreSQL commits each `WritePool` batch, emits `event_worker_dlq_total{subject}`, and notifies via `app-notify` on DLQ events.

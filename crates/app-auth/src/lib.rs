@@ -1,13 +1,19 @@
-//! Zero-container hexagonal single-owner authentication (signed session cookies, Bearer tokens,
-//! and `X-API-Key` header) enforced across all `/api/*` endpoints.
+//! Zero-container hexagonal single-owner authentication (Argon2id password hashes or dev
+//! plaintext, SHA-256 constant-time comparisons, versioned HMAC session cookies, Bearer tokens,
+//! CSRF `Origin` checks, and `X-API-Key` header) enforced across all `/api/*` endpoints.
 //!
 //! Designed behind the [`AuthProvider`] port so multi-user OIDC can be swapped in cleanly later.
 
 use app_config::AppConfig;
 use app_core::{AppError, AppResult, SecretString};
 use app_http::ApiError;
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
+};
 use axum::{
     extract::{Request, State},
+    http::{HeaderMap, Method},
     middleware::Next,
     response::Response,
 };
@@ -15,7 +21,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
@@ -23,6 +29,24 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Cookie name used for browser session tokens.
 pub const SESSION_COOKIE_NAME: &str = "app_session";
+
+/// Hash a plaintext password with Argon2id and a CSPRNG salt (PHC string format).
+pub fn hash_password(password: &str) -> AppResult<String> {
+    if password.is_empty() {
+        return Err(AppError::Validation("password cannot be empty".to_string()));
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| AppError::Internal(format!("argon2 hash failed: {e}")))
+}
+
+fn ct_eq_sha256(a: &str, b: &str) -> bool {
+    let ha = Sha256::digest(a.as_bytes());
+    let hb = Sha256::digest(b.as_bytes());
+    ha.ct_eq(&hb).into()
+}
 
 /// Authenticated identity attached to request extensions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,13 +69,16 @@ pub trait AuthProvider: Send + Sync {
     fn verify_api_key(&self, key: &str) -> AppResult<AuthPrincipal>;
 }
 
-/// Zero-container single-owner [`AuthProvider`] backed by constant-time comparisons & HMAC-SHA256.
+/// Zero-container single-owner [`AuthProvider`] backed by Argon2id, SHA-256 constant-time
+/// checks, and versioned HMAC-SHA256 session tokens.
 #[derive(Clone)]
 pub struct SingleOwnerAuth {
     username: String,
     password: SecretString,
+    password_hash: Option<SecretString>,
     api_key: SecretString,
     signing_key: SecretString,
+    session_version: u32,
     ttl_secs: u64,
 }
 
@@ -62,10 +89,26 @@ impl SingleOwnerAuth {
         Self {
             username: config.owner_username.clone(),
             password: config.owner_password.clone(),
+            password_hash: config.owner_password_hash.clone(),
             api_key: config.owner_api_key.clone(),
             signing_key: config.auth_signing_key.clone(),
+            session_version: config.auth_session_version,
             ttl_secs: config.auth_session_ttl_secs,
         }
+    }
+
+    fn verify_password(&self, candidate: &str) -> bool {
+        if let Some(phc) = self.password_hash.as_ref()
+            && !phc.expose().trim().is_empty()
+        {
+            let Ok(parsed) = PasswordHash::new(phc.expose()) else {
+                return false;
+            };
+            return Argon2::default()
+                .verify_password(candidate.as_bytes(), &parsed)
+                .is_ok();
+        }
+        ct_eq_sha256(candidate, self.password.expose())
     }
 
     fn sign(&self, payload: &str) -> AppResult<String> {
@@ -78,18 +121,20 @@ impl SingleOwnerAuth {
 
 impl AuthProvider for SingleOwnerAuth {
     fn login(&self, username: &str, password: &str) -> AppResult<(String, AuthPrincipal)> {
-        let user_ok: bool = username.as_bytes().ct_eq(self.username.as_bytes()).into();
-        let pass_ok: bool = password
-            .as_bytes()
-            .ct_eq(self.password.expose().as_bytes())
-            .into();
+        let user_ok = ct_eq_sha256(username, &self.username);
+        let pass_ok = self.verify_password(password);
         if !(user_ok && pass_ok) {
             return Err(AppError::Unauthorized("invalid credentials".to_string()));
         }
 
         let ttl = i64::try_from(self.ttl_secs).unwrap_or(86_400);
         let expires_at = Utc::now() + Duration::seconds(ttl);
-        let payload = format!("{}:{}", self.username, expires_at.timestamp());
+        let payload = format!(
+            "{}:{}:{}",
+            self.username,
+            self.session_version,
+            expires_at.timestamp()
+        );
         let encoded_payload = URL_SAFE_NO_PAD.encode(payload.as_bytes());
         let sig = self.sign(&encoded_payload)?;
         let token = format!("{encoded_payload}.{sig}");
@@ -108,11 +153,7 @@ impl AuthProvider for SingleOwnerAuth {
             ));
         };
         let expected_sig = self.sign(encoded_payload)?;
-        let sig_ok: bool = provided_sig
-            .as_bytes()
-            .ct_eq(expected_sig.as_bytes())
-            .into();
-        if !sig_ok {
+        if !ct_eq_sha256(provided_sig, &expected_sig) {
             return Err(AppError::Unauthorized(
                 "invalid session signature".to_string(),
             ));
@@ -123,12 +164,21 @@ impl AuthProvider for SingleOwnerAuth {
             .map_err(|_| AppError::Unauthorized("invalid token encoding".to_string()))?;
         let text = String::from_utf8(decoded)
             .map_err(|_| AppError::Unauthorized("invalid token utf8".to_string()))?;
-        let Some((subject, exp_str)) = text.rsplit_once(':') else {
+        let parts: Vec<&str> = text.rsplitn(3, ':').collect();
+        if parts.len() != 3 {
             return Err(AppError::Unauthorized("malformed token claims".to_string()));
-        };
-        let exp_ts: i64 = exp_str
+        }
+        let exp_ts: i64 = parts[0]
             .parse()
             .map_err(|_| AppError::Unauthorized("invalid token expiry".to_string()))?;
+        let version: u32 = parts[1]
+            .parse()
+            .map_err(|_| AppError::Unauthorized("invalid token version".to_string()))?;
+        let subject = parts[2];
+
+        if version != self.session_version {
+            return Err(AppError::Unauthorized("session revoked".to_string()));
+        }
         let expires_at = DateTime::<Utc>::from_timestamp(exp_ts, 0)
             .ok_or_else(|| AppError::Unauthorized("invalid expiry timestamp".to_string()))?;
         if expires_at <= Utc::now() {
@@ -143,11 +193,7 @@ impl AuthProvider for SingleOwnerAuth {
     }
 
     fn verify_api_key(&self, key: &str) -> AppResult<AuthPrincipal> {
-        let ok: bool = key
-            .as_bytes()
-            .ct_eq(self.api_key.expose().as_bytes())
-            .into();
-        if !ok {
+        if !ct_eq_sha256(key, self.api_key.expose()) {
             return Err(AppError::Unauthorized("invalid api key".to_string()));
         }
         Ok(AuthPrincipal {
@@ -158,7 +204,39 @@ impl AuthProvider for SingleOwnerAuth {
     }
 }
 
-/// Axum middleware enforcing authentication on all `/api/*` routes (exempting `/api/v1/auth/login`).
+fn validate_csrf_origin(method: &Method, headers: &HeaderMap) -> AppResult<()> {
+    let is_mutation = matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    if !is_mutation {
+        return Ok(());
+    }
+    let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
+        return Ok(());
+    };
+    let origin_host = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .unwrap_or(origin)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let expected_host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !expected_host.is_empty() && !origin_host.eq_ignore_ascii_case(expected_host) {
+        return Err(AppError::Forbidden(
+            "cross-origin state-changing request rejected".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Axum middleware enforcing authentication and CSRF origin protection on all `/api/*` routes
+/// (exempting `/api/v1/auth/login`).
 pub async fn require_auth(
     State(auth): State<Arc<dyn AuthProvider>>,
     mut req: Request,
@@ -180,6 +258,7 @@ pub async fn require_auth(
         {
             auth.verify_session(bearer)?
         } else if let Some(cookie_token) = extract_cookie(req.headers(), SESSION_COOKIE_NAME) {
+            validate_csrf_origin(req.method(), req.headers())?;
             auth.verify_session(&cookie_token)?
         } else {
             return Err(ApiError::new(AppError::Unauthorized(
@@ -191,7 +270,7 @@ pub async fn require_auth(
     Ok(next.run(req).await)
 }
 
-fn extract_cookie(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get("cookie")?.to_str().ok()?;
     for pair in raw.split(';') {
         let trimmed = pair.trim();
@@ -207,6 +286,7 @@ fn extract_cookie(headers: &axum::http::HeaderMap, name: &str) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
 
     #[test]
     fn login_and_verify_session_round_trip() {
@@ -220,6 +300,40 @@ mod tests {
         assert_eq!(verified.subject, "owner");
         assert!(auth.login("owner", "wrong").is_err());
         assert!(auth.verify_session("tampered.sig").is_err());
+    }
+
+    #[test]
+    fn argon2id_hash_login_and_session_revocation() {
+        let mut cfg = AppConfig::from_env().expect("default config");
+        let hash = hash_password("strong-pass-123").expect("hash ok");
+        assert!(hash.starts_with("$argon2id$"));
+        cfg.owner_password_hash = Some(SecretString::new(hash));
+        let auth = SingleOwnerAuth::from_config(&cfg);
+        let (token, _) = auth.login("owner", "strong-pass-123").expect("argon2 ok");
+        assert!(auth.login("owner", "change-me-owner-pass").is_err());
+        assert!(auth.verify_session(&token).is_ok());
+
+        cfg.auth_session_version += 1;
+        let revoked_auth = SingleOwnerAuth::from_config(&cfg);
+        assert!(revoked_auth.verify_session(&token).is_err());
+    }
+
+    #[test]
+    fn csrf_rejects_mismatched_origin_on_mutations() {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("app.example.com"));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://evil.example.net"),
+        );
+        assert!(validate_csrf_origin(&Method::POST, &headers).is_err());
+        assert!(validate_csrf_origin(&Method::GET, &headers).is_ok());
+
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://app.example.com"),
+        );
+        assert!(validate_csrf_origin(&Method::POST, &headers).is_ok());
     }
 
     #[test]

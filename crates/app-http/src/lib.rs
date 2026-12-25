@@ -71,6 +71,7 @@ pub const fn status_for_error(err: &AppError) -> StatusCode {
         AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::Conflict(_) => StatusCode::CONFLICT,
         AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
         AppError::Upstream(_) => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -79,6 +80,12 @@ pub const fn status_for_error(err: &AppError) -> StatusCode {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = status_for_error(&self.inner);
+        let retry_after = match &self.inner {
+            AppError::RateLimited {
+                retry_after_secs, ..
+            } => Some(*retry_after_secs),
+            _ => None,
+        };
         if status.is_server_error() {
             tracing::error!(
                 error = %self.inner,
@@ -99,7 +106,13 @@ impl IntoResponse for ApiError {
             message: self.inner.public_message(),
             correlation_id: self.correlation_id,
         };
-        (status, Json(body)).into_response()
+        let mut resp = (status, Json(body)).into_response();
+        if let Some(secs) = retry_after
+            && let Ok(val) = HeaderValue::from_str(&secs.max(1).to_string())
+        {
+            resp.headers_mut().insert("retry-after", val);
+        }
+        resp
     }
 }
 
@@ -272,6 +285,22 @@ mod tests {
         assert_eq!(
             status_for_error(&AppError::Database("secret".into())),
             StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[test]
+    fn rate_limited_returns_429_with_retry_after_header() {
+        let resp = ApiError::new(AppError::RateLimited {
+            message: "login burst".into(),
+            retry_after_secs: 42,
+        })
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
+            Some("42")
         );
     }
 }

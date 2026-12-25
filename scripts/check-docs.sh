@@ -66,6 +66,9 @@ REQUIRED_FILES=(
 
 MISSING=0
 for f in "${REQUIRED_FILES[@]}"; do
+  if [[ "${f}" == "docs/SCAFFOLD_DEMO.md" && ! -d "services/scaffold-demo" ]]; then
+    continue
+  fi
   if [[ ! -s "${f}" ]]; then
     echo "[DOCS ERROR] Missing or empty required file: ${f}" >&2
     MISSING=1

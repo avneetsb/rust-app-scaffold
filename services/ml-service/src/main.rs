@@ -17,6 +17,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 #[derive(Clone)]
 struct MlState {
     service_name: String,
+    default_model: String,
     registry: Arc<ModelRegistry>,
     async_pool: AsyncTaskPool,
     metrics: PrometheusHandle,
@@ -97,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = MlState {
         service_name: service_name.clone(),
+        default_model: config.ml_model_default.clone(),
         registry,
         async_pool: AsyncTaskPool::new(config.async_pool_max_concurrency),
         metrics: _log_guard.metrics.clone(),
@@ -173,7 +175,7 @@ async fn embed_text(
     State(state): State<MlState>,
     Json(req): Json<EmbedRequest>,
 ) -> Result<Json<EmbedResponse>, ApiError> {
-    let model = req.model.unwrap_or_else(|| "baseline-embed-v1".to_string());
+    let model = req.model.unwrap_or_else(|| state.default_model.clone());
     let registry = Arc::clone(&state.registry);
     let out = state
         .async_pool

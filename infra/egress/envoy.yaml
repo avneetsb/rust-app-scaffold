@@ -1,6 +1,7 @@
 # Dedicated Egress Forward Proxy (Envoy v1.40, Apache-2.0).
 # Application containers sit on an `internal: true` network and MUST traverse this proxy
-# for any approved outbound HTTP(S) call (HTTP_PROXY / EGRESS_PROXY_URL=http://egress:3128).
+# for approved outbound HTTP(S) calls (HTTP_PROXY / EGRESS_PROXY_URL=http://egress:3128).
+# Supports HTTP CONNECT tunneling for HTTPS and enforces an explicit outbound allowlist.
 static_resources:
   listeners:
     - name: egress_http_proxy
@@ -12,14 +13,36 @@ static_resources:
         - filters:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
-                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                "@type": >-
+                  type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: egress_proxy
+                upgrade_configs:
+                  - upgrade_type: CONNECT
                 route_config:
                   name: egress_routes
                   virtual_hosts:
                     - name: outbound_allowlist
-                      domains: ["*"]
+                      domains:
+                        - "ntfy.sh"
+                        - "ntfy.sh:443"
+                        - "discord.com"
+                        - "discord.com:443"
+                        - "api.github.com"
+                        - "api.github.com:443"
+                        - "api.openai.com"
+                        - "api.openai.com:443"
+                        - "api.anthropic.com"
+                        - "api.anthropic.com:443"
+                        - "generativelanguage.googleapis.com"
+                        - "generativelanguage.googleapis.com:443"
                       routes:
+                        - match:
+                            connect_matcher: {}
+                          route:
+                            cluster: dynamic_forward_proxy_cluster
+                            upgrade_configs:
+                              - upgrade_type: CONNECT
+                                connect_config: {}
                         - match:
                             prefix: "/"
                           route:
@@ -27,7 +50,8 @@ static_resources:
                 http_filters:
                   - name: envoy.filters.http.dynamic_forward_proxy
                     typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
+                      "@type": >-
+                        type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
                       dns_cache_config:
                         name: egress_dns_cache
                         dns_lookup_family: V4_ONLY
@@ -41,7 +65,8 @@ static_resources:
       cluster_type:
         name: envoy.clusters.dynamic_forward_proxy
         typed_config:
-          "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
+          "@type": >-
+            type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
           dns_cache_config:
             name: egress_dns_cache
             dns_lookup_family: V4_ONLY

@@ -37,6 +37,15 @@ pub enum AppError {
     #[error("service unavailable: {0}")]
     Unavailable(String),
 
+    /// Request rejected by rate limiter.
+    #[error("rate limited: {message}")]
+    RateLimited {
+        /// Internal reason / key context.
+        message: String,
+        /// Recommended wait duration before retrying (seconds).
+        retry_after_secs: u64,
+    },
+
     /// Secret manager failure.
     #[error("secret manager error: {0}")]
     Secret(String),
@@ -81,6 +90,7 @@ impl AppError {
             Self::Unauthorized(_) => "UNAUTHORIZED",
             Self::Forbidden(_) => "FORBIDDEN",
             Self::Unavailable(_) => "SERVICE_UNAVAILABLE",
+            Self::RateLimited { .. } => "RATE_LIMITED",
             Self::Secret(_) => "SECRET_ERROR",
             Self::Database(_) => "DATABASE_ERROR",
             Self::Cache(_) => "CACHE_ERROR",
@@ -97,7 +107,11 @@ impl AppError {
     pub const fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::Unavailable(_) | Self::Upstream(_) | Self::Queue(_) | Self::Cache(_)
+            Self::Unavailable(_)
+                | Self::RateLimited { .. }
+                | Self::Upstream(_)
+                | Self::Queue(_)
+                | Self::Cache(_)
         )
     }
 
@@ -109,6 +123,7 @@ impl AppError {
             Self::Unauthorized(_) => "authentication required".to_string(),
             Self::Forbidden(_) => "access denied".to_string(),
             Self::Unavailable(_) => "service temporarily unavailable".to_string(),
+            Self::RateLimited { .. } => "too many requests; please retry later".to_string(),
             _ => "an unexpected internal error occurred".to_string(),
         }
     }

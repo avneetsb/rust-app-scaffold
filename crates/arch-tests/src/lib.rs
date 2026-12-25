@@ -343,6 +343,16 @@ mod tests {
     }
 
     #[test]
+    fn ui_api_client_imports_generated_openapi_types() {
+        let root = workspace_root();
+        let api_ts = fs::read_to_string(root.join("ui/src/lib/api.ts")).expect("read api.ts");
+        assert!(
+            api_ts.contains("@/generated/"),
+            "ui/src/lib/api.ts must import DTO types from @/generated/ instead of duplicating them"
+        );
+    }
+
+    #[test]
     fn env_example_covers_all_app_config_fields() {
         let root = workspace_root();
         let cfg_src = fs::read_to_string(root.join("crates/app-config/src/lib.rs"))

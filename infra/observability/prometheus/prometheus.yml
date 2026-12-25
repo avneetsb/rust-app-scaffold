@@ -44,9 +44,11 @@ scrape_configs:
         labels:
           tier: worker
 
+  # DEMO_BEGIN
   - job_name: scaffold-demo
     metrics_path: /metrics
     static_configs:
       - targets: ["scaffold-demo:3002"]
         labels:
           tier: demo
+  # DEMO_END

@@ -11,14 +11,18 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  // DEMO_BEGIN
   Sparkles,
+  // DEMO_END
   Sun,
   Trash2,
   Wand2,
 } from "lucide-react";
 import { DesignSystemView } from "@/components/DesignSystemView";
 import { FactoryStudioView } from "@/components/FactoryStudioView";
+// DEMO_BEGIN
 import { ScaffoldDemoView } from "@/components/ScaffoldDemoView";
+// DEMO_END
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,24 +91,49 @@ export function App() {
       const me = await api.me();
       setAuthedUser(me.subject);
       setAuthChecked(true);
-      const [m, h, list, mod] = await Promise.all([
-        api.meta(),
-        api.readyz(),
-        api.listItems(1, 50),
-        api.listModels(),
-      ]);
-      setMeta(m);
-      setHealth(h);
-      setItems(list.items);
-      setTotalItems(list.total);
-      setModels(mod.models);
-      document.title = `${m.project_name} — ${m.services.ui}`;
     } catch (err) {
       setAuthedUser(null);
       setAuthChecked(true);
       const msg = err instanceof Error ? err.message : "Authentication required";
       if (!msg.toLowerCase().includes("authentication") && !msg.includes("401")) {
         setError(msg);
+      }
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const [mRes, hRes, listRes, modRes] = await Promise.allSettled([
+        api.meta(),
+        api.readyz(),
+        api.listItems(1, 50),
+        api.listModels(),
+      ]);
+      const warnings: string[] = [];
+      if (mRes.status === "fulfilled") {
+        setMeta(mRes.value);
+        document.title = `${mRes.value.project_name} — ${mRes.value.services.ui}`;
+      } else {
+        warnings.push("platform metadata");
+      }
+      if (hRes.status === "fulfilled") {
+        setHealth(hRes.value);
+      } else {
+        warnings.push("readiness checks");
+      }
+      if (listRes.status === "fulfilled") {
+        setItems(listRes.value.items);
+        setTotalItems(listRes.value.total);
+      } else {
+        warnings.push("items");
+      }
+      if (modRes.status === "fulfilled") {
+        setModels(modRes.value.models);
+      } else {
+        warnings.push("ml-service");
+      }
+      if (warnings.length > 0) {
+        setError(`Degraded services (still signed in): ${warnings.join(", ")}`);
       }
     } finally {
       setLoading(false);
@@ -311,9 +340,11 @@ export function App() {
             <TabsTrigger value="design">
               <Palette className="h-4 w-4" /> Design System
             </TabsTrigger>
+            {/* DEMO_BEGIN */}
             <TabsTrigger value="demo">
               <Sparkles className="h-4 w-4" /> Scaffold Demo
             </TabsTrigger>
+            {/* DEMO_END */}
             <TabsTrigger value="studio">
               <Wand2 className="h-4 w-4" /> Factory Studio
             </TabsTrigger>
@@ -595,9 +626,11 @@ export function App() {
             <DesignSystemView dark={dark} onToggleDark={setDark} />
           </TabsContent>
 
+          {/* DEMO_BEGIN */}
           <TabsContent value="demo">
             <ScaffoldDemoView dark={dark} onToggleDark={setDark} />
           </TabsContent>
+          {/* DEMO_END */}
 
           <TabsContent value="studio">
             <FactoryStudioView health={health} />

@@ -7,11 +7,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
+/// Default cap on tracked keys inside [`RateLimiter`] to prevent unbounded memory growth.
+pub const DEFAULT_RATE_LIMITER_MAX_ENTRIES: usize = 10_000;
+
 /// Fixed-window in-process rate limiter protecting external APIs and mutation endpoints.
 #[derive(Clone)]
 pub struct RateLimiter {
     max_requests: u32,
     window: Duration,
+    max_entries: usize,
     buckets: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
 }
 
@@ -19,28 +23,56 @@ impl RateLimiter {
     /// Create a limiter permitting `max_requests` per `window` per key.
     #[must_use]
     pub fn new(max_requests: u32, window: Duration) -> Self {
+        Self::with_max_entries(max_requests, window, DEFAULT_RATE_LIMITER_MAX_ENTRIES)
+    }
+
+    /// Create a limiter with an explicit cap on tracked keys.
+    #[must_use]
+    pub fn with_max_entries(max_requests: u32, window: Duration, max_entries: usize) -> Self {
         Self {
             max_requests: max_requests.max(1),
             window,
+            max_entries: max_entries.max(1),
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     /// Check and consume 1 request token for `key`.
     pub async fn check(&self, key: &str) -> AppResult<()> {
+        let _ = self.check_with_remaining(key).await?;
+        Ok(())
+    }
+
+    /// Check and consume 1 token for `key`, returning remaining quota in the current window.
+    pub async fn check_with_remaining(&self, key: &str) -> AppResult<u32> {
         let now = Instant::now();
         let mut guard = self.buckets.lock().await;
+        if guard.len() >= self.max_entries && !guard.contains_key(key) {
+            guard.retain(|_, (_, started)| now.duration_since(*started) < self.window);
+            if guard.len() >= self.max_entries
+                && let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (_, started))| *started)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
         let entry = guard.entry(key.to_string()).or_insert((0, now));
-        if now.duration_since(entry.1) >= self.window {
+        let elapsed = now.duration_since(entry.1);
+        if elapsed >= self.window {
             *entry = (0, now);
         }
         if entry.0 >= self.max_requests {
-            return Err(AppError::Unavailable(format!(
-                "rate limit exceeded for '{key}'"
-            )));
+            let remaining = self.window.saturating_sub(now.duration_since(entry.1));
+            let retry_after_secs = remaining.as_secs().max(1);
+            return Err(AppError::RateLimited {
+                message: format!("rate limit exceeded for '{key}'"),
+                retry_after_secs,
+            });
         }
         entry.0 += 1;
-        Ok(())
+        Ok(self.max_requests.saturating_sub(entry.0))
     }
 }
 
@@ -140,9 +172,19 @@ mod tests {
     #[tokio::test]
     async fn rate_limiter_blocks_after_limit() {
         let rl = RateLimiter::new(2, Duration::from_secs(60));
-        assert!(rl.check("user").await.is_ok());
-        assert!(rl.check("user").await.is_ok());
-        assert!(rl.check("user").await.is_err());
+        assert_eq!(rl.check_with_remaining("user").await.ok(), Some(1));
+        assert_eq!(rl.check_with_remaining("user").await.ok(), Some(0));
+        let err = rl.check("user").await.expect_err("third request blocked");
+        assert!(matches!(err, AppError::RateLimited { .. }));
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_evicts_when_max_entries_reached() {
+        let rl = RateLimiter::with_max_entries(2, Duration::from_secs(60), 3);
+        for i in 0..10 {
+            assert!(rl.check(&format!("k-{i}")).await.is_ok());
+        }
+        assert!(rl.buckets.lock().await.len() <= 3);
     }
 
     #[tokio::test]

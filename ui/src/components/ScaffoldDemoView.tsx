@@ -82,11 +82,18 @@ export function ScaffoldDemoView({
     }
   }, []);
 
+  const hasActiveJobs = jobs.some((j) => j.status === "pending" || j.status === "running");
+
   useEffect(() => {
     void loadJobs();
-    const timer = window.setInterval(() => void loadJobs(), 2000);
+    const intervalMs = hasActiveJobs ? 2000 : 15000;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadJobs();
+      }
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [loadJobs]);
+  }, [loadJobs, hasActiveJobs]);
 
   const runE2e = async () => {
     setRunning(true);

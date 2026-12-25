@@ -9,12 +9,23 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "${OUT_DIR}"
 
 echo "Exporting CSV snapshots to ${OUT_DIR} (${STAMP})..."
-psql -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1 -c \
-  "\COPY (SELECT * FROM public.items) TO '${OUT_DIR}/items_${STAMP}.csv' WITH CSV HEADER"
-psql -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1 -c \
-  "\COPY (SELECT * FROM public.telemetry_events) TO '${OUT_DIR}/telemetry_events_${STAMP}.csv' WITH CSV HEADER"
-psql -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1 -c \
-  "\COPY (SELECT * FROM public.telemetry_hourly_summary) TO '${OUT_DIR}/telemetry_hourly_summary_${STAMP}.csv' WITH CSV HEADER"
+TABLES="$(psql -U "${DB_USER}" -d "${DB_NAME}" -At -v ON_ERROR_STOP=1 -c \
+  "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'seaql_migrations' AND tablename NOT IN (SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid) ORDER BY tablename;")"
+
+while IFS= read -r tbl; do
+  [[ -z "${tbl}" ]] && continue
+  psql -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1 -c \
+    "\COPY (SELECT * FROM public.\"${tbl}\") TO '${OUT_DIR}/${tbl}_${STAMP}.csv' WITH CSV HEADER"
+done <<< "${TABLES}"
+
+MATVIEWS="$(psql -U "${DB_USER}" -d "${DB_NAME}" -At -v ON_ERROR_STOP=1 -c \
+  "SELECT matviewname FROM pg_matviews WHERE schemaname = 'public' ORDER BY matviewname;")"
+
+while IFS= read -r mv; do
+  [[ -z "${mv}" ]] && continue
+  psql -U "${DB_USER}" -d "${DB_NAME}" -v ON_ERROR_STOP=1 -c \
+    "\COPY (SELECT * FROM public.\"${mv}\") TO '${OUT_DIR}/${mv}_${STAMP}.csv' WITH CSV HEADER"
+done <<< "${MATVIEWS}"
 
 echo "Creating compressed logical dump..."
 pg_dump -U "${DB_USER}" -d "${DB_NAME}" -Fc -f "${OUT_DIR}/${DB_NAME}_${STAMP}.dump"

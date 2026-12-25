@@ -8,7 +8,10 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
+
+/// Maximum cached OpenBao secret paths retained in memory.
+pub const MAX_CACHED_PATHS: usize = 256;
 
 /// Abstraction over secret retrieval so services stay testable without a live OpenBao server.
 #[async_trait]
@@ -42,6 +45,7 @@ pub struct OpenBaoClient {
     prefix: String,
     cache_ttl: Duration,
     cache: Arc<RwLock<HashMap<String, CachedSecrets>>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl OpenBaoClient {
@@ -56,6 +60,7 @@ impl OpenBaoClient {
             prefix: config.openbao_secret_prefix.trim_matches('/').to_string(),
             cache_ttl: Duration::from_secs(config.openbao_cache_ttl_secs),
             cache: Arc::new(RwLock::new(HashMap::new())),
+            refresh_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -72,6 +77,17 @@ impl OpenBaoClient {
     }
 
     async fn fetch_map(&self, path: &str) -> AppResult<HashMap<String, String>> {
+        {
+            let guard = self.cache.read().await;
+            if let Some(entry) = guard.get(path)
+                && entry.expires_at > Instant::now()
+            {
+                return Ok(entry.values.clone());
+            }
+        }
+
+        // Single-flight guard prevents thundering-herd refreshes against OpenBao.
+        let _flight = self.refresh_lock.lock().await;
         {
             let guard = self.cache.read().await;
             if let Some(entry) = guard.get(path)
@@ -104,12 +120,24 @@ impl OpenBaoClient {
             .map_err(|e| AppError::Secret(format!("invalid openbao payload: {e}")))?;
 
         let values = envelope.data.data;
+        let now = Instant::now();
         let mut guard = self.cache.write().await;
+        if guard.len() >= MAX_CACHED_PATHS && !guard.contains_key(path) {
+            guard.retain(|_, v| v.expires_at > now);
+            if guard.len() >= MAX_CACHED_PATHS
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.expires_at)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
         guard.insert(
             path.to_string(),
             CachedSecrets {
                 values: values.clone(),
-                expires_at: Instant::now() + self.cache_ttl,
+                expires_at: now + self.cache_ttl,
             },
         );
         tracing::debug!(secret_path = path, "refreshed secret cache from openbao");
@@ -175,6 +203,38 @@ impl SecretProvider for InMemorySecretProvider {
     }
 }
 
+/// Hydrate optional runtime secrets from a [`SecretProvider`] into [`AppConfig`] when
+/// `config.openbao_hydrate` is enabled. Missing paths/keys fall back gracefully with warnings.
+pub async fn hydrate_config_secrets(
+    config: &mut AppConfig,
+    provider: &dyn SecretProvider,
+) -> AppResult<usize> {
+    if !config.openbao_hydrate {
+        return Ok(0);
+    }
+    let mut updated = 0_usize;
+    if let Ok(hash) = provider.get_secret("auth", "owner_password_hash").await
+        && !hash.is_empty()
+    {
+        config.owner_password_hash = Some(hash);
+        updated += 1;
+    }
+    if let Ok(key) = provider.get_secret("auth", "owner_api_key").await
+        && !key.is_empty()
+    {
+        config.owner_api_key = key;
+        updated += 1;
+    }
+    if let Ok(sig) = provider.get_secret("auth", "signing_key").await
+        && !sig.is_empty()
+    {
+        config.auth_signing_key = sig;
+        updated += 1;
+    }
+    tracing::info!(hydrated = updated, "runtime secret hydration completed");
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +249,20 @@ mod tests {
             .expect("secret exists");
         assert_eq!(secret.expose(), "s3cr3t");
         assert_eq!(format!("{secret}"), "[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn hydrate_config_secrets_applies_present_keys() {
+        let provider = InMemorySecretProvider::default();
+        provider.insert("auth", "owner_api_key", "vault-key").await;
+        provider.insert("auth", "signing_key", "vault-sign").await;
+        let mut cfg = AppConfig::from_env().expect("default config");
+        cfg.openbao_hydrate = true;
+        let count = hydrate_config_secrets(&mut cfg, &provider)
+            .await
+            .expect("hydrate ok");
+        assert_eq!(count, 2);
+        assert_eq!(cfg.owner_api_key.expose(), "vault-key");
+        assert_eq!(cfg.auth_signing_key.expose(), "vault-sign");
     }
 }

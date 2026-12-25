@@ -26,8 +26,10 @@ flowchart TD
 
 ## Authentication & HTTP Hardening
 
-- **`app-auth`:** Enforced on **all `/api/*` routes in all environments** via `SingleOwnerAuth` (`Argon2id` password verification, HMAC-signed `HttpOnly; SameSite=Lax` cookie, or `Authorization` API key).
-- **`app-resilience`:** Login endpoint protected by `RateLimiter::new(10, 60s)`.
+- **`app-auth`:** Enforced on **all `/api/*` routes in all environments** via `SingleOwnerAuth` — supports Argon2id `OWNER_PASSWORD_HASH` (preferred in prod; generate with `cargo factory hash-password`) and dev plaintext `OWNER_PASSWORD`, SHA-256 pre-hashed constant-time comparisons, `AUTH_SESSION_VERSION` instant revocation, `; Secure` cookie flag in production, and CSRF `Origin` validation on cookie-authenticated mutations.
+- **`app-resilience`:** Login endpoint protected by bounded `RateLimiter` (`max_entries = 10_000`, `10 req/min` per `(client_ip, username)`), returning HTTP `429 Too Many Requests` with `Retry-After`.
+- **Edge Protection:** Caddy gates `/metrics`, `/prometheus/*`, and `/alerts/*` via `forward_auth api-gateway:3000 { uri /api/v1/auth/me }`; Grafana anonymous access defaults to `false`.
+- **Egress Allowlist:** Envoy supports HTTPS `CONNECT` tunneling restricted to explicit approved domains in `infra/egress/envoy.yaml`.
 - **`app-http`:** Default `2 MiB` body limit, `x-content-type-options: nosniff`, `cache-control: no-store` on `/api/*`, and redacted `ErrorBody` JSON.
 
 ## UI Standards (`ui/components.json` + ESLint + TypeScript Strict)
