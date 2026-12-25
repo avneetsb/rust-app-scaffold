@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase 5 — Automated Quality, Property Tests, Ephemeral Integration & Benchmarks)
+- **Property-Based Tests (`proptest`):** Added `tests/props.rs` suites across `app-core`, `app-ml`, `app-storage`, and `app-resilience`.
+- **Ephemeral Real-Container Integration Stack:** Added `compose.test.yaml` (`tmpfs`-backed Postgres 17 + `pgvector`, Valkey 8, NATS JetStream), `crates/app-testkit/tests/integration_ephemeral.rs` (including `up -> down -> up` migration reversibility and mid-run cancel tx proof), and `scripts/run-integration-tests.sh` (`make test-integration`).
+- **Benchmarks & Load Smoke:** Added Criterion benchmarks in `app-cache`, `app-resilience`, and `app-auth`, plus containerized HTTP load smoke runner `scripts/load-smoke.sh` (`make load-smoke`).
+- **Visual QA v2 + A11y:** Upgraded `scripts/visual-qa.sh` with WCAG/A11y invariant checks across desktop/mobile/dark/light/tabs and JSON reporting (`.snapshots/screenshots/qa-report.json`).
+- **`arch-tests` v2 & CI Hardening:** Added `every_utoipa_path_handler_is_wired_into_router`, `no_unbounded_select_star_without_limit`, and `compose_test_uses_tmpfs_and_isolated_ports` (20 total); added `compose.test.yaml`, `evals/run-eval.sh`, and a CI `remove-demo.sh --apply` smoke check to `.github/workflows/ci.yml`.
+
 ### Added (Phase 2 — Small-Model Cognitive Engine)
 - **AST Context v2 (`crates/xtask/src/context.rs`):** `syn`-powered public signature extraction (bodies stripped), 1-hop direct `app-*` trait resolution, keyword-matched `.agent/cards/` & `docs/exemplars/`, ranked `PITFALLS_LEDGER.md` entries, `--json` output, and strict token budget enforcement.
 - **Repair-Hint Verifier (`crates/xtask/src/verify.rs`):** Added line-number-agnostic FNV-1a `error_fingerprint` and deduplicated actionable `repair_hints` (`--repair-hints` flag in text mode; always included in `--json`).

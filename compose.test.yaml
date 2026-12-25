@@ -1,0 +1,51 @@
+# Ephemeral tmpfs-backed integration test stack (zero persistent volumes, zero host port bindings).
+name: rust-app-scaffold-test
+
+networks:
+  test_net:
+    driver: bridge
+
+services:
+  db_test:
+    build:
+      context: ./infra/db
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpass
+      POSTGRES_DB: testdb
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testuser -d testdb"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    networks:
+      - test_net
+
+  redis_test:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    networks:
+      - test_net
+
+  nats_test:
+    image: nats:2.15-alpine
+    command: ["-js", "-m", "8222", "-sd", "/tmp/nats"]
+    tmpfs:
+      - /tmp/nats
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    networks:
+      - test_net

@@ -20,5 +20,12 @@ serde.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "session_verify"
+harness = false
+
 [lints]
 workspace = true

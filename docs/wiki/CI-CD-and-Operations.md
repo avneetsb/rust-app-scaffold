@@ -20,7 +20,7 @@ flowchart LR
 
 | File | Purpose |
 |------|---------|
-| `.github/workflows/ci.yml` | Full Rust, architecture, docs freshness, Mermaid, infra linters, OpenAPI drift, UI, and 5-service Docker build |
+| `.github/workflows/ci.yml` | Full Rust, architecture, docs freshness, Mermaid, infra linters (incl. `compose.test.yaml` & `evals/run-eval.sh`), OpenAPI drift, `remove-demo` smoke, UI, and 5-service Docker build |
 | `.github/workflows/security.yml` | Weekly + push/PR security audit (`cargo-deny`, `--all-features`, `npm audit`, secret & Compose posture checks) |
 | `.github/workflows/wiki-sync.yml` | Mirrors `docs/wiki/*.md` to the remote GitHub Wiki on push to `main` |
 | `.github/workflows/release.yml` | Full validation and release build on `v*` tags |

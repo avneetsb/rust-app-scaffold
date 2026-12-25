@@ -4,7 +4,7 @@ TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run 
 FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
 .PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev down logs ps build \
-        fmt clippy test deny check arch docs bench export-db backup restore \
+        fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
         validate-spec generate mcp tx-status \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
@@ -43,6 +43,8 @@ help:
 	@echo "  make clippy           Run Clippy with -D warnings inside tools container"
 	@echo "  make deny             Run cargo-deny OSS license & advisory audit"
 	@echo "  make test             Run workspace tests inside tools container"
+	@echo "  make test-integration Run ephemeral real-container integration tests (compose.test.yaml)"
+	@echo "  make load-smoke       Run containerized HTTP load smoke test against live stack"
 	@echo "  make bench            Run Criterion benchmarks inside tools container"
 	@echo "  make arch             Enforce repo structure, pooling, observability & secret rules"
 	@echo "  make docs             Enforce required docs suite, links & Mermaid diagrams"
@@ -145,6 +147,12 @@ deny:
 
 test:
 	$(TOOLS) cargo test --workspace --all-targets
+
+test-integration:
+	./scripts/run-integration-tests.sh
+
+load-smoke:
+	./scripts/load-smoke.sh
 
 bench:
 	$(TOOLS) cargo bench --workspace

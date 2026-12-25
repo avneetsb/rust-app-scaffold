@@ -11,5 +11,8 @@ app-core.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

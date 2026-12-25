@@ -107,6 +107,12 @@ clippy:
 test:
     {{tools}} cargo test --workspace --all-targets
 
+test-integration:
+    ./scripts/run-integration-tests.sh
+
+load-smoke:
+    ./scripts/load-smoke.sh
+
 bench:
     {{tools}} cargo bench --workspace
 

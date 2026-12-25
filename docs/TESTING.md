@@ -6,27 +6,28 @@ Run all tests inside the containerized toolchain (zero host dependency) using `m
 
 ```mermaid
 flowchart BT
-  Unit["1. Unit & Fake Tests (crates/* + app-testkit + InMemory*)"]
-  Arch["2. Architecture & Sync Tests (crates/arch-tests + env_example_covers_all_app_config_fields)"]
-  Policy["3. Static Policy Gates (check-architecture, check-docs + Mermaid, check-lifecycle, clippy, deny)"]
-  Contracts["4. Contract Drift & UI Gates (openapi-export, codegen-ts, npm typecheck/lint/build)"]
-  E2E["5. Live Container E2E (/api/v1/auth/login, /demo/api/v1/demo/run-e2e, SIGTERM, backup/restore)"]
-  Unit --> Arch
-  Arch --> Policy
-  Policy --> Contracts
-  Contracts --> E2E
+  Unit["1. Unit & Fake Tests (crates/* + app-testkit + exemplars)"]
+  Props["2. Property Tests (proptest: app-core, app-ml, app-storage, app-resilience)"]
+  Arch["3. Architecture & Sync Tests (crates/arch-tests: 20 fitness functions)"]
+  Policy["4. Static Policy Gates (check-architecture, check-docs, check-lifecycle, clippy, deny)"]
+  Int["5. Ephemeral Container Integration (compose.test.yaml: PG+pgvector, Valkey, NATS)"]
+  Contracts["6. Contract Drift, Remove-Demo Smoke & UI Gates (openapi, codegen-ts, vite)"]
+  Perf["7. Visual QA + A11y (Playwright), Criterion Benches & Load Smoke"]
+  Unit --> Props --> Arch --> Policy --> Int --> Contracts --> Perf
 ```
 
 ## Commands
 
 ```bash
-make test                                  # Workspace unit tests
+make test                                  # Workspace unit, exemplar & property tests
+make test-integration                      # Ephemeral tmpfs PG+pgvector, Valkey, NATS integration tests
 make check                                 # Arch, docs, Mermaid, lifecycle, fmt, clippy, deny, tests
-cargo factory verify --json                # Machine-readable gate output for coding agents
+cargo factory verify --fast --json         # Machine-readable gate output with repair hints
 cargo factory env-sync --check             # Verify .env covers all .env.example keys
 cargo factory doctor                       # Inspect Docker, containers, .env sync, contracts
-make visual-qa                             # Optional headless UI screenshot verification
-make bench                                 # Criterion benchmarks (crates/app-ml)
+make visual-qa                             # Authenticated desktop/mobile dark/light + A11y QA
+make load-smoke                            # Containerized HTTP load smoke (p50/p95/p99 + RPS)
+make bench                                 # Criterion benchmarks (ml, cache, resilience, auth)
 ```
 
 ## Testing Layers

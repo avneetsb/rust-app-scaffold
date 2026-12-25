@@ -11,5 +11,13 @@ app-cache.workspace = true
 app-core.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "limiter"
+harness = false
+
 [lints]
 workspace = true

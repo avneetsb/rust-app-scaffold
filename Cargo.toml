@@ -114,6 +114,7 @@ burn = { version = "0.22", default-features = false, features = ["std", "ndarray
 
 # Benchmarking & Testing
 criterion = { version = "0.8", features = ["html_reports"] }
+proptest = "1.6"
 syn = { version = "2.0", features = ["full"] }
 quote = "1.0"
 

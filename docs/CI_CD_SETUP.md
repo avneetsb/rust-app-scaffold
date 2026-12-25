@@ -29,7 +29,7 @@ flowchart LR
 
 ## Workflows
 
-- **`ci.yml`:** Runs three parallel jobs (`checks`, `lint-infra` with `shellcheck`/`yamllint`/`hadolint`, and `ui-build`), followed by the 5-service `docker-build` matrix (`api-gateway`, `event-worker`, `ml-service`, `migrator`, `scaffold-demo`). `checks` includes `check-docs-freshness.sh`, `cargo check --workspace --benches`, `cargo factory env-sync --check`, OpenAPI drift, and `cargo-deny`.
+- **`ci.yml`:** Runs three parallel jobs (`checks`, `lint-infra` with `shellcheck` incl. `evals/run-eval.sh`, `yamllint` incl. `compose.test.yaml`, `hadolint`, and `ui-build`), followed by the 5-service `docker-build` matrix (`api-gateway`, `event-worker`, `ml-service`, `migrator`, `scaffold-demo`). `checks` includes `check-docs-freshness.sh`, `cargo check --workspace --benches`, `cargo factory env-sync --check`, OpenAPI drift, a `remove-demo.sh --apply` smoke check, and `cargo-deny`.
 - **`security.yml`:** Runs on push/PR/weekly schedule — `cargo-deny` (`all-features`), `cargo check --workspace --all-features --locked`, UI `npm audit --omit=dev --audit-level=high`, secret scan, and Compose security posture checks.
 - **`wiki-sync.yml`:** Publishes `docs/wiki/*.md` (excluding `README.md`) to the remote GitHub Wiki on pushes to `main` touching `docs/wiki/**`.
 - **`release.yml`:** Triggered on `v*` tags; executes full validation and release build.

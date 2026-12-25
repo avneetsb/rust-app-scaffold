@@ -17,5 +17,12 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "cache_hotpath"
+harness = false
+
 [lints]
 workspace = true

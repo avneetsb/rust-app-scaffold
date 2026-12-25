@@ -529,6 +529,92 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_utoipa_path_handler_is_wired_into_router() {
+        let root = workspace_root();
+        let Ok(services) = fs::read_dir(root.join("services")) else {
+            return;
+        };
+        for entry in services.flatten() {
+            let src_dir = entry.path().join("src");
+            if !src_dir.is_dir() {
+                continue;
+            }
+            let mut combined = String::new();
+            let mut handlers = Vec::new();
+            visit_rs(&src_dir, &mut |path| {
+                let src = fs::read_to_string(path).expect("read service rs");
+                combined.push_str(&src);
+                combined.push('\n');
+                let lines: Vec<&str> = src.lines().collect();
+                for (idx, line) in lines.iter().enumerate() {
+                    if line.trim_start().starts_with("#[utoipa::path") {
+                        for candidate in &lines[idx + 1..] {
+                            let t = candidate.trim_start();
+                            if let Some(rest) = t.strip_prefix("async fn ")
+                                && let Some((name, _)) = rest.split_once('(')
+                            {
+                                handlers.push(name.trim().to_string());
+                                break;
+                            }
+                            if t.starts_with("fn ") {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            for h in handlers {
+                assert!(
+                    combined.contains(&format!("routes!({h}"))
+                        || combined.contains(&format!(", {h}"))
+                        || combined.contains(&format!("({h},"))
+                        || combined.contains(&format!(" {h})"))
+                        || combined.contains(&format!(" {h},")),
+                    "utoipa handler '{h}' in {} does not appear to be wired into routes!(...)",
+                    entry.path().display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_unbounded_select_star_without_limit() {
+        let root = workspace_root();
+        for crate_name in ["app-db", "app-jobs"] {
+            let src_dir = root.join("crates").join(crate_name).join("src");
+            visit_rs(&src_dir, &mut |path| {
+                let src = fs::read_to_string(path).expect("read rs");
+                let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
+                let upper = prod.to_ascii_uppercase();
+                for (pos, _) in upper.match_indices("SELECT * FROM") {
+                    let window_end = (pos + 240).min(upper.len());
+                    let window = &upper[pos..window_end];
+                    assert!(
+                        window.contains("LIMIT") || window.contains("WHERE "),
+                        "Unbounded SELECT * FROM without WHERE/LIMIT in {}",
+                        path.display()
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn compose_test_uses_tmpfs_and_isolated_ports() {
+        let root = workspace_root();
+        let src =
+            fs::read_to_string(root.join("compose.test.yaml")).expect("read compose.test.yaml");
+        assert!(
+            src.contains("tmpfs:"),
+            "compose.test.yaml must back test containers with tmpfs"
+        );
+        assert!(
+            !src.contains("8080:"),
+            "compose.test.yaml must not bind host port 8080"
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
