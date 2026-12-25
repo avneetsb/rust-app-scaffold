@@ -1,24 +1,28 @@
-# Pi Barebones Harness Profile (v3 — Software Factory v3 + PR-Native Worktrees)
-# Prefer 14-tool MCP server (`cargo factory mcp`) or bash commands below:
-#   cargo factory context --task "<goal>" --focus <crate> --budget 4000
+# Pi Barebones Harness Profile (v4 — Software Factory v4 + MCP v2)
+# Prefer 20-tool MCP v2 server (`./scripts/mcp-stdio.sh`) or bash commands below:
+#   cargo factory context --task "<goal>" --focus <crate|service|ui> --budget 4000
+#   cargo factory graph --symbol <name>
 #   cargo factory tx begin <slug> --from-origin
-#   cargo factory verify --fast --json --repair-hints
-#   cargo factory tx pr <slug> --title "feat(scope): summary" --auto-merge
+#   ./scripts/policy-proxy.sh --base origin/main && cargo factory verify --fast --json --repair-hints
+#   cargo factory tx pr <slug> --title "feat(scope): summary"
 
 [harness]
 name = "pi"
-mcp_config = ".harnesses/mcp.json"
-mcp_tools_count = 14
+mcp_config = ".mcp.json"
+mcp_launcher = "./scripts/mcp-stdio.sh"
+mcp_tools_count = 20
 context_budget_tokens = 4000
 verifier = "cargo factory verify --fast --json --repair-hints"
-policy_proxy = "./scripts/policy-proxy.sh"
+policy_proxy = "./scripts/policy-proxy.sh --base origin/main"
 repair_loop = "./scripts/agent-loop.sh"
+llm_runner = "./scripts/llm-harness.sh"
 repair_loop_auto_revert = true
 repair_loop_deterministic_autofix = true
 tx_begin = "cargo factory tx begin <slug> --from-origin"
-tx_pr = "cargo factory tx pr <slug> --title \"<title>\" --auto-merge"
+tx_pr = "cargo factory tx pr <slug> --title \"<title>\""
 tx_gc = "cargo factory tx gc"
 snapshot_before_edit = "cargo factory snapshot"
 spec_validator = "cargo factory validate-spec --all --json"
+graph_tool = "cargo factory graph"
 cards_dir = ".agent/cards"
 exemplars_dir = "docs/exemplars"

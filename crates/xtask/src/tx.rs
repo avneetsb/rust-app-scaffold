@@ -11,6 +11,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Ephemeral agent loop / eval scratch files removed before committing a transaction PR.
+const EPHEMERAL_FILES: &[&str] = &[
+    ".agent-prompt.md",
+    ".verify-feedback.json",
+    ".eval-prompt.md",
+    ".verify.json",
+];
+
 /// Persisted metadata for an open worktree transaction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TxRecord {
@@ -105,18 +113,80 @@ fn load_record(root: &Path, raw_name: &str) -> Result<(String, TxRecord, PathBuf
     Ok((name, record, wt_abs))
 }
 
-fn verify_worktree(name: &str, wt_abs: &Path) -> Result<()> {
-    let policy = Command::new("./scripts/policy-proxy.sh")
-        .current_dir(wt_abs)
-        .output();
-    if let Ok(out) = policy
-        && !out.status.success()
-    {
+/// Resolve the worktree path for an existing transaction slug.
+pub fn tx_workdir(root: &Path, raw_name: &str) -> Result<PathBuf> {
+    let (_name, _record, wt_abs) = load_record(root, raw_name)?;
+    if !wt_abs.is_dir() {
+        anyhow::bail!("transaction worktree missing: {}", wt_abs.display());
+    }
+    Ok(wt_abs)
+}
+
+/// Rewrite `.factory-tx/<name>/.git` to use a relative `gitdir:` path so the worktree
+/// works seamlessly across both macOS host and Linux Docker bind mounts (`/workspace`).
+fn rewrite_worktree_gitdir_relative(root: &Path, name: &str, wt_abs: &Path) {
+    let dot_git = wt_abs.join(".git");
+    let Ok(orig) = fs::read_to_string(&dot_git) else {
+        return;
+    };
+    let trimmed = orig.trim();
+    let Some(target) = trimmed.strip_prefix("gitdir:") else {
+        return;
+    };
+    let target_trimmed = target.trim();
+    let expected_suffix = format!(".git/worktrees/{name}");
+    if !target_trimmed.ends_with(&expected_suffix) {
+        return;
+    }
+    let rel_content = format!("gitdir: ../../.git/worktrees/{name}\n");
+    if fs::write(&dot_git, &rel_content).is_err() {
+        return;
+    }
+    let check_ok =
+        git_output(wt_abs, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s == "true");
+    if !check_ok {
+        let _ = fs::write(&dot_git, orig);
+        return;
+    }
+    // Keep the reverse gitdir link portable only if git accepts it too.
+    let reverse_path = root.join(".git/worktrees").join(name).join("gitdir");
+    if let Ok(rev_orig) = fs::read_to_string(&reverse_path) {
+        let rel_back = format!("../../../.factory-tx/{name}/.git\n");
+        if fs::write(&reverse_path, &rel_back).is_ok() {
+            let still_ok = git_output(wt_abs, &["rev-parse", "--is-inside-work-tree"])
+                .is_ok_and(|s| s == "true");
+            if !still_ok {
+                let _ = fs::write(&reverse_path, rev_orig);
+            }
+        }
+    }
+}
+
+fn verify_worktree(root: &Path, name: &str, record: &TxRecord, wt_abs: &Path) -> Result<()> {
+    // Always execute the trusted main-repo policy proxy against the worktree.
+    let policy_script = root.join("scripts/policy-proxy.sh");
+    let policy_out = Command::new(&policy_script)
+        .args([
+            "--workdir",
+            &wt_abs.display().to_string(),
+            "--base",
+            &record.base_commit,
+        ])
+        .current_dir(root)
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to execute trusted policy-proxy at {}",
+                policy_script.display()
+            )
+        })?;
+    if !policy_out.status.success() {
         anyhow::bail!(
             "policy-proxy failed in tx '{name}': {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            String::from_utf8_lossy(&policy_out.stderr).trim()
         );
     }
+
     let report = verify::run_verify(wt_abs, 10, true, false);
     if !report.all_ok {
         anyhow::bail!(
@@ -125,6 +195,22 @@ fn verify_worktree(name: &str, wt_abs: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn remove_ephemeral_untracked(wt_abs: &Path) {
+    for rel in EPHEMERAL_FILES {
+        let p = wt_abs.join(rel);
+        if p.is_file() {
+            let tracked = Command::new("git")
+                .args(["ls-files", "--error-unmatch", rel])
+                .current_dir(wt_abs)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !tracked {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
 }
 
 /// Open a new isolated Git worktree transaction at `.factory-tx/<name>`.
@@ -160,6 +246,7 @@ pub fn tx_begin_with_origin(root: &Path, raw_name: &str, from_origin: bool) -> R
     let branch = format!("tx/{name}");
 
     git_output(root, &["worktree", "add", "-b", &branch, &wt_rel, base_ref])?;
+    rewrite_worktree_gitdir_relative(root, &name, &wt_abs);
 
     let record = TxRecord {
         name: name.clone(),
@@ -229,8 +316,9 @@ pub fn tx_commit(
         anyhow::bail!("transaction worktree missing: {}", wt_abs.display());
     }
 
+    remove_ephemeral_untracked(&wt_abs);
     if !skip_verify {
-        verify_worktree(&name, &wt_abs)?;
+        verify_worktree(root, &name, &record, &wt_abs)?;
     }
 
     let status = git_output(&wt_abs, &["status", "--porcelain"])?;
@@ -280,8 +368,9 @@ pub fn tx_pr(root: &Path, raw_name: &str, opts: &TxPrOptions<'_>) -> Result<Stri
         anyhow::bail!("transaction worktree missing: {}", wt_abs.display());
     }
 
+    remove_ephemeral_untracked(&wt_abs);
     if !opts.skip_verify {
-        verify_worktree(&name, &wt_abs)?;
+        verify_worktree(root, &name, &record, &wt_abs)?;
     }
 
     let status = git_output(&wt_abs, &["status", "--porcelain"])?;
@@ -290,7 +379,10 @@ pub fn tx_pr(root: &Path, raw_name: &str, opts: &TxPrOptions<'_>) -> Result<Stri
         git_output(&wt_abs, &["commit", "-m", opts.title])?;
     }
 
-    git_output(&wt_abs, &["push", "-u", "origin", &record.branch])?;
+    git_output(
+        &wt_abs,
+        &["push", "--force-with-lease", "-u", "origin", &record.branch],
+    )?;
 
     let existing = run_cmd(
         &wt_abs,
@@ -330,11 +422,23 @@ pub fn tx_pr(root: &Path, raw_name: &str, opts: &TxPrOptions<'_>) -> Result<Stri
         }
         run_cmd(&wt_abs, "gh", &args)?
     } else {
+        let mut edit_args = vec!["pr", "edit", &record.branch, "--title", opts.title];
+        if let Some(body_text) = opts.body {
+            edit_args.push("--body");
+            edit_args.push(body_text);
+        }
+        run_cmd(&wt_abs, "gh", &edit_args)?;
         existing
     };
 
     if opts.auto_merge {
+        // Align with pr-automerge.yml label policy (best-effort if label is absent in a fork).
         let _ = run_cmd(
+            &wt_abs,
+            "gh",
+            &["pr", "edit", &record.branch, "--add-label", "auto-merge"],
+        );
+        run_cmd(
             &wt_abs,
             "gh",
             &[
@@ -357,16 +461,31 @@ pub fn tx_sync(root: &Path, raw_name: &str) -> Result<String> {
     if !wt_abs.exists() {
         anyhow::bail!("transaction worktree missing: {}", wt_abs.display());
     }
+    let dirty = git_output(&wt_abs, &["status", "--porcelain"])?;
+    if !dirty.trim().is_empty() {
+        anyhow::bail!(
+            "transaction '{name}' has uncommitted changes; commit or stash them before running `tx sync`"
+        );
+    }
     git_output(&wt_abs, &["fetch", "origin", "main"])?;
-    git_output(&wt_abs, &["rebase", "origin/main"])
-        .with_context(|| format!("rebase conflict syncing tx '{name}' onto origin/main"))?;
+    if let Err(err) = git_output(&wt_abs, &["rebase", "origin/main"]) {
+        let _ = git_output(&wt_abs, &["rebase", "--abort"]);
+        anyhow::bail!(
+            "rebase conflict syncing tx '{name}' onto origin/main (rebase aborted cleanly): {err}"
+        );
+    }
     git_output(&wt_abs, &["rev-parse", "HEAD"])
 }
 
-/// Garbage-collect orphaned transactions whose worktrees are missing or whose PRs/branches are done.
+/// Garbage-collect orphaned transactions whose worktrees are missing or whose PRs/commits merged.
+///
+/// Never deletes a freshly opened worktree (where `HEAD == base_commit`) or a worktree with
+/// uncommitted changes unless its PR is explicitly `MERGED` or `CLOSED`.
 pub fn tx_gc(root: &Path) -> Result<Vec<String>> {
     let entries = tx_status(root)?;
+    let has_origin_main = git_output(root, &["rev-parse", "--verify", "origin/main"]).is_ok();
     let mut cleaned = Vec::new();
+
     for entry in entries {
         let rec = &entry.record;
         let should_clean = if !entry.worktree_exists {
@@ -391,12 +510,17 @@ pub fn tx_gc(root: &Path) -> Result<Vec<String>> {
             .unwrap_or_default();
             if pr_state == "MERGED" || pr_state == "CLOSED" {
                 true
+            } else if entry.changed_files > 0 || pr_state == "OPEN" || !has_origin_main {
+                false
             } else {
-                git_output(
-                    root,
-                    &["merge-base", "--is-ancestor", &rec.branch, "origin/main"],
-                )
-                .is_ok()
+                let branch_head = git_output(root, &["rev-parse", &rec.branch]).unwrap_or_default();
+                !branch_head.is_empty()
+                    && branch_head != rec.base_commit
+                    && git_output(
+                        root,
+                        &["merge-base", "--is-ancestor", &rec.branch, "origin/main"],
+                    )
+                    .is_ok()
             }
         };
 
@@ -412,13 +536,26 @@ pub fn tx_gc(root: &Path) -> Result<Vec<String>> {
 pub fn tx_abort(root: &Path, raw_name: &str) -> Result<()> {
     let name = validate_tx_slug(raw_name)?;
     let meta_file = meta_path(root, &name);
+    let wt_rel = format!(".factory-tx/{name}");
+    let wt_abs = root.join(&wt_rel);
+    let branch = format!("tx/{name}");
+    let branch_exists = git_output(
+        root,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )
+    .is_ok();
+
+    if !meta_file.exists() && !wt_abs.exists() && !branch_exists {
+        anyhow::bail!("unknown transaction '{name}'");
+    }
+
     let record = fs::read_to_string(&meta_file)
         .ok()
         .and_then(|raw| serde_json::from_str::<TxRecord>(&raw).ok())
         .unwrap_or(TxRecord {
             name: name.clone(),
-            branch: format!("tx/{name}"),
-            worktree_path: format!(".factory-tx/{name}"),
+            branch,
+            worktree_path: wt_rel,
             base_branch: String::new(),
             base_commit: String::new(),
             created_at: Utc::now(),
@@ -481,16 +618,28 @@ mod tests {
         let tmp = init_temp_repo("factory_tx_test");
         let rec = tx_begin(&tmp, "smoke-tx").expect("tx begin");
         assert_eq!(rec.branch, "tx/smoke-tx");
-        assert!(tmp.join(&rec.worktree_path).exists());
+        let wt_abs = tmp.join(&rec.worktree_path);
+        assert!(wt_abs.exists());
 
-        fs::write(tmp.join(&rec.worktree_path).join("scratch.txt"), "data").expect("write scratch");
+        // Ensure relative gitdir rewrite keeps git commands healthy in the worktree.
+        let dot_git = fs::read_to_string(wt_abs.join(".git")).expect("read .git file");
+        assert!(
+            dot_git.contains("../../.git/worktrees/smoke-tx"),
+            "expected relative gitdir, got: {dot_git}"
+        );
+        assert_eq!(
+            git_output(&wt_abs, &["rev-parse", "--is-inside-work-tree"]).expect("worktree check"),
+            "true"
+        );
+
+        fs::write(wt_abs.join("scratch.txt"), "data").expect("write scratch");
         let list = tx_status(&tmp).expect("tx status");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].changed_files, 1);
 
         tx_abort(&tmp, "smoke-tx").expect("tx abort");
         assert!(tx_status(&tmp).expect("status after abort").is_empty());
-        assert!(!tmp.join(&rec.worktree_path).exists());
+        assert!(!wt_abs.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -531,6 +680,39 @@ mod tests {
         let cleaned = tx_gc(&tmp).expect("tx gc");
         assert_eq!(cleaned, vec!["orphan-tx".to_string()]);
         assert!(tx_status(&tmp).expect("status").is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tx_gc_preserves_fresh_and_dirty_worktrees() {
+        let tmp = init_temp_repo("factory_tx_gc_preserve");
+        let head = git_output(&tmp, &["rev-parse", "HEAD"]).expect("head");
+        // Simulate origin/main pointing at HEAD so ancestor check would trigger without the guard.
+        git_output(&tmp, &["update-ref", "refs/remotes/origin/main", &head])
+            .expect("set origin/main");
+
+        let fresh = tx_begin(&tmp, "fresh-tx").expect("begin fresh");
+        let dirty = tx_begin(&tmp, "dirty-tx").expect("begin dirty");
+        fs::write(tmp.join(&dirty.worktree_path).join("wip.txt"), "work").expect("write wip");
+
+        let cleaned = tx_gc(&tmp).expect("tx gc");
+        assert!(
+            cleaned.is_empty(),
+            "tx_gc must never delete fresh or dirty worktrees, deleted: {cleaned:?}"
+        );
+        assert!(tmp.join(&fresh.worktree_path).exists());
+        assert!(tmp.join(&dirty.worktree_path).exists());
+
+        tx_abort(&tmp, "fresh-tx").expect("abort fresh");
+        tx_abort(&tmp, "dirty-tx").expect("abort dirty");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tx_abort_errors_on_unknown_slug() {
+        let tmp = init_temp_repo("factory_tx_abort_unknown");
+        let err = tx_abort(&tmp, "does-not-exist").expect_err("must error on unknown slug");
+        assert!(err.to_string().contains("unknown transaction"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

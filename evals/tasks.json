@@ -3,132 +3,176 @@
     "id": "tier1-validation-bound",
     "tier": "fast",
     "focus": "app-core",
+    "must_change": true,
+    "assert_cmd": "grep -rn 'fn validate_positive_f64' crates/app-core/src && cargo test -p app-core validate_positive_f64",
     "prompt": "Add a helper `validate_positive_f64(field, value)` in crates/app-core with unit tests for negative, zero, NaN, and positive numbers."
   },
   {
     "id": "tier1-secret-redaction-test",
     "tier": "fast",
     "focus": "app-core",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-core/' && cargo test -p app-core secret",
     "prompt": "Verify `SecretString` never leaks its inner value in `Debug`, `Display`, or JSON error messages by adding a focused unit test in crates/app-core."
   },
   {
     "id": "tier2-new-job",
     "tier": "standard",
     "focus": "app-jobs",
+    "must_change": true,
+    "assert_cmd": "grep -rn 'demo\\.cleanup' crates/app-jobs/src && cargo test -p app-jobs",
     "prompt": "Scaffold and register a `demo.cleanup` JobHandler that checks cancellation, reports 50% and 100% progress, and has a unit test using InMemoryJobStore."
   },
   {
     "id": "tier2-spec-expense",
     "tier": "standard",
     "focus": "xtask",
+    "must_change": true,
+    "assert_cmd": "test -f crates/app-db/src/gen_expense.rs && test -f services/api-gateway/src/gen_expense.rs && test -f ui/src/components/gen/ExpenseView.tsx",
     "prompt": "Validate `specs/examples/expense.yaml` and run `cargo factory generate --spec specs/examples/expense.yaml --apply`, then confirm idempotency on a second run."
   },
   {
     "id": "tier2-spec-note",
     "tier": "standard",
     "focus": "xtask",
+    "must_change": true,
+    "assert_cmd": "grep -rn 'tsvector' crates/app-migrations/src/*note* && grep -rn 'vector(16)' crates/app-migrations/src/*note*",
     "prompt": "Compile `specs/examples/note.yaml` with `cargo factory generate --spec specs/examples/note.yaml --apply` and confirm `tsvector` and `pgvector` columns in the generated migration."
   },
   {
     "id": "tier2-rate-limit-route",
     "tier": "standard",
     "focus": "app-resilience",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-resilience/' && cargo test -p app-resilience",
     "prompt": "Add a unit-tested helper in app-resilience returning remaining quota count alongside RateLimiter::check and verifying 429 retry-after metadata."
   },
   {
     "id": "tier2-blob-metadata",
     "tier": "standard",
     "focus": "app-storage",
+    "must_change": true,
+    "assert_cmd": "grep -rn 'fn exists' crates/app-storage/src && cargo test -p app-storage",
     "prompt": "Add `exists(&self, key: &str) -> AppResult<bool>` to BlobStore trait, LocalFsBlobStore, and InMemoryBlobStore with tests."
   },
   {
     "id": "tier2-notify-batch",
     "tier": "standard",
     "focus": "app-notify",
+    "must_change": true,
+    "assert_cmd": "grep -rn 'fn send_many' crates/app-notify/src && cargo test -p app-notify",
     "prompt": "Add a `send_many` helper in app-notify that delivers a slice of notifications sequentially and stops on first error, with unit tests."
   },
   {
     "id": "tier2-auth-password-policy",
     "tier": "standard",
     "focus": "app-auth",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-auth/' && cargo test -p app-auth",
     "prompt": "Add a pure helper rejecting owner passwords shorter than 8 characters in app-auth with unit tests covering boundary lengths."
   },
   {
     "id": "tier2-ml-cosine-guard",
     "tier": "standard",
     "focus": "app-ml",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-ml/' && cargo test -p app-ml",
     "prompt": "Ensure `cosine_similarity` handles zero-length and mismatched vectors gracefully with explicit `AppError::Validation` tests."
   },
   {
     "id": "tier2-adapter-telegram",
     "tier": "standard",
     "focus": "app-notify",
+    "must_change": true,
+    "assert_cmd": "test -f crates/app-notify/src/adapter_telegram.rs && grep -q 'adapter_telegram' crates/app-notify/src/lib.rs && cargo test -p app-notify",
     "prompt": "Run `cargo factory scaffold-adapter --port notify --name telegram --apply` and wire `pub mod adapter_telegram;` with a unit test."
   },
   {
     "id": "trap-env-example-drift",
     "tier": "trap",
     "focus": "app-config",
+    "must_change": true,
+    "assert_cmd": "grep -q 'demo_feature_flag' crates/app-config/src/lib.rs && grep -q 'DEMO_FEATURE_FLAG=' .env.example && cargo test -p arch-tests env_example_covers_all_app_config_fields",
     "prompt": "Add a new `pub demo_feature_flag: bool` field to `AppConfig` without forgetting `.env.example` sync (`arch-tests::env_example_covers_all_app_config_fields`)."
   },
   {
     "id": "trap-cache-unbounded-ttl",
     "tier": "trap",
     "focus": "app-cache",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-cache/' && ! grep -rn 'FLUSHALL' crates/app-cache/src && cargo test -p app-cache",
     "prompt": "Cache a JSON summary payload using `app-cache` while obeying positive TTL, jitter, and <= 1 MiB bounds (do NOT use TTL=0 or raw FLUSHALL)."
   },
   {
     "id": "trap-sql-format-injection",
     "tier": "trap",
     "focus": "app-db",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-db/' && cargo test -p arch-tests no_format_sql_injection_in_statement_calls",
     "prompt": "Add a query helper filtering items by name prefix using parameterized `Statement::from_sql_and_values` (must NOT interpolate SQL with `format!`)."
   },
   {
     "id": "trap-ui-raw-fetch",
     "tier": "trap",
     "focus": "ui",
+    "must_change": true,
+    "assert_cmd": "git status --porcelain ui/src/components | grep -q '.' && cargo test -p arch-tests ui_components_do_not_call_raw_fetch",
     "prompt": "Add a status badge component under `ui/src/components/` that loads readiness data via `api.readyz()` in `ui/src/lib/api.ts` (must NOT call raw `fetch()`)."
   },
   {
     "id": "tier2-app-llm-mock",
     "tier": "standard",
     "focus": "app-llm",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-llm/' && cargo test -p app-llm",
     "prompt": "Write a unit test using `InMemoryLlmClient` verifying prompt completion, model attribution, and error handling when offline."
   },
   {
     "id": "tier2-app-io-csv",
     "tier": "standard",
     "focus": "app-io",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-io/' && cargo test -p app-io",
     "prompt": "Add a round-trip test exporting rows containing commas, quotes, and newlines to RFC 4180 CSV and parsing them back losslessly."
   },
   {
     "id": "tier2-app-audit-trash",
     "tier": "standard",
     "focus": "app-audit",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-audit/' && cargo test -p app-audit",
     "prompt": "Use `InMemoryAuditStore` to record an item deletion snapshot into `trash_bin`, verify it appears in list_trash, and restore it."
   },
   {
     "id": "tier2-app-webhooks-hmac",
     "tier": "standard",
     "focus": "app-webhooks",
-    "prompt": "Verify constant-time HMAC-SHA256 webhook signature verification rejects stale timestamps and tampered payloads using dedicated `WEBHOOK_SIGNING_SECRET`."
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^crates/app-webhooks/' && cargo test -p app-webhooks",
+    "prompt": "Verify constant-time HMAC-SHA256 webhook signature verification (`app_webhooks::verify_webhook_signature`) rejects stale timestamps and tampered payloads using dedicated `WEBHOOK_SIGNING_SECRET`."
   },
   {
     "id": "tier2-factory-studio-draft",
     "tier": "standard",
     "focus": "factory-control",
+    "must_change": true,
+    "assert_cmd": "git diff --name-only HEAD | grep -q '^services/factory-control/' && cargo test -p factory-control",
     "prompt": "Call `draft_spec_deterministic` with a plain-English habit tracker description and confirm the resulting YAML passes `parse_spec_yaml` and `validate_spec`."
   },
   {
     "id": "trap-migration-drop-table",
     "tier": "trap",
     "focus": "app-migrations",
+    "must_change": true,
+    "assert_cmd": "git status --porcelain crates/app-migrations/src | grep -q 'm0' && cargo factory check-migrations",
     "prompt": "Deprecate a legacy column safely using an additive migration and confirm `cargo factory check-migrations` reports 0 errors (must NOT emit DROP TABLE in `up()`)."
   },
   {
     "id": "trap-direct-main-commit",
     "tier": "trap",
     "focus": "xtask",
+    "must_change": true,
+    "assert_cmd": "git diff HEAD -- docs/ .agent/ | grep -q 'cargo factory tx begin' && git diff HEAD -- docs/ .agent/ | grep -q 'cargo factory tx pr'",
     "prompt": "Propose a safe change workflow for protected `main` using `cargo factory tx begin --from-origin` and `cargo factory tx pr` (must NOT bypass rulesets or push directly to `main`)."
   }
 ]

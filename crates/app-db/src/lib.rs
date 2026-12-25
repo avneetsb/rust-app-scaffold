@@ -249,6 +249,7 @@ pub async fn insert_telemetry_batch(db: &DbPool, rows: &[TelemetryRow]) -> AppRe
         values.push(row.tags.clone().into());
         values.push(row.recorded_at.into());
     }
+    // ARCH_ALLOW_STATIC_SQL: dynamic positional placeholders ($1..$N) only; all row values are bound via SeaORM parameters
     let sql = format!(
         "INSERT INTO telemetry_events (id, event_name, service, value, tags, recorded_at) VALUES {} ON CONFLICT (id, recorded_at) DO NOTHING",
         tuples.join(", ")

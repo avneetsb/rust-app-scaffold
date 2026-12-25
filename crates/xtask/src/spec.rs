@@ -218,6 +218,25 @@ const SQL_RESERVED: &[&str] = &[
     "select", "table", "from", "where", "order", "group", "user", "index", "default",
 ];
 
+const RUST_KEYWORDS: &[&str] = &[
+    "type", "match", "mod", "ref", "fn", "impl", "trait", "struct", "enum", "let", "mut", "pub",
+    "use", "crate", "self", "super", "async", "await", "move", "loop", "for", "while", "if",
+    "else", "in", "as", "where", "const", "static", "return", "break", "continue", "extern",
+    "unsafe", "dyn", "true", "false", "box", "yield", "try", "abstract", "become", "do", "final",
+    "macro", "override", "priv", "typeof", "unsized", "virtual",
+];
+
+const BUILTIN_TABLES: &[&str] = &[
+    "items",
+    "documents",
+    "telemetry_events",
+    "background_jobs",
+    "job_runs",
+    "audit_logs",
+    "trash_bin",
+    "seaql_migrations",
+];
+
 const IMPLICIT_COLUMNS: &[&str] = &["id", "created_at", "updated_at"];
 
 /// Validate a snake_case identifier (`^[a-z][a-z0-9_]*$`, 1..=48 chars).
@@ -233,7 +252,130 @@ pub fn validate_snake_ident(raw: &str, label: &str) -> Result<String> {
     {
         anyhow::bail!("{label} '{s}' must match ^[a-z][a-z0-9_]*$");
     }
+    if RUST_KEYWORDS.contains(&s) {
+        anyhow::bail!("{label} '{s}' is a Rust keyword");
+    }
     Ok(s.to_string())
+}
+
+fn is_valid_uuid_str(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    let expected = [8, 4, 4, 4, 12];
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip(expected.iter())
+            .all(|(p, &len)| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn has_unsafe_text_chars(raw: &str) -> bool {
+    raw.chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\' | '`' | '<' | '>' | '{' | '}'))
+}
+
+fn validate_field_default(field: &FieldSpec) -> Result<()> {
+    let Some(def) = &field.default else {
+        return Ok(());
+    };
+    let trimmed = def.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("field '{}' default must not be empty", field.name);
+    }
+    if trimmed.chars().any(char::is_control) {
+        anyhow::bail!("field '{}' default contains control characters", field.name);
+    }
+    match field.field_type {
+        FieldType::Bool => {
+            if !trimmed.eq_ignore_ascii_case("true") && !trimmed.eq_ignore_ascii_case("false") {
+                anyhow::bail!(
+                    "bool field '{}' default must be 'true' or 'false' (got '{trimmed}')",
+                    field.name
+                );
+            }
+        }
+        FieldType::I64 => {
+            trimmed.parse::<i64>().with_context(|| {
+                format!(
+                    "i64 field '{}' default must be a valid integer (got '{trimmed}')",
+                    field.name
+                )
+            })?;
+        }
+        FieldType::F64 => {
+            let f: f64 = trimmed.parse().with_context(|| {
+                format!(
+                    "f64 field '{}' default must be a finite number (got '{trimmed}')",
+                    field.name
+                )
+            })?;
+            if !f.is_finite() {
+                anyhow::bail!("f64 field '{}' default must be finite", field.name);
+            }
+        }
+        FieldType::String | FieldType::Text => {
+            if trimmed.contains('"')
+                || trimmed.contains('\\')
+                || trimmed.contains('#')
+                || trimmed.contains(';')
+                || trimmed.contains("--")
+                || trimmed.contains("/*")
+            {
+                anyhow::bail!(
+                    "string field '{}' default contains disallowed SQL/Rust characters",
+                    field.name
+                );
+            }
+        }
+        FieldType::Enum => {
+            if !field.values.iter().any(|v| v == trimmed) {
+                anyhow::bail!(
+                    "enum field '{}' default '{trimmed}' must be one of {:?}",
+                    field.name,
+                    field.values
+                );
+            }
+        }
+        FieldType::Uuid => {
+            if !trimmed.eq_ignore_ascii_case("gen_random_uuid()") && !is_valid_uuid_str(trimmed) {
+                anyhow::bail!(
+                    "uuid field '{}' default must be 'gen_random_uuid()' or a UUID literal (got '{trimmed}')",
+                    field.name
+                );
+            }
+        }
+        FieldType::Timestamp => {
+            if !trimmed.eq_ignore_ascii_case("now()")
+                && !trimmed.eq_ignore_ascii_case("current_timestamp")
+            {
+                anyhow::bail!(
+                    "timestamp field '{}' default must be 'NOW()' or 'CURRENT_TIMESTAMP' (got '{trimmed}')",
+                    field.name
+                );
+            }
+        }
+        FieldType::Date => {
+            if !trimmed.eq_ignore_ascii_case("current_date")
+                && chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_err()
+            {
+                anyhow::bail!(
+                    "date field '{}' default must be 'CURRENT_DATE' or YYYY-MM-DD (got '{trimmed}')",
+                    field.name
+                );
+            }
+        }
+        FieldType::Json => {
+            if trimmed.contains('#') || trimmed.contains('\'') {
+                anyhow::bail!(
+                    "json field '{}' default must not contain '#' or single quotes",
+                    field.name
+                );
+            }
+            let _: Value = serde_json::from_str(trimmed).with_context(|| {
+                format!("json field '{}' default must be valid JSON", field.name)
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Parse a `.yaml`, `.yml`, or `.json` spec file into a [`FeatureSpec`].
@@ -321,10 +463,27 @@ pub fn validate_spec(spec: &FeatureSpec) -> Result<Vec<String>> {
     if let Err(e) = validate_snake_ident(&spec.entity, "entity") {
         errors.push(e.to_string());
     }
-    if let Some(table) = &spec.table
-        && let Err(e) = validate_snake_ident(table, "table")
+    if let Some(table) = &spec.table {
+        if let Err(e) = validate_snake_ident(table, "table") {
+            errors.push(e.to_string());
+        } else if BUILTIN_TABLES.contains(&table.as_str()) {
+            errors.push(format!(
+                "table '{table}' collides with a built-in platform table"
+            ));
+        }
+    } else if BUILTIN_TABLES.contains(&format!("{}s", spec.entity).as_str()) {
+        errors.push(format!(
+            "entity '{}' collides with a built-in platform table",
+            spec.entity
+        ));
+    }
+    if has_unsafe_text_chars(&spec.description) {
+        errors.push("description contains disallowed control or quote/template chars".to_string());
+    }
+    if let Some(title) = &spec.ui.title
+        && has_unsafe_text_chars(title)
     {
-        errors.push(e.to_string());
+        errors.push("ui.title contains disallowed control or quote/template chars".to_string());
     }
     if spec.fields.is_empty() {
         errors.push("fields must contain at least one field".to_string());
@@ -358,6 +517,9 @@ pub fn validate_spec(spec: &FeatureSpec) -> Result<Vec<String>> {
                 field.name
             ));
         }
+        if let Err(e) = validate_field_default(field) {
+            errors.push(e.to_string());
+        }
         if field.field_type == FieldType::Enum {
             if field.values.is_empty() {
                 errors.push(format!(
@@ -388,6 +550,16 @@ pub fn validate_spec(spec: &FeatureSpec) -> Result<Vec<String>> {
     validate_workflow(spec.workflow.as_ref(), &mut errors);
     validate_routes(&spec.api, &mut errors);
     validate_jobs(&spec.jobs, &mut errors);
+
+    for col in &spec.ui.columns {
+        let is_implicit = IMPLICIT_COLUMNS.contains(&col.as_str())
+            || (col == "status" && spec.workflow.is_some());
+        if !is_implicit && !seen_fields.contains(col.as_str()) {
+            errors.push(format!(
+                "ui.columns entry '{col}' does not match any declared field or implicit column"
+            ));
+        }
+    }
 
     if spec.searchable
         && !spec
@@ -476,6 +648,12 @@ fn validate_jobs(jobs: &[JobDef], errors: &mut Vec<String>) {
         if !seen.insert(job.name.clone()) {
             errors.push(format!("duplicate job name '{}'", job.name));
         }
+        if has_unsafe_text_chars(&job.description) {
+            errors.push(format!(
+                "job '{}' description contains disallowed control or quote/template chars",
+                job.name
+            ));
+        }
         match job.schedule.as_str() {
             "once" => {}
             "interval" => {
@@ -487,14 +665,17 @@ fn validate_jobs(jobs: &[JobDef], errors: &mut Vec<String>) {
                 }
             }
             "cron" => {
-                if job
-                    .cron_expr
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .is_empty()
-                {
-                    errors.push(format!("cron job '{}' requires cron_expr", job.name));
+                let expr = job.cron_expr.as_deref().map(str::trim).unwrap_or("");
+                let tokens: Vec<&str> = expr.split_whitespace().collect();
+                let valid_chars = expr.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b' ' | b'*' | b'/' | b',' | b'-' | b'?' | b'#')
+                });
+                if !(5..=7).contains(&tokens.len()) || !valid_chars {
+                    errors.push(format!(
+                        "cron job '{}' has invalid cron_expr '{expr}' (expected 5..=7 cron fields)",
+                        job.name
+                    ));
                 }
             }
             other => errors.push(format!(
@@ -653,5 +834,62 @@ mod tests {
         assert!(err.contains("'status' is reserved"));
         assert!(err.contains("workflow.initial 'ghost'"));
         assert!(err.contains("self-transition"));
+    }
+
+    #[test]
+    fn rejects_sql_injection_keywords_builtin_tables_and_bad_ui_columns() {
+        let spec = FeatureSpec {
+            version: 1,
+            entity: "item".into(),
+            table: None,
+            description: String::new(),
+            fields: vec![
+                FieldSpec {
+                    name: "type".into(),
+                    field_type: FieldType::String,
+                    nullable: false,
+                    unique: false,
+                    indexed: false,
+                    default: Some("x'); DROP TABLE items; --".into()),
+                    max_len: None,
+                    values: Vec::new(),
+                },
+                FieldSpec {
+                    name: "amount".into(),
+                    field_type: FieldType::I64,
+                    nullable: false,
+                    unique: false,
+                    indexed: false,
+                    default: Some("not_a_num".into()),
+                    max_len: None,
+                    values: Vec::new(),
+                },
+            ],
+            searchable: false,
+            embeddable: false,
+            workflow: None,
+            api: ApiSpec::default(),
+            jobs: vec![JobDef {
+                name: "bad_cron".into(),
+                schedule: "cron".into(),
+                interval_secs: None,
+                cron_expr: Some("invalid".into()),
+                description: String::new(),
+            }],
+            ui: UiSpec {
+                enabled: true,
+                title: Some("Bad \"Title\"".into()),
+                icon: None,
+                columns: vec!["nonexistent".into()],
+            },
+        };
+        let err = validate_spec(&spec).expect_err("must fail").to_string();
+        assert!(err.contains("Rust keyword"));
+        assert!(err.contains("built-in platform table"));
+        assert!(err.contains("disallowed SQL/Rust characters"));
+        assert!(err.contains("valid integer"));
+        assert!(err.contains("invalid cron_expr"));
+        assert!(err.contains("ui.title"));
+        assert!(err.contains("ui.columns entry 'nonexistent'"));
     }
 }

@@ -171,6 +171,45 @@ fn table_name(spec: &FeatureSpec) -> String {
         .unwrap_or_else(|| pluralize(&spec.entity))
 }
 
+fn format_sql_default(f: &FieldSpec, raw: &str) -> String {
+    let trimmed = raw.trim();
+    match f.field_type {
+        FieldType::Bool => {
+            if trimmed.eq_ignore_ascii_case("true") {
+                "TRUE".to_string()
+            } else {
+                "FALSE".to_string()
+            }
+        }
+        FieldType::I64 | FieldType::F64 => trimmed.to_string(),
+        FieldType::String | FieldType::Text | FieldType::Enum => {
+            format!("'{}'", trimmed.replace('\'', "''"))
+        }
+        FieldType::Uuid => {
+            if trimmed.eq_ignore_ascii_case("gen_random_uuid()") {
+                "gen_random_uuid()".to_string()
+            } else {
+                format!("'{trimmed}'::uuid")
+            }
+        }
+        FieldType::Timestamp => {
+            if trimmed.eq_ignore_ascii_case("current_timestamp") {
+                "CURRENT_TIMESTAMP".to_string()
+            } else {
+                "NOW()".to_string()
+            }
+        }
+        FieldType::Date => {
+            if trimmed.eq_ignore_ascii_case("current_date") {
+                "CURRENT_DATE".to_string()
+            } else {
+                format!("'{trimmed}'::date")
+            }
+        }
+        FieldType::Json => format!("'{trimmed}'::jsonb"),
+    }
+}
+
 fn sql_type(f: &FieldSpec) -> String {
     let base = match f.field_type {
         FieldType::String | FieldType::Enum => format!("VARCHAR({})", f.max_len.unwrap_or(255)),
@@ -191,7 +230,7 @@ fn sql_type(f: &FieldSpec) -> String {
         clause.push_str(" UNIQUE");
     }
     if let Some(def) = &f.default {
-        let _ = write!(clause, " DEFAULT {def}");
+        let _ = write!(clause, " DEFAULT {}", format_sql_default(f, def));
     } else if !f.nullable {
         match f.field_type {
             FieldType::String | FieldType::Text => clause.push_str(" DEFAULT ''"),
@@ -614,10 +653,16 @@ fn emit_db(ctx: &mut EmitCtx<'_>) -> Result<()> {
         wf_mem_impl,
         wf_test,
     ) = if let Some(wf) = &spec.workflow {
-        let from_state = &wf.transitions[0].from;
-        let to_state = &wf.transitions[0].to;
-        let from_v = to_pascal(from_state);
-        let to_v = to_pascal(to_state);
+        let mut trans_asserts = String::new();
+        for t in &wf.transitions {
+            let fv = to_pascal(&t.from);
+            let tv = to_pascal(&t.to);
+            let _ = writeln!(
+                trans_asserts,
+                "        assert!({pascal}Status::{fv}.can_transition({pascal}Status::{tv}));"
+            );
+        }
+        let init_v = to_pascal(&wf.initial);
         (
             emit_workflow_enum(pascal, wf),
             "        /// Current workflow status.\n        pub status: String,\n",
@@ -663,11 +708,8 @@ fn emit_db(ctx: &mut EmitCtx<'_>) -> Result<()> {
             format!(
                 r#"    #[tokio::test]
     async fn {entity}_workflow_enforces_transitions() {{
-        let initial = {pascal}Status::parse_status("{from_state}").expect("valid from");
-        let next = {pascal}Status::parse_status("{to_state}").expect("valid to");
-        assert!(initial.can_transition(next));
-        assert!(!next.can_transition(initial) || {pascal}Status::{from_v} == {pascal}Status::{to_v});
-    }}
+        assert!(!{pascal}Status::{init_v}.can_transition({pascal}Status::{init_v}));
+{trans_asserts}    }}
 "#
             ),
         )
@@ -988,6 +1030,12 @@ fn emit_api(ctx: &mut EmitCtx<'_>) -> Result<()> {
     }
 
     let has_wf = spec.workflow.is_some();
+    let wants = |r: &str| spec.api.routes.is_empty() || spec.api.routes.iter().any(|x| x == r);
+    let want_list = wants("list");
+    let want_get = wants("get");
+    let want_create = wants("create");
+    let want_update = wants("update");
+    let want_delete = wants("delete");
     let wf_dto_field = if has_wf {
         "    pub status: String,\n"
     } else {
@@ -998,13 +1046,61 @@ fn emit_api(ctx: &mut EmitCtx<'_>) -> Result<()> {
     } else {
         ""
     };
-    let use_cache = if spec.api.cached {
+    let use_cache = if spec.api.cached && want_get {
         "use app_cache::{get_or_load_json, jittered_ttl};\n"
     } else {
         ""
     };
-    let use_events = if spec.api.publish_events {
+    let use_events = if spec.api.publish_events && want_create {
         "use app_events::publish_event;\n"
+    } else {
+        ""
+    };
+    let need_query = want_list;
+    let need_path = want_get || want_update || want_delete || has_wf;
+    let need_status = want_create || want_delete;
+    let need_page_req = want_list;
+    let need_app_err = want_get || want_update || want_delete || has_wf;
+    let need_new = want_create;
+    let need_upd = want_update;
+
+    let mut core_imports = Vec::new();
+    if need_app_err {
+        core_imports.push("AppError");
+    }
+    if need_page_req {
+        core_imports.push("PageRequest");
+    }
+    let core_import_line = if core_imports.is_empty() {
+        String::new()
+    } else {
+        format!("use app_core::{{{}}};\n", core_imports.join(", "))
+    };
+
+    let mut db_imports = Vec::new();
+    if need_new {
+        db_imports.push(format!("New{pascal}"));
+    }
+    if need_upd {
+        db_imports.push(format!("Update{pascal}"));
+    }
+    db_imports.push(format!("{pascal}Repository"));
+    db_imports.push(format!("{pascal}Store"));
+    if has_wf {
+        db_imports.push(format!("{pascal}Status"));
+    }
+    db_imports.push(entity.to_string());
+
+    let mut extract_imports = Vec::new();
+    if need_path {
+        extract_imports.push("Path");
+    }
+    if need_query {
+        extract_imports.push("Query");
+    }
+    extract_imports.push("State");
+    let status_import = if need_status {
+        ",\n    http::StatusCode"
     } else {
         ""
     };
@@ -1056,7 +1152,239 @@ fn emit_api(ctx: &mut EmitCtx<'_>) -> Result<()> {
         String::new()
     };
 
-    let (wf_schema_def, wf_handler, wf_route_line, wf_openapi_entry, wf_import) = if has_wf {
+    let mut router_lines = String::new();
+    let mut collection_handlers = Vec::new();
+    if want_list {
+        collection_handlers.push(format!("list_{table}"));
+    }
+    if want_create {
+        collection_handlers.push(format!("create_{entity}"));
+    }
+    if !collection_handlers.is_empty() {
+        let _ = writeln!(
+            router_lines,
+            "        .routes(routes!({}))",
+            collection_handlers.join(", ")
+        );
+    }
+    let mut item_handlers = Vec::new();
+    if want_get {
+        item_handlers.push(format!("get_{entity}"));
+    }
+    if want_update {
+        item_handlers.push(format!("update_{entity}"));
+    }
+    if want_delete {
+        item_handlers.push(format!("delete_{entity}"));
+    }
+    if !item_handlers.is_empty() {
+        let _ = writeln!(
+            router_lines,
+            "        .routes(routes!({}))",
+            item_handlers.join(", ")
+        );
+    }
+    if has_wf {
+        let _ = writeln!(
+            router_lines,
+            "        .routes(routes!(transition_{entity}))"
+        );
+    }
+
+    let mut extra_schemas = Vec::new();
+    let list_query_def = if want_list {
+        format!(
+            r#"#[derive(Debug, Deserialize)]
+pub(crate) struct {pascal}ListQuery {{
+    page: Option<u64>,
+    per_page: Option<u64>,
+}}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct {pascal}PageDto {{
+    pub items: Vec<{pascal}Dto>,
+    pub page: u64,
+    pub per_page: u64,
+    pub total: u64,
+}}
+
+"#
+        )
+    } else {
+        String::new()
+    };
+    if want_list {
+        extra_schemas.push(format!("crate::gen_{entity}::{pascal}PageDto"));
+    }
+    let create_req_def = if want_create {
+        extra_schemas.push(format!("crate::gen_{entity}::Create{pascal}Request"));
+        format!(
+            "#[derive(Debug, Deserialize, ToSchema)]\npub(crate) struct Create{pascal}Request {{\n{req_fields}}}\n\n"
+        )
+    } else {
+        String::new()
+    };
+    let update_req_def = if want_update {
+        extra_schemas.push(format!("crate::gen_{entity}::Update{pascal}Request"));
+        format!(
+            "#[derive(Debug, Deserialize, ToSchema)]\npub(crate) struct Update{pascal}Request {{\n{req_fields}}}\n\n"
+        )
+    } else {
+        String::new()
+    };
+
+    let list_handler = if want_list {
+        format!(
+            r#"#[utoipa::path(
+    get,
+    path = "/api/v1/{table}",
+    responses((status = 200, description = "Paginated {table}", body = {pascal}PageDto))
+)]
+async fn list_{table}(
+    State(state): State<AppState>,
+    Query(query): Query<{pascal}ListQuery>,
+) -> Result<Json<{pascal}PageDto>, ApiError> {{
+    let repo = {pascal}Repository::new(state.db.clone());
+    let page = repo
+        .list(PageRequest {{
+            page: query.page.unwrap_or(1),
+            per_page: query.per_page.unwrap_or(20),
+        }})
+        .await?;
+    Ok(Json({pascal}PageDto {{
+        items: page.items.into_iter().map(Into::into).collect(),
+        page: page.page,
+        per_page: page.per_page,
+        total: page.total,
+    }}))
+}}
+
+"#
+        )
+    } else {
+        String::new()
+    };
+
+    let create_handler = if want_create {
+        format!(
+            r#"#[utoipa::path(
+    post,
+    path = "/api/v1/{table}",
+    request_body = Create{pascal}Request,
+    responses(
+        (status = 201, description = "Created {entity}", body = {pascal}Dto),
+        (status = 400, description = "Validation error", body = ErrorBody)
+    )
+)]
+async fn create_{entity}(
+    State(state): State<AppState>,
+    Json(req): Json<Create{pascal}Request>,
+) -> Result<(StatusCode, Json<{pascal}Dto>), ApiError> {{
+    // FACTORY_FILL_BEGIN({entity}_create_hook)
+    // FACTORY_FILL_END({entity}_create_hook)
+    let repo = {pascal}Repository::new(state.db.clone());
+    let created = repo
+        .create(New{pascal} {{
+{req_to_new}        }})
+        .await?;
+    let dto = {pascal}Dto::from(created);
+{emit_created_event}    Ok((StatusCode::CREATED, Json(dto)))
+}}
+
+"#
+        )
+    } else {
+        String::new()
+    };
+
+    let get_handler = if want_get {
+        format!(
+            r#"#[utoipa::path(
+    get,
+    path = "/api/v1/{table}/{{id}}",
+    params(("id" = Uuid, Path, description = "{pascal} UUID")),
+    responses(
+        (status = 200, description = "{pascal} detail", body = {pascal}Dto),
+        (status = 404, description = "Not found", body = ErrorBody)
+    )
+)]
+async fn get_{entity}(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<{pascal}Dto>, ApiError> {{
+{get_body}
+}}
+
+"#
+        )
+    } else {
+        String::new()
+    };
+
+    let update_handler = if want_update {
+        format!(
+            r#"#[utoipa::path(
+    put,
+    path = "/api/v1/{table}/{{id}}",
+    params(("id" = Uuid, Path, description = "{pascal} UUID")),
+    request_body = Update{pascal}Request,
+    responses(
+        (status = 200, description = "Updated {entity}", body = {pascal}Dto),
+        (status = 404, description = "Not found", body = ErrorBody)
+    )
+)]
+async fn update_{entity}(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Update{pascal}Request>,
+) -> Result<Json<{pascal}Dto>, ApiError> {{
+    let repo = {pascal}Repository::new(state.db.clone());
+    let updated = repo
+        .update(
+            id,
+            Update{pascal} {{
+{req_to_upd}            }},
+        )
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("{entity} '{{id}}' not found")))?;
+{invalidate_cache}    Ok(Json({pascal}Dto::from(updated)))
+}}
+
+"#
+        )
+    } else {
+        String::new()
+    };
+
+    let delete_handler = if want_delete {
+        format!(
+            r#"#[utoipa::path(
+    delete,
+    path = "/api/v1/{table}/{{id}}",
+    params(("id" = Uuid, Path, description = "{pascal} UUID")),
+    responses((status = 204, description = "Deleted"), (status = 404, description = "Not found"))
+)]
+async fn delete_{entity}(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {{
+    let repo = {pascal}Repository::new(state.db.clone());
+    if !repo.delete(id).await? {{
+        return Err(ApiError::new(AppError::NotFound(format!(
+            "{entity} '{{id}}' not found"
+        ))));
+    }}
+{invalidate_cache}    Ok(StatusCode::NO_CONTENT)
+}}
+
+"#
+        )
+    } else {
+        String::new()
+    };
+
+    let (wf_schema_def, wf_handler) = if has_wf {
+        extra_schemas.push(format!("crate::gen_{entity}::Transition{pascal}Request"));
         (
             format!(
                 r#"#[derive(Debug, Deserialize, ToSchema)]
@@ -1093,31 +1421,28 @@ async fn transition_{entity}(
 }}
 "#
             ),
-            format!("        .routes(routes!(transition_{entity}))\n"),
-            format!(", crate::gen_{entity}::Transition{pascal}Request"),
-            format!(", {pascal}Status"),
         )
     } else {
-        (
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        )
+        (String::new(), String::new())
     };
+    let error_body_import = if want_create || want_get || want_update || has_wf {
+        "{ApiError, ErrorBody}"
+    } else {
+        "ApiError"
+    };
+    let mut openapi_schemas = vec![format!("crate::gen_{entity}::{pascal}Dto")];
+    openapi_schemas.extend(extra_schemas);
+    let openapi_schema_list = openapi_schemas.join(", ");
 
     let code = format!(
         r#"//! Generated OpenAPI 3.1 CRUD routes for `{entity}` in `api-gateway`.
 
 use crate::AppState;
-{use_cache}use app_core::{{AppError, PageRequest}};
-use app_db::{{New{pascal}, Update{pascal}, {pascal}Repository, {pascal}Store{wf_import}, {entity}}};
-{use_events}use app_http::{{ApiError, ErrorBody}};
+{use_cache}{core_import_line}use app_db::{{{db_imports}}};
+{use_events}use app_http::{error_body_import};
 use axum::{{
     Json,
-    extract::{{Path, Query, State}},
-    http::StatusCode,
+    extract::{{{extract_imports}}}{status_import},
 }};
 use chrono::{{DateTime, Utc}};
 use serde::{{Deserialize, Serialize}};
@@ -1125,36 +1450,14 @@ use utoipa::ToSchema;
 use utoipa_axum::{{router::OpenApiRouter, routes}};
 use uuid::Uuid;
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct {pascal}ListQuery {{
-    page: Option<u64>,
-    per_page: Option<u64>,
-}}
-
-#[derive(Debug, Deserialize, ToSchema)]
-pub(crate) struct Create{pascal}Request {{
-{req_fields}}}
-
-#[derive(Debug, Deserialize, ToSchema)]
-pub(crate) struct Update{pascal}Request {{
-{req_fields}}}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+{create_req_def}{update_req_def}#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub(crate) struct {pascal}Dto {{
     pub id: Uuid,
 {dto_fields}{wf_dto_field}    pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }}
 
-#[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct {pascal}PageDto {{
-    pub items: Vec<{pascal}Dto>,
-    pub page: u64,
-    pub per_page: u64,
-    pub total: u64,
-}}
-
-{wf_schema_def}impl From<{entity}::Model> for {pascal}Dto {{
+{list_query_def}{wf_schema_def}impl From<{entity}::Model> for {pascal}Dto {{
     fn from(m: {entity}::Model) -> Self {{
         Self {{
             id: m.id,
@@ -1167,121 +1470,11 @@ pub(crate) struct {pascal}PageDto {{
 /// Mount generated `{table}` routes onto the gateway `OpenApiRouter`.
 pub(crate) fn router() -> OpenApiRouter<AppState> {{
     OpenApiRouter::new()
-        .routes(routes!(list_{table}, create_{entity}))
-        .routes(routes!(get_{entity}, update_{entity}, delete_{entity}))
-{wf_route_line}}}
+{router_lines}}}
 
-#[utoipa::path(
-    get,
-    path = "/api/v1/{table}",
-    responses((status = 200, description = "Paginated {table}", body = {pascal}PageDto))
-)]
-async fn list_{table}(
-    State(state): State<AppState>,
-    Query(query): Query<{pascal}ListQuery>,
-) -> Result<Json<{pascal}PageDto>, ApiError> {{
-    let repo = {pascal}Repository::new(state.db.clone());
-    let page = repo
-        .list(PageRequest {{
-            page: query.page.unwrap_or(1),
-            per_page: query.per_page.unwrap_or(20),
-        }})
-        .await?;
-    Ok(Json({pascal}PageDto {{
-        items: page.items.into_iter().map(Into::into).collect(),
-        page: page.page,
-        per_page: page.per_page,
-        total: page.total,
-    }}))
-}}
-
-#[utoipa::path(
-    post,
-    path = "/api/v1/{table}",
-    request_body = Create{pascal}Request,
-    responses(
-        (status = 201, description = "Created {entity}", body = {pascal}Dto),
-        (status = 400, description = "Validation error", body = ErrorBody)
-    )
-)]
-async fn create_{entity}(
-    State(state): State<AppState>,
-    Json(req): Json<Create{pascal}Request>,
-) -> Result<(StatusCode, Json<{pascal}Dto>), ApiError> {{
-    // FACTORY_FILL_BEGIN({entity}_create_hook)
-    // FACTORY_FILL_END({entity}_create_hook)
-    let repo = {pascal}Repository::new(state.db.clone());
-    let created = repo
-        .create(New{pascal} {{
-{req_to_new}        }})
-        .await?;
-    let dto = {pascal}Dto::from(created);
-{emit_created_event}    Ok((StatusCode::CREATED, Json(dto)))
-}}
-
-#[utoipa::path(
-    get,
-    path = "/api/v1/{table}/{{id}}",
-    params(("id" = Uuid, Path, description = "{pascal} UUID")),
-    responses(
-        (status = 200, description = "{pascal} detail", body = {pascal}Dto),
-        (status = 404, description = "Not found", body = ErrorBody)
-    )
-)]
-async fn get_{entity}(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Result<Json<{pascal}Dto>, ApiError> {{
-{get_body}
-}}
-
-#[utoipa::path(
-    put,
-    path = "/api/v1/{table}/{{id}}",
-    params(("id" = Uuid, Path, description = "{pascal} UUID")),
-    request_body = Update{pascal}Request,
-    responses(
-        (status = 200, description = "Updated {entity}", body = {pascal}Dto),
-        (status = 404, description = "Not found", body = ErrorBody)
-    )
-)]
-async fn update_{entity}(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    Json(req): Json<Update{pascal}Request>,
-) -> Result<Json<{pascal}Dto>, ApiError> {{
-    let repo = {pascal}Repository::new(state.db.clone());
-    let updated = repo
-        .update(
-            id,
-            Update{pascal} {{
-{req_to_upd}            }},
-        )
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("{entity} '{{id}}' not found")))?;
-{invalidate_cache}    Ok(Json({pascal}Dto::from(updated)))
-}}
-
-#[utoipa::path(
-    delete,
-    path = "/api/v1/{table}/{{id}}",
-    params(("id" = Uuid, Path, description = "{pascal} UUID")),
-    responses((status = 204, description = "Deleted"), (status = 404, description = "Not found"))
-)]
-async fn delete_{entity}(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Result<StatusCode, ApiError> {{
-    let repo = {pascal}Repository::new(state.db.clone());
-    if !repo.delete(id).await? {{
-        return Err(ApiError::new(AppError::NotFound(format!(
-            "{entity} '{{id}}' not found"
-        ))));
-    }}
-{invalidate_cache}    Ok(StatusCode::NO_CONTENT)
-}}
-
-{wf_handler}"#
+{list_handler}{create_handler}{get_handler}{update_handler}{delete_handler}{wf_handler}"#,
+        db_imports = db_imports.join(", "),
+        extract_imports = extract_imports.join(", "),
     );
 
     let dest = root.join(format!("services/api-gateway/src/gen_{entity}.rs"));
@@ -1304,9 +1497,7 @@ async fn delete_{entity}(
             anchor: "// FACTORY_ANCHOR:gateway_openapi_schemas",
             marker_id: &format!("gw_schema_{entity}"),
             style: CommentStyle::Slash,
-            block: &format!(
-                "        crate::gen_{entity}::Create{pascal}Request, crate::gen_{entity}::Update{pascal}Request, crate::gen_{entity}::{pascal}Dto, crate::gen_{entity}::{pascal}PageDto{wf_openapi_entry},"
-            ),
+            block: &format!("        {openapi_schema_list},"),
         },
         dry_run,
         report,
@@ -1388,6 +1579,50 @@ mod tests {{
         dry_run,
         report,
     )?;
+    let worker_rs = root.join("services/event-worker/src/main.rs");
+    if worker_rs.is_file() {
+        patch_anchor(
+            &worker_rs,
+            &AnchorPatch {
+                anchor: "// FACTORY_ANCHOR:worker_job_registrations",
+                marker_id: &format!("worker_reg_{name}"),
+                style: CommentStyle::Slash,
+                block: &format!(
+                    "    job_registry.register(Arc::new(app_jobs::job_{name}::{pascal}Handler));"
+                ),
+            },
+            dry_run,
+            report,
+        )?;
+        let sched_expr = match job.schedule.as_str() {
+            "interval" => {
+                let secs = job.interval_secs.unwrap_or(3600).max(1);
+                Some(format!("JobSchedule::Interval {{ seconds: {secs} }}"))
+            }
+            "cron" => {
+                let expr = job.cron_expr.as_deref().unwrap_or("0 0 * * * *").trim();
+                Some(format!(
+                    "JobSchedule::Cron {{ expr: \"{expr}\".to_string() }}"
+                ))
+            }
+            _ => None,
+        };
+        if let Some(schedule_code) = sched_expr {
+            patch_anchor(
+                &worker_rs,
+                &AnchorPatch {
+                    anchor: "// FACTORY_ANCHOR:worker_scheduled_jobs",
+                    marker_id: &format!("worker_sched_{name}"),
+                    style: CommentStyle::Slash,
+                    block: &format!(
+                        "        JobSpec {{\n            name: \"app-{name}\".to_string(),\n            kind: \"app.{name}\".to_string(),\n            schedule: {schedule_code},\n            payload: serde_json::json!({{}}),\n            max_attempts: 3,\n        }},"
+                    ),
+                },
+                dry_run,
+                report,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1502,12 +1737,27 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
                 } else {
                     ""
                 };
-                let _ = writeln!(
-                    form_inputs,
-                    "            <div className=\"space-y-1.5\">\n              <Label htmlFor=\"{entity}-{n}\">{label}</Label>\n              <Input id=\"{entity}-{n}\"{input_type} value={{{state_var}}} onChange={{(e) => {setter}(e.target.value)}} />\n            </div>",
-                    n = f.name,
-                    label = to_pascal(&f.name),
-                );
+                if f.field_type == FieldType::Enum && !f.values.is_empty() {
+                    let options = f
+                        .values
+                        .iter()
+                        .map(|v| format!("<option value=\"{v}\">{}</option>", to_pascal(v)))
+                        .collect::<Vec<_>>()
+                        .join("");
+                    let _ = writeln!(
+                        form_inputs,
+                        "            <div className=\"space-y-1.5\">\n              <Label htmlFor=\"{entity}-{n}\">{label}</Label>\n              <select id=\"{entity}-{n}\" className=\"flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs\" value={{{state_var}}} onChange={{(e) => {setter}(e.target.value)}}>{options}</select>\n            </div>",
+                        n = f.name,
+                        label = to_pascal(&f.name),
+                    );
+                } else {
+                    let _ = writeln!(
+                        form_inputs,
+                        "            <div className=\"space-y-1.5\">\n              <Label htmlFor=\"{entity}-{n}\">{label}</Label>\n              <Input id=\"{entity}-{n}\"{input_type} value={{{state_var}}} onChange={{(e) => {setter}(e.target.value)}} />\n            </div>",
+                        n = f.name,
+                        label = to_pascal(&f.name),
+                    );
+                }
                 if f.nullable {
                     let _ = writeln!(
                         payload_fields,
@@ -1579,9 +1829,27 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
         ""
     };
 
+    let safe_icon = spec.ui.icon.as_deref().and_then(|raw| match raw.trim() {
+        "Receipt" | "StickyNote" | "Folder" | "Layers" | "Database" | "CheckSquare"
+        | "Calendar" | "Tag" => Some(raw.trim()),
+        _ => None,
+    });
+    let lucide_icons = match safe_icon {
+        Some(ic) => format!("{ic}, Plus, RefreshCw, Trash2"),
+        None => "Plus, RefreshCw, Trash2".to_string(),
+    };
+    let card_title_inner = match safe_icon {
+        Some(ic) => {
+            format!(
+                "<span className=\"inline-flex items-center gap-2\"><{ic} className=\"h-4 w-4\" />{title} ({{rows.length}})</span>"
+            )
+        }
+        None => format!("{title} ({{rows.length}})"),
+    };
+
     let tsx = format!(
         r#"import {{ useCallback, useEffect, useState }} from "react";
-import {{ Plus, RefreshCw, Trash2 }} from "lucide-react";
+import {{ {lucide_icons} }} from "lucide-react";
 import {{ Alert, AlertDescription, AlertTitle }} from "@/components/ui/alert";
 {badge_import}import {{ Button }} from "@/components/ui/button";
 import {{ Card, CardContent, CardDescription, CardHeader, CardTitle }} from "@/components/ui/card";
@@ -1665,7 +1933,7 @@ export function {pascal}View() {{
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
-            <CardTitle>{title} ({{rows.length}})</CardTitle>
+            <CardTitle>{card_title_inner}</CardTitle>
             <Button size="sm" variant="outline" onClick={{() => void load()}}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
@@ -1682,7 +1950,7 @@ export function {pascal}View() {{
               {{rows.map((row) => (
                 <TableRow key={{row.id}}>
 {table_cells}                  <TableCell className="space-x-2 text-right">
-{wf_action_btns}                    <Button size="sm" variant="ghost" onClick={{() => void handleDelete(row.id)}}>
+{wf_action_btns}                    <Button size="sm" variant="ghost" aria-label={{`Delete {entity} ${{row.id}}`}} onClick={{() => void handleDelete(row.id)}}>
                       <Trash2 className="h-4 w-4 text-destructive" />
                     </Button>
                   </TableCell>
@@ -1805,6 +2073,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+app-auth.workspace = true
 app-config.workspace = true
 app-http.workspace = true
 app-telemetry.workspace = true
@@ -1825,9 +2094,9 @@ workspace = true
     let main_rs = format!(
         r#"//! `{kebab}` microservice composed over shared `app-*` platform crates.
 
-use app_config::AppConfig;
-use app_http::{{HealthStatus, render_metrics}};
-use axum::{{Json, Router, extract::State, response::IntoResponse, routing::get}};
+use app_auth::{{AuthProvider, EnvOwnerAuthProvider, require_auth}};
+use app_http::{{HealthStatus, hydrate_and_validate_config, render_metrics}};
+use axum::{{Json, Router, extract::State, middleware, response::IntoResponse, routing::get}};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::Serialize;
 use std::sync::Arc;
@@ -1880,13 +2149,10 @@ async fn main() -> anyhow::Result<()> {{
         println!("{{}}", serde_json::to_string_pretty(&api)?);
         return Ok(());
     }}
-    let config = AppConfig::from_env()?;
-    let service_name = if config.service_name.trim().is_empty() {{
-        "{kebab}".to_string()
-    }} else {{
-        config.service_name.clone()
-    }};
+    let config = hydrate_and_validate_config("{kebab}").await?;
+    let service_name = config.service_name.clone();
     let _log_guard = app_telemetry::init(&service_name, &config)?;
+    let auth: Arc<dyn AuthProvider> = Arc::new(EnvOwnerAuthProvider::from_config(&config)?);
     let state = AppState {{
         service_name: service_name.clone(),
         metrics: _log_guard.metrics.clone(),
@@ -1894,7 +2160,8 @@ async fn main() -> anyhow::Result<()> {{
     let (router, mut api) = api_router().split_for_parts();
     api.info.title = format!("{{}} — {{service_name}}", config.project_name);
     let openapi_json = Arc::new(api);
-    let app: Router = router
+    let protected = router.layer(middleware::from_fn_with_state(auth, require_auth));
+    let app: Router = protected
         .route("/healthz", get(healthz))
         .route("/readyz", get(healthz))
         .route("/metrics", get(metrics_handler))
@@ -2379,5 +2646,175 @@ fn collect_specs(dir: &Path, out: &mut Vec<PathBuf>) {
                 out.push(p);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{ApiSpec, UiSpec, WorkflowSpec, WorkflowTransition};
+
+    #[test]
+    fn format_sql_default_quotes_and_normalizes_safely() {
+        let str_f = FieldSpec {
+            name: "label".into(),
+            field_type: FieldType::String,
+            nullable: false,
+            unique: false,
+            indexed: false,
+            default: Some("it's ok".into()),
+            max_len: None,
+            values: Vec::new(),
+        };
+        assert_eq!(format_sql_default(&str_f, "it's ok"), "'it''s ok'");
+
+        let bool_f = FieldSpec {
+            name: "active".into(),
+            field_type: FieldType::Bool,
+            nullable: false,
+            unique: false,
+            indexed: false,
+            default: Some("true".into()),
+            max_len: None,
+            values: Vec::new(),
+        };
+        assert_eq!(format_sql_default(&bool_f, "true"), "TRUE");
+    }
+
+    #[test]
+    fn compile_respects_partial_api_routes_and_reversible_workflow_and_auth() {
+        let root = std::env::temp_dir().join("factory_compiler_phase1_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("crates/app-migrations/src")).expect("mig dir");
+        fs::create_dir_all(root.join("crates/app-db/src")).expect("db dir");
+        fs::create_dir_all(root.join("crates/app-jobs/src")).expect("jobs dir");
+        fs::create_dir_all(root.join("services/api-gateway/src")).expect("gw dir");
+        fs::create_dir_all(root.join("services/event-worker/src")).expect("wk dir");
+        fs::create_dir_all(root.join("ui/src/lib")).expect("ui lib");
+        fs::create_dir_all(root.join("ui/src/components/gen")).expect("ui gen");
+        fs::create_dir_all(root.join("docs")).expect("docs");
+
+        fs::write(
+            root.join("crates/app-migrations/src/lib.rs"),
+            "// FACTORY_ANCHOR:migration_mods\n// FACTORY_ANCHOR:migration_list\n",
+        )
+        .expect("write mig lib");
+        fs::write(
+            root.join("docs/MIGRATION.md"),
+            "<!-- FACTORY_ANCHOR:migrations_table -->\n",
+        )
+        .expect("write mig doc");
+        fs::write(
+            root.join("crates/app-db/src/lib.rs"),
+            "// FACTORY_ANCHOR:db_modules\n// FACTORY_ANCHOR:db_reexports\n",
+        )
+        .expect("write db lib");
+        fs::write(
+            root.join("crates/app-jobs/src/lib.rs"),
+            "// FACTORY_ANCHOR:job_mods\n",
+        )
+        .expect("write jobs lib");
+        fs::write(
+            root.join("services/api-gateway/src/main.rs"),
+            "// FACTORY_ANCHOR:gateway_mods\n// FACTORY_ANCHOR:gateway_openapi_schemas\n// FACTORY_ANCHOR:gateway_routes\n",
+        )
+        .expect("write gw main");
+        fs::write(
+            root.join("services/event-worker/src/main.rs"),
+            "// FACTORY_ANCHOR:worker_job_registrations\n// FACTORY_ANCHOR:worker_scheduled_jobs\n",
+        )
+        .expect("write wk main");
+        fs::write(
+            root.join("ui/src/lib/api.ts"),
+            "// FACTORY_ANCHOR:api_types\n// FACTORY_ANCHOR:api_methods\n",
+        )
+        .expect("write api.ts");
+        fs::write(
+            root.join("ui/src/App.tsx"),
+            "// FACTORY_ANCHOR:ui_imports\n{/* FACTORY_ANCHOR:ui_tabs */}\n{/* FACTORY_ANCHOR:ui_tab_contents */}\n",
+        )
+        .expect("write App.tsx");
+
+        let s = FeatureSpec {
+            version: 1,
+            entity: "ticket".into(),
+            table: None,
+            description: "Test ticket".into(),
+            fields: vec![FieldSpec {
+                name: "title".into(),
+                field_type: FieldType::String,
+                nullable: false,
+                unique: false,
+                indexed: false,
+                default: Some("open".into()),
+                max_len: None,
+                values: Vec::new(),
+            }],
+            searchable: false,
+            embeddable: false,
+            workflow: Some(WorkflowSpec {
+                initial: "open".into(),
+                states: vec!["open".into(), "closed".into()],
+                transitions: vec![
+                    WorkflowTransition {
+                        from: "open".into(),
+                        to: "closed".into(),
+                        action: "close".into(),
+                    },
+                    WorkflowTransition {
+                        from: "closed".into(),
+                        to: "open".into(),
+                        action: "reopen".into(),
+                    },
+                ],
+            }),
+            api: ApiSpec {
+                enabled: true,
+                cached: false,
+                publish_events: false,
+                routes: vec!["list".into(), "get".into()],
+            },
+            jobs: vec![JobDef {
+                name: "ticket_digest".into(),
+                schedule: "interval".into(),
+                interval_secs: Some(600),
+                cron_expr: None,
+                description: "Digest".into(),
+            }],
+            ui: UiSpec {
+                enabled: true,
+                title: Some("Tickets".into()),
+                icon: Some("Tag".into()),
+                columns: vec!["title".into(), "status".into()],
+            },
+        };
+
+        compile_entity_spec(
+            &root,
+            &s,
+            &GenerateOptions {
+                dry_run: false,
+                only: None,
+            },
+        )
+        .expect("compile ok");
+
+        let gw = fs::read_to_string(root.join("services/api-gateway/src/gen_ticket.rs"))
+            .expect("read gen_ticket.rs");
+        assert!(gw.contains("fn list_tickets"));
+        assert!(gw.contains("fn get_ticket"));
+        assert!(!gw.contains("fn delete_ticket"));
+
+        let wk = fs::read_to_string(root.join("services/event-worker/src/main.rs"))
+            .expect("read worker");
+        assert!(wk.contains("TicketDigestHandler"));
+        assert!(wk.contains("JobSchedule::Interval { seconds: 600 }"));
+
+        let view = fs::read_to_string(root.join("ui/src/components/gen/TicketView.tsx"))
+            .expect("read view");
+        assert!(view.contains("aria-label={`Delete ticket ${row.id}`}"));
+        assert!(view.contains("<Tag className=\"h-4 w-4\" />"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -13,7 +13,7 @@ flowchart LR
   Spec --> Ctx
   Ctx --> Cards["Read .agent/cards/*.md + PITFALLS_LEDGER"]
   Cards --> Build["Scaffold / Edit (crates/* -> services/*)"]
-  Build --> Policy["./scripts/policy-proxy.sh"]
+  Build --> Policy["./scripts/policy-proxy.sh --base origin/main"]
   Policy --> Verify["cargo factory verify --json"]
   Verify -- "fail" --> Fix["Repair Using Structured Diagnostics"]
   Fix --> Policy
@@ -42,22 +42,23 @@ Every agent starts a session by reading compact, high-signal artifacts:
 
 | Command | Description |
 |---------|-------------|
-| `cargo factory context --task "<goal>" --focus <c> --budget 4000 [--json]` | Emit AST v2 token-budgeted context + card + exemplar + ranked pitfalls |
-| `cargo factory tx <begin\|status\|commit\|abort>` | Atomic Git worktree transaction lifecycle |
-| `cargo factory mcp` | Zero-dependency stdio MCP server exposing 7 factory tools |
+| `cargo factory context --task "<goal>" --focus <c\|ui> --budget 4000 [--json]` | Emit AST v4 token-budgeted context (multi-cards, generics, service routes, UI TS sigs) |
+| `cargo factory graph [--symbol <s> \| --crate <p>] [--json]` | Pure-Rust workspace dependency & symbol blast-radius analyzer |
+| `cargo factory tx <begin\|status\|commit\|pr\|sync\|gc\|abort>` | Container-portable atomic Git worktree transaction lifecycle |
+| `cargo factory mcp` (`./scripts/mcp-stdio.sh`) | Zero-dependency stdio MCP v2 server (20 tools + resources + prompts + path jail) |
 | `cargo factory env-sync [--check] [--require-env]` | Non-destructively sync `.env` from `.env.example` |
 | `cargo factory openapi-export` | Dump OpenAPI 3.1 JSON snapshots into `contracts/openapi/` |
-| `cargo factory codegen-ts` | Generate TypeScript types in `ui/src/generated/*.d.ts` |
-| `cargo factory validate-spec --all --json` | Validate declarative `FeatureSpec` files against `specs/schema.json` |
-| `cargo factory generate --spec <yaml> [--apply]` | Compile full-stack vertical slice (migration, DB, API, job, UI) idempotently |
-| `cargo factory scaffold-service --name <k> --port <p> --route <r> [--apply]` | Scaffold observable microservice wired into Compose/Caddy/Prometheus |
+| `cargo factory codegen-ts` | Generate TypeScript types in `ui/src/generated/*.d.ts` (pinned `openapi-typescript`) |
+| `cargo factory validate-spec --all --json` | Validate declarative `FeatureSpec` files (incl. SQL-default & keyword guards) |
+| `cargo factory generate --spec <yaml> [--apply]` | Compile full-stack vertical slice (migration, DB, API, scheduled job, UI) idempotently |
+| `cargo factory scaffold-service --name <k> --port <p> --route <r> [--apply]` | Scaffold auth-protected, observable microservice wired into Compose/Caddy/Prometheus |
 | `cargo factory scaffold-adapter --port <p> --name <n> [--apply]` | Scaffold hexagonal adapter stub implementing a crate port trait |
 | `cargo factory scaffold-ui-page --name <n> --title <t> [--apply]` | Scaffold standalone `shadcn/ui` tab wired into `ui/src/App.tsx` |
 | `cargo factory scaffold-job <name>` | Scaffold a hexagonal `JobHandler` |
 | `cargo factory scaffold-entity <name> [--full-stack]` | Scaffold SeaORM migration (or full vertical slice) |
-| `cargo factory verify [--fast] [--json] [--repair-hints]` | Machine-readable gate summary with fingerprint & repair hints |
-| `cargo factory doctor` | Check Docker, containers, `.env` drift, and contracts |
+| `cargo factory verify [--fast] [--json] [--repair-hints]` | Verifier v4 (Clippy JSON, read-only OpenAPI drift, `cargo-deny`, AST migrations) |
+| `cargo factory doctor` | Check Docker, containers, `.env` drift, migrations, and contracts |
 
 ## Harness Profiles & Local LLM Mode
 
-Ready-to-use harness configs live in `.harnesses/{pi,deepseek,openhands}/`. Launch optional local Ollama inference via `make up-llm` (`compose.llm.yaml`, `--profile llm`) and manage the stack visually in the **Factory Studio** tab of the UI Console.
+Ready-to-use harness configs live in `.mcp.json`, `.openhands/microagents/repo.md`, `.cursor/rules/factory.mdc`, `.claude/settings.json`, and `.harnesses/{pi,deepseek,openhands}/`. Use `./scripts/llm-harness.sh` with `./scripts/agent-loop.sh` (v3) against local Ollama (`make up-llm`, `compose.llm.yaml`, `--profile llm`) or any OpenAI-compatible API, and run `./evals/run-eval.sh` for real behavioral assertions.

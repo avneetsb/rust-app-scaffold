@@ -8,7 +8,7 @@ Before starting work, read:
 1. [docs/context/PROJECT_CONTEXT.md](docs/context/PROJECT_CONTEXT.md) — live map of crates, services, DB, routes, and metrics.
 2. [docs/context/DECISION_LEDGER.md](docs/context/DECISION_LEDGER.md) — compact history of *why* decisions were made.
 3. [docs/context/PITFALLS_LEDGER.md](docs/context/PITFALLS_LEDGER.md) — solved bugs so agents never repeat past mistakes.
-4. For small/local models or barebones harnesses: run `cargo factory context --task "<goal>" --budget 4000` (AST Context v3), connect the 14-tool MCP server (`cargo factory mcp`), consult `.agent/cards/*.md`, and verify with `./scripts/policy-proxy.sh && cargo factory verify --json` (Verifier v3, 11 checks + repair hints).
+4. For small/local models or barebones harnesses: run `cargo factory context --task "<goal>" --focus <crate|service|ui> --budget 4000` (AST Context v4), run `cargo factory graph --symbol <name>` for blast radius, connect the 20-tool MCP v2 server (`./scripts/mcp-stdio.sh`, `.mcp.json`), consult `.agent/cards/*.md`, and verify with `./scripts/policy-proxy.sh --base origin/main && cargo factory verify --json` (Verifier v4, Clippy JSON, read-only OpenAPI drift, `cargo-deny`, AST migrations + repair hints).
 
 Use risk-tiered tracks from [docs/factory/SOFTWARE_FACTORY.md](docs/factory/SOFTWARE_FACTORY.md)
 (Tier 1 Fast / Tier 2 Standard / Tier 3 Architectural) so trivial edits avoid unnecessary gates.
@@ -48,8 +48,9 @@ Follow [docs/factory/HEXAGONAL_ARCHITECTURE.md](docs/factory/HEXAGONAL_ARCHITECT
   bypass (`infra/github/main-ruleset.json`, squash-only linear history) and immutable `refs/tags/v*`
   release tags. Never commit or push directly to `main`; use `cargo factory tx begin <slug> --from-origin`
   -> `cargo factory tx pr <slug> --title "..."` -> `cargo factory tx gc`. Editing protected guardrail
-  files (`deny.toml`, `scripts/check-architecture.sh`, `scripts/policy-proxy.sh`, `.githooks/*`,
-  `crates/arch-tests/src/lib.rs`, `.github/workflows/*`, `infra/github/*`) requires
+  files (`deny.toml`, `clippy.toml`, `rust-toolchain.toml`, `scripts/check-*.sh`, `scripts/policy-proxy.sh`,
+  `.githooks/*`, `crates/arch-tests/*`, `crates/xtask/src/{verify,migrations_lint}.rs`, `.github/workflows/*`,
+  `infra/github/*`) requires
   `allow-guardrail-change` label or repo owner `Guardrail-Change: <reason>` in the PR body. Keep
   `rust-toolchain.toml` (`1.100.1`), Dockerfiles, and CI workflow pins synchronized.
 - **Profiles & `.env` Sync:** Keep core runtime lean; observability runs via `--profile obs`
@@ -78,7 +79,7 @@ See [docs/lifecycle/AGENTIC_LIFECYCLE.md](docs/lifecycle/AGENTIC_LIFECYCLE.md).
 Before closing any bead or opening a PR:
 1. Run CodeGraph impact check to confirm zero redundancy and safe call-graph changes.
 2. Verify edge cases, graceful errors, async logging, performance, and accuracy.
-3. Run `./scripts/check-all.sh` (or `make check` inside the tools container) and `cargo factory verify --json` (11 checks incl. `migrations` & `openapi_drift`).
+3. Run `./scripts/check-all.sh` (or `make check` inside the tools container) and `cargo factory verify --json` (Verifier v4 incl. `migrations`, `deny` & read-only `openapi_drift`).
 4. If HTTP contracts or `.env.example` changed, run `make contracts` (`openapi-export` + `codegen-ts`) and `make env-sync`.
 5. Update required docs (with Mermaid diagrams where required), ADR/RFC/SPEC/CHANGELOG, and `docs/context/PITFALLS_LEDGER.md` when fixing a novel bug.
 6. Ship via branch/worktree PR (`cargo factory tx pr`) once approved; never bypass `main` rulesets.

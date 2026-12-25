@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 2-Strike Autonomous Repair Loop v2 for local/low-cost coding agents.
-# Wraps `cargo factory context`, optional `cargo factory tx`, hardened `policy-proxy.sh`
-# auto-revert, zero-LLM deterministic fixers (`cargo fmt`, `env-sync`),
-# `cargo factory verify --fast --json --repair-hints`, and optional PR creation.
+# 2-Strike Autonomous Repair Loop v3 for local/low-cost coding agents.
+# Wraps `cargo factory context` (AST v4), isolated `cargo factory tx` worktrees,
+# trusted main-repo `policy-proxy.sh --base origin/main` auto-revert, deterministic fixers
+# (`cargo fmt`, `env-sync`), resilient non-crashing agent retries, and optional PR creation.
 
 usage() {
   cat <<'EOF'
 Usage:
-  ./scripts/agent-loop.sh --task "<goal>" [options]
+  ./scripts/agent-loop.sh --task "<goal>" --primary "<cmd>" [options]
 
 Options:
   --task "<goal>"       Task description or Bead ID (required)
-  --focus <crate>       Optional crate/service focus for AST Context v3
+  --focus <crate>       Optional crate/service/ui focus for AST Context v4
   --primary "<cmd>"     Primary (cheap/local) agent command (reads $PROMPT_FILE / $FEEDBACK_FILE)
   --fallback "<cmd>"    Fallback (stronger) agent command used after 2 identical error fingerprints
   --max-attempts <N>    Maximum repair attempts (default: 5)
   --budget <tokens>     AST context token budget (default: 4000)
   --tx <slug>           Run inside an isolated Git worktree transaction (.factory-tx/<slug>)
+  --no-tx               Allow running directly in the current checkout (opt-out)
   --open-pr "<title>"   Open/update a GitHub PR via `cargo factory tx pr` when verification passes
-  --auto-merge          Pass --auto-merge when opening a PR (requires --open-pr)
+  --auto-merge          Pass --auto-merge when opening a PR (requires --open-pr; opt-in)
   --auto-abort          Abort the transaction worktree automatically if all attempts fail
   --help                Show this help and exit
 EOF
@@ -33,20 +34,30 @@ FALLBACK=""
 MAX_ATTEMPTS=5
 BUDGET=4000
 TX_SLUG=""
+NO_TX=0
 PR_TITLE=""
 AUTO_MERGE=0
 AUTO_ABORT=0
 
+need_arg() {
+  if [[ "$2" -lt 2 ]]; then
+    echo "Error: $1 requires a value" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --task) TASK="${2:-}"; shift 2 ;;
-    --focus) FOCUS="${2:-}"; shift 2 ;;
-    --primary) PRIMARY="${2:-}"; shift 2 ;;
-    --fallback) FALLBACK="${2:-}"; shift 2 ;;
-    --max-attempts) MAX_ATTEMPTS="${2:-5}"; shift 2 ;;
-    --budget) BUDGET="${2:-4000}"; shift 2 ;;
-    --tx) TX_SLUG="${2:-}"; shift 2 ;;
-    --open-pr) PR_TITLE="${2:-}"; shift 2 ;;
+    --task) need_arg "$1" $#; TASK="$2"; shift 2 ;;
+    --focus) need_arg "$1" $#; FOCUS="$2"; shift 2 ;;
+    --primary) need_arg "$1" $#; PRIMARY="$2"; shift 2 ;;
+    --fallback) need_arg "$1" $#; FALLBACK="$2"; shift 2 ;;
+    --max-attempts) need_arg "$1" $#; MAX_ATTEMPTS="$2"; shift 2 ;;
+    --budget) need_arg "$1" $#; BUDGET="$2"; shift 2 ;;
+    --tx) need_arg "$1" $#; TX_SLUG="$2"; shift 2 ;;
+    --no-tx) NO_TX=1; shift ;;
+    --open-pr) need_arg "$1" $#; PR_TITLE="$2"; shift 2 ;;
     --auto-merge) AUTO_MERGE=1; shift ;;
     --auto-abort) AUTO_ABORT=1; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -60,8 +71,13 @@ done
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${ROOT_DIR}"
 
+# Automatically isolate runs in a worktree when opening a PR unless explicitly opted out.
+if [[ -n "${PR_TITLE}" && -z "${TX_SLUG}" && "${NO_TX}" -eq 0 ]]; then
+  TX_SLUG="loop-$(date +%Y%m%d-%H%M%S)"
+fi
+
 if [[ -n "${TX_SLUG}" ]]; then
-  cargo factory tx begin "${TX_SLUG}" --from-origin >/dev/null
+  cargo --manifest-path "${ROOT_DIR}/Cargo.toml" factory tx begin "${TX_SLUG}" --from-origin >/dev/null
   WORK_DIR="${ROOT_DIR}/.factory-tx/${TX_SLUG}"
   echo "[LOOP] Opened worktree transaction: ${WORK_DIR}"
 fi
@@ -70,8 +86,33 @@ cd "${WORK_DIR}"
 
 export PROMPT_FILE="${WORK_DIR}/.agent-prompt.md"
 export FEEDBACK_FILE="${WORK_DIR}/.verify-feedback.json"
+CMD_ERR_FILE="$(mktemp)"
+
+cleanup_tmp() {
+  rm -f "${PROMPT_FILE}" "${FEEDBACK_FILE}" "${CMD_ERR_FILE}"
+}
+trap cleanup_tmp EXIT
+
+record_strike() {
+  local fp="$1"
+  if [[ "${fp}" == "${LAST_FP}" && "${fp}" != "unknown" ]]; then
+    STREAK=$((STREAK + 1))
+  else
+    LAST_FP="${fp}"
+    STREAK=1
+  fi
+  if [[ "${STREAK}" -ge 2 && "${ESCALATED}" -eq 0 && -n "${FALLBACK}" ]]; then
+    echo "[LOOP ESCALATE] 2 identical failures (${fp}); switching to --fallback agent." >&2
+    ACTIVE_CMD="${FALLBACK}"
+    ESCALATED=1
+    STREAK=0
+  fi
+}
 
 revert_guardrail_edits() {
+  # Unstage any staged changes to protected/@generated files first.
+  git reset HEAD -- >/dev/null 2>&1 || true
+
   local changed
   changed="$({
     git diff --name-only HEAD 2>/dev/null || true
@@ -79,21 +120,52 @@ revert_guardrail_edits() {
   } | awk 'NF' | sort -u)"
   [[ -z "${changed}" ]] && return 0
 
+  local openapi_changed=0
+  if printf '%s\n' "${changed}" | grep -q '^contracts/openapi/.*\.json$'; then
+    openapi_changed=1
+  fi
+
   while IFS= read -r f; do
     [[ -z "${f}" ]] && continue
+    local revert=0
     case "${f}" in
-      deny.toml|scripts/check-architecture.sh|scripts/policy-proxy.sh|\
-      .githooks/*|crates/arch-tests/src/lib.rs|.github/workflows/*|infra/github/*)
-        if git ls-files --error-unmatch "${f}" >/dev/null 2>&1; then
-          git checkout -- "${f}"
-          echo "[LOOP REVERT] Restored protected file: ${f}" >&2
-        else
-          rm -f "${f}"
-          echo "[LOOP REVERT] Removed untracked protected file: ${f}" >&2
-        fi
+      deny.toml|clippy.toml|rust-toolchain.toml|\
+      scripts/check-architecture.sh|scripts/policy-proxy.sh|\
+      scripts/check-docs.sh|scripts/check-docs-freshness.sh|\
+      scripts/check-lifecycle.sh|scripts/check-all.sh|\
+      .githooks/*|crates/arch-tests/Cargo.toml|crates/arch-tests/src/lib.rs|\
+      crates/xtask/src/verify.rs|crates/xtask/src/migrations_lint.rs|\
+      .github/workflows/*|infra/github/*)
+        revert=1
         ;;
     esac
+    if [[ "${revert}" -eq 0 && "${f}" != "Cargo.lock" && "${f}" != "ui/package-lock.json" ]] && [[ -f "${f}" ]] && grep -q '@generated' < <(head -n 3 "${f}"); then
+      if [[ "${f}" == ui/src/generated/*.d.ts && "${openapi_changed}" -eq 1 ]]; then
+        :
+      else
+        revert=1
+      fi
+    fi
+    if [[ "${revert}" -eq 1 ]]; then
+      if git ls-files --error-unmatch "${f}" >/dev/null 2>&1; then
+        git checkout -- "${f}"
+        echo "[LOOP REVERT] Restored protected/@generated file: ${f}" >&2
+      else
+        rm -f "${f}"
+        echo "[LOOP REVERT] Removed untracked protected/@generated file: ${f}" >&2
+      fi
+    fi
   done <<< "${changed}"
+}
+
+open_pr_if_requested() {
+  if [[ -n "${TX_SLUG}" && -n "${PR_TITLE}" ]]; then
+    local pr_args=(tx pr "${TX_SLUG}" --title "${PR_TITLE}")
+    if [[ "${AUTO_MERGE}" -eq 1 ]]; then
+      pr_args+=(--auto-merge)
+    fi
+    cargo --manifest-path "${ROOT_DIR}/Cargo.toml" factory "${pr_args[@]}"
+  fi
 }
 
 CTX_ARGS=(--task "${TASK}" --budget "${BUDGET}")
@@ -109,10 +181,30 @@ ESCALATED=0
 
 for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
   echo "[LOOP] Attempt ${attempt}/${MAX_ATTEMPTS} (escalated=${ESCALATED})"
-  bash -c "${ACTIVE_CMD}"
+  : > "${CMD_ERR_FILE}"
+  if ! bash -c "${ACTIVE_CMD}" 2>"${CMD_ERR_FILE}"; then
+    AGENT_ERR="$(cat "${CMD_ERR_FILE}" | head -n 20)"
+    echo "[LOOP WARN] agent command failed on attempt ${attempt}: ${AGENT_ERR}" >&2
+    python3 - "${AGENT_ERR}" "${FEEDBACK_FILE}" <<'PY'
+import json, pathlib, sys
+payload = {
+    "all_ok": False,
+    "error_fingerprint": "agent_exec_error",
+    "checks": [{"name": "agent", "ok": False, "summary": "non-zero exit", "errors": sys.argv[1].splitlines()[:10]}],
+    "repair_hints": [{"code": "AGENT_EXEC_ERROR", "check": "agent", "cause": "Agent command exited non-zero.", "action": "Retry or escalate to fallback model."}],
+}
+pathlib.Path(sys.argv[2]).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+PY
+    record_strike "agent_exec_error"
+    continue
+  fi
 
-  if ! POLICY_OUT="$(./scripts/policy-proxy.sh 2>&1)"; then
-    echo "[LOOP WARN] policy-proxy rejected edits on attempt ${attempt}; reverting protected files." >&2
+  POLICY_ARGS=(--workdir "${WORK_DIR}")
+  if git rev-parse --verify origin/main >/dev/null 2>&1; then
+    POLICY_ARGS+=(--base origin/main)
+  fi
+  if ! POLICY_OUT="$("${ROOT_DIR}/scripts/policy-proxy.sh" "${POLICY_ARGS[@]}" 2>&1)"; then
+    echo "[LOOP WARN] policy-proxy rejected edits on attempt ${attempt}; reverting protected/@generated files." >&2
     revert_guardrail_edits
     python3 - "${POLICY_OUT}" "${FEEDBACK_FILE}" <<'PY'
 import json, pathlib, sys
@@ -120,23 +212,17 @@ payload = {
     "all_ok": False,
     "error_fingerprint": "policy_violation",
     "checks": [{"name": "policy_proxy", "ok": False, "summary": "blocked", "errors": sys.argv[1].splitlines()[:10]}],
-    "repair_hints": [{"code": "POLICY_VIOLATION", "check": "policy_proxy", "cause": "Protected guardrail file modified.", "action": "Protected edits were reverted automatically. Solve the task without editing guardrails.", "card": ".agent/cards/worktree-pr.md"}],
+    "repair_hints": [{"code": "POLICY_VIOLATION", "check": "policy_proxy", "cause": "Protected guardrail or @generated file modified.", "action": "Protected edits were reverted automatically. Solve the task without editing guardrails.", "card": ".agent/cards/worktree-pr.md"}],
 }
 pathlib.Path(sys.argv[2]).write_text(json.dumps(payload, indent=2), encoding="utf-8")
 PY
+    record_strike "policy_violation"
     continue
   fi
 
   if cargo factory verify --fast --json --repair-hints > "${FEEDBACK_FILE}"; then
     echo "[LOOP OK] Verification passed on attempt ${attempt}/${MAX_ATTEMPTS}."
-    rm -f "${PROMPT_FILE}" "${FEEDBACK_FILE}"
-    if [[ -n "${TX_SLUG}" && -n "${PR_TITLE}" ]]; then
-      PR_ARGS=(tx pr "${TX_SLUG}" --title "${PR_TITLE}")
-      if [[ "${AUTO_MERGE}" -eq 1 ]]; then
-        PR_ARGS+=(--auto-merge)
-      fi
-      cargo --manifest-path "${ROOT_DIR}/Cargo.toml" factory "${PR_ARGS[@]}"
-    fi
+    open_pr_if_requested
     exit 0
   fi
 
@@ -155,34 +241,14 @@ PY
   if [[ "${AUTO_FIXED}" -eq 1 ]]; then
     if cargo factory verify --fast --json --repair-hints > "${FEEDBACK_FILE}"; then
       echo "[LOOP OK] Verification passed after deterministic auto-fix on attempt ${attempt}/${MAX_ATTEMPTS}."
-      rm -f "${PROMPT_FILE}" "${FEEDBACK_FILE}"
-      if [[ -n "${TX_SLUG}" && -n "${PR_TITLE}" ]]; then
-        PR_ARGS=(tx pr "${TX_SLUG}" --title "${PR_TITLE}")
-        if [[ "${AUTO_MERGE}" -eq 1 ]]; then
-          PR_ARGS+=(--auto-merge)
-        fi
-        cargo --manifest-path "${ROOT_DIR}/Cargo.toml" factory "${PR_ARGS[@]}"
-      fi
+      open_pr_if_requested
       exit 0
     fi
   fi
 
   FP="$(jq -r '.error_fingerprint // "unknown"' "${FEEDBACK_FILE}" 2>/dev/null || echo "unknown")"
   echo "[LOOP FAIL] attempt=${attempt} fingerprint=${FP}" >&2
-
-  if [[ "${FP}" == "${LAST_FP}" && "${FP}" != "unknown" ]]; then
-    STREAK=$((STREAK + 1))
-  else
-    LAST_FP="${FP}"
-    STREAK=1
-  fi
-
-  if [[ "${STREAK}" -ge 2 && "${ESCALATED}" -eq 0 && -n "${FALLBACK}" ]]; then
-    echo "[LOOP ESCALATE] 2 identical failures (${FP}); switching to --fallback agent." >&2
-    ACTIVE_CMD="${FALLBACK}"
-    ESCALATED=1
-    STREAK=0
-  fi
+  record_strike "${FP}"
 done
 
 echo "[LOOP FAILED] Exhausted ${MAX_ATTEMPTS} attempts." >&2

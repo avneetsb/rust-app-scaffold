@@ -2,7 +2,7 @@
 
 Follow [AGENTS.md](../AGENTS.md) for all architecture, lifecycle, pooling, branch governance, documentation, and testing rules.
 
-- Bootstrap context via `cargo factory context --task "<goal>" --budget 4000` (AST v3), the 14-tool MCP server (`cargo factory mcp`), `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
+- Bootstrap context via `cargo factory context --task "<goal>" --focus <crate|service|ui> --budget 4000` (AST v4), `cargo factory graph`, the 20-tool MCP v2 server (`./scripts/mcp-stdio.sh`), `.agent/cards/*.md`, and `docs/context/PITFALLS_LEDGER.md`.
 - Pure Rust `1.100.1` monorepo (23 `crates/*` libraries first, 6 thin `services/*`; never cross-import services).
 - Only free open-source dependencies (verified via `cargo deny` and `deny.toml`).
 - All external clients (DB, Redis/Valkey, HTTP egress, NATS, async tasks, batched writes, logging) MUST go through `crates/app-pools`.
@@ -12,4 +12,4 @@ Follow [AGENTS.md](../AGENTS.md) for all architecture, lifecycle, pooling, branc
 - Keep `.env.example` synced with `AppConfig` and sync local `.env` non-destructively via `cargo factory env-sync`.
 - Follow [docs/ENGINEERING_GUIDELINES.md](../docs/ENGINEERING_GUIDELINES.md) and update docs in the same commit (`./scripts/check-docs-freshness.sh --staged`).
 - `main` is strictly PR-only (zero bypass, squash-only linear history). Use `cargo factory tx begin <slug> --from-origin` -> `cargo factory tx pr`; include `Guardrail-Change: <reason>` when modifying protected guardrail files.
-- Verify with `./scripts/check-all.sh` and `cargo factory verify --json` (11 checks).
+- Verify with `./scripts/check-all.sh` and `cargo factory verify --json` (Verifier v4).

@@ -91,6 +91,7 @@ impl JobHandler for EnsurePartitionsHandler {
             };
             let part_name = format!("telemetry_events_{year:04}_{month:02}");
             let mut created_err: Option<String> = None;
+            // ARCH_ALLOW_STATIC_SQL: partition identifier and bounds derived strictly from validated i32/u32/NaiveDate
             let sql = format!(
                 "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}') TO ('{end}')"
             );
@@ -144,6 +145,7 @@ impl JobHandler for EnsurePartitionsHandler {
                 .filter_map(|r| r.try_get::<String>("", "relname").ok())
                 .collect();
             for part_name in expired_partition_names(&existing, now, self.retention_days) {
+                // ARCH_ALLOW_STATIC_SQL: part_name strictly formatted by expired_partition_names after YYYY_MM validation
                 let drop_sql = format!("DROP TABLE IF EXISTS public.{part_name}");
                 match self
                     .db
@@ -182,6 +184,7 @@ impl EnsurePartitionsHandler {
             self.db.conn().begin().await.map_err(|e| {
                 AppError::Database(format!("begin partition migration tx failed: {e}"))
             })?;
+        // ARCH_ALLOW_STATIC_SQL: part_name validated by parse_partition_year_month and start/end are NaiveDate
         let move_out = format!(
             "CREATE TEMP TABLE _mig_part ON COMMIT DROP AS \
              DELETE FROM telemetry_events_default \
@@ -191,6 +194,7 @@ impl EnsurePartitionsHandler {
         tx.execute_raw(Statement::from_string(backend, move_out))
             .await
             .map_err(|e| AppError::Database(format!("move rows out of default failed: {e}")))?;
+        // ARCH_ALLOW_STATIC_SQL: part_name validated by parse_partition_year_month and start/end are NaiveDate
         let create_part = format!(
             "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}') TO ('{end}')"
         );
@@ -276,7 +280,7 @@ impl JobHandler for RefreshOlapViewsHandler {
 
 async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
     let backend = db.conn().get_database_backend();
-    let specs = [
+    let specs = vec![
         JobSpec {
             name: "sys-ensure-telemetry-partitions".to_string(),
             kind: "sys.ensure_partitions".to_string(),
@@ -298,6 +302,7 @@ async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
             payload: serde_json::json!({}),
             max_attempts: 3,
         },
+        // FACTORY_ANCHOR:worker_scheduled_jobs
     ];
     for spec in specs {
         let existing = db
@@ -382,6 +387,7 @@ async fn main() -> anyhow::Result<()> {
     }));
     job_registry.register(Arc::new(RefreshOlapViewsHandler { db: db.clone() }));
     job_registry.register(Arc::new(PurgeExpiredTrashHandler { db: db.clone() }));
+    // FACTORY_ANCHOR:worker_job_registrations
     let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
     let jobs = JobEngine::new(job_store, Arc::new(job_registry), async_pool);
     ensure_system_jobs(&db, &jobs).await;

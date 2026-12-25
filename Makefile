@@ -5,7 +5,7 @@ FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory
 
 .PHONY: help bootstrap bootstrap-github install-hooks init-project up up-obs up-llm up-dev up-studio up-ghcr up-prod-tailnet up-prod-public down logs ps build cut-release \
         fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore restore-drill deploy-solo \
-        env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
+        env-sync verify graph doctor snapshot undo contracts refresh-context visual-qa \
         validate-spec generate mcp tx-status tx-pr tx-sync tx-gc check-migrations new-app-instance \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
 
@@ -28,14 +28,15 @@ help:
 	@echo "  make ps               List container status"
 	@echo "  make build            Build all container images"
 	@echo "  make env-sync         Non-destructively append missing .env.example keys into .env"
-	@echo "  make verify           Run compact Software Factory verifier (arch/docs/lifecycle/fmt/clippy/test)"
+	@echo "  make verify           Run compact Software Factory Verifier v4 (arch/docs/lifecycle/fmt/clippy/test/deny/openapi)"
+	@echo "  make graph            Run pure-Rust workspace dependency/symbol impact graph (ARGS='--crate app-core')"
 	@echo "  make doctor           Run plain-English stack & .env health diagnosis"
 	@echo "  make snapshot         Create reversible Git + DB safety snapshot"
 	@echo "  make undo             Dry-run undo to latest snapshot (pass TAG=... APPLY=1 to apply)"
 	@echo "  make contracts        Export OpenAPI 3.1 specs & regenerate TypeScript client types"
 	@echo "  make validate-spec    Validate declarative FeatureSpec files under specs/"
 	@echo "  make generate         Compile FeatureSpec (SPEC=specs/...yaml APPLY=1)"
-	@echo "  make mcp              Run stdio MCP server (7 Software Factory tools)"
+	@echo "  make mcp              Run stdio MCP v2 server (20 Software Factory tools + resources + prompts)"
 	@echo "  make tx-status        List active Git worktree transactions"
 	@echo "  make check-migrations Analyze SeaORM migrations (up()) for destructive SQL"
 	@echo "  make new-app-instance Clone isolated app instance (ARGS='--name app2 --dest ../app2')"
@@ -124,6 +125,9 @@ env-sync:
 verify:
 	$(FACTORY) verify
 
+graph:
+	$(FACTORY) graph $(ARGS)
+
 doctor:
 	$(FACTORY) doctor
 
@@ -143,7 +147,7 @@ generate:
 	$(FACTORY) generate --spec "$(SPEC)" $(if $(filter 1 true yes,$(APPLY)),--apply)
 
 mcp:
-	$(FACTORY) mcp
+	./scripts/mcp-stdio.sh
 
 tx-status:
 	$(FACTORY) tx status
