@@ -1,0 +1,35 @@
+name: GHCR Cleanup
+
+on:
+  schedule:
+    - cron: "0 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  packages: write
+
+jobs:
+  prune:
+    name: Prune old untagged GHCR manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        package:
+          - rust-app-scaffold/api-gateway
+          - rust-app-scaffold/event-worker
+          - rust-app-scaffold/ml-service
+          - rust-app-scaffold/migrator
+          - rust-app-scaffold/factory-control
+          - rust-app-scaffold/ui
+          - rust-app-scaffold/db
+          - rust-app-scaffold/tools
+    steps:
+      - uses: snok/container-retention-policy@v3
+        with:
+          account-type: personal
+          image-names: ${{ matrix.package }}
+          cut-off: 30 days ago
+          untagged-only: true
+          keep-n-most-recent: 5
+          token: ${{ secrets.GITHUB_TOKEN }}

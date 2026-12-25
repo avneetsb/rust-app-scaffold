@@ -26,6 +26,7 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Cache Cargo registry & target
@@ -52,6 +53,7 @@ jobs:
           docker compose -f compose.yaml -f compose.dev.yaml -f compose.tools.yaml -f compose.llm.yaml config --quiet
           docker compose -f compose.yaml -f compose.prod.yaml --profile tailnet --profile public config --quiet
           docker compose -f compose.yaml -f compose.studio.yaml --profile studio config --quiet
+          docker compose -f compose.yaml -f compose.ghcr.yaml config --quiet
           docker compose -f compose.test.yaml config --quiet
 
       - name: Rust Format Check
@@ -109,7 +111,7 @@ jobs:
         run: |
           python3 -m pip install --quiet yamllint
           yamllint -c .yamllint.yml \
-            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml compose.test.yaml compose.prod.yaml compose.studio.yaml \
+            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml compose.test.yaml compose.prod.yaml compose.studio.yaml compose.ghcr.yaml \
             .github/workflows/*.yml \
             infra/observability/prometheus/*.yml \
             infra/observability/alertmanager/*.yml \
@@ -159,9 +161,35 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build ${{ matrix.service }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/Dockerfile.rust
+          push: false
+          load: false
+          build-args: |
+            BIN_NAME=${{ matrix.service }}
+          tags: rust-app-scaffold/${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    needs: [checks, lint-infra, ui-build, docker-build]
+    if: always()
+    steps:
+      - name: Verify all CI jobs succeeded
         run: |
-          docker build \
-            -f infra/docker/Dockerfile.rust \
-            --build-arg BIN_NAME=${{ matrix.service }} \
-            -t rust-app-scaffold/${{ matrix.service }}:ci .
+          if [[ "${{ needs.checks.result }}" != "success" \
+             || "${{ needs.lint-infra.result }}" != "success" \
+             || "${{ needs.ui-build.result }}" != "success" \
+             || "${{ needs.docker-build.result }}" != "success" ]]; then
+            echo "[CI GATE FAILED] checks=${{ needs.checks.result }} lint-infra=${{ needs.lint-infra.result }} ui-build=${{ needs.ui-build.result }} docker-build=${{ needs.docker-build.result }}" >&2
+            exit 1
+          fi
+          echo "[CI GATE OK] All required CI jobs succeeded."

@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase B — Fast BuildKit Builds, GHCR Packages & Automated Releases)
+- **BuildKit Cache Mounts & OCI Labels:** Added BuildKit registry/git/target cache mounts to `infra/docker/Dockerfile.rust` and OCI metadata labels across all 4 Dockerfiles (`Dockerfile.rust`, `Dockerfile.tools`, `infra/db/Dockerfile`, `ui/Dockerfile`).
+- **`CI Gate` & Trivy Scanning:** Switched CI `docker-build` to Buildx GHA caching, added single `CI Gate` aggregator job for stable branch protection, and added Trivy filesystem/IaC SARIF scanning to `.github/workflows/security.yml`.
+- **Multi-Arch GHCR Release Pipeline:** Upgraded `.github/workflows/release.yml` to verify gates, publish 8 multi-arch (`amd64` + `arm64`) images to `ghcr.io` with SPDX SBOM, SLSA provenance attestations, and keyless Cosign signatures, and create GitHub Releases with changelog notes + OpenAPI contract archives; added monthly `.github/workflows/ghcr-cleanup.yml`.
+- **Zero-Compile Pull & Release Helper:** Added `compose.ghcr.yaml` (`make up-ghcr`), `GHCR_OWNER`/`GHCR_REPO`/`APP_VERSION` in `.env.example`, `--pull`/`--version` flags in `scripts/deploy-solo.sh`, `scripts/cut-release.sh`, and updated [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md).
+
 ### Fixed (Phase A — Codebase Bugfixes & Runtime Hardening)
 - **Cache Metrics:** Removed duplicate `cache_ops_total{op="get"}` increments in `app_cache::get_or_load_json` (recorded solely inside `CacheStore` adapters).
 - **Retention, Trash Purge & Backpressure NAK (`event-worker` + `app-pools`):** Added `WritePool::submit_or_return` so backpressure timeouts cleanly NAK JetStream messages with delay; extended `sys.ensure_partitions` to drop partitions older than `TELEMETRY_RETENTION_DAYS`; scheduled daily `sys.purge_expired_trash`; wired graceful shutdown into `event-worker`'s `/healthz` + `/metrics` listener.

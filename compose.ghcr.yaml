@@ -1,0 +1,23 @@
+# Zero-compile GHCR image pull overlay for non-technical solo operators.
+# Usage:
+#   make up-ghcr
+#   docker compose -f compose.yaml -f compose.ghcr.yaml pull
+#   docker compose -f compose.yaml -f compose.ghcr.yaml up -d --no-build
+services:
+  db:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/db:${APP_VERSION:-latest}
+
+  migrator:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/migrator:${APP_VERSION:-latest}
+
+  api-gateway:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/api-gateway:${APP_VERSION:-latest}
+
+  event-worker:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/event-worker:${APP_VERSION:-latest}
+
+  ml-service:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/ml-service:${APP_VERSION:-latest}
+
+  ui:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/ui:${APP_VERSION:-latest}

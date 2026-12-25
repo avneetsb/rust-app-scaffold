@@ -3,24 +3,205 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build/publish (e.g. v1.0.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
+  packages: write
+  id-token: write
+  attestations: write
 
 jobs:
-  release:
-    name: Validate & Prepare Release
+  verify:
+    name: Verify Release Gates & Package Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          if [[ "${TAG}" == *-* ]]; then
+            echo "is_prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "is_prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
+
       - uses: Swatinem/rust-cache@v2
+
       - name: Verify full workspace gates
         run: |
           chmod +x scripts/*.sh .githooks/*
           ./scripts/check-all.sh
-      - name: Verify release build
-        run: cargo build --workspace --release
+          cargo factory check-migrations
+          cargo factory openapi-export
+          git diff --exit-code contracts/openapi/
+
+      - name: Package OpenAPI contracts & FeatureSpec schema
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist-release
+          tar -czf "dist-release/openapi-contracts-${TAG}.tar.gz" contracts/openapi/
+          cp -f specs/schema.json "dist-release/feature-spec-schema-${TAG}.json"
+          (cd dist-release && sha256sum ./* > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-contracts
+          path: dist-release/
+
+  publish-images:
+    name: Publish GHCR (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api-gateway
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: api-gateway
+          - name: event-worker
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: event-worker
+          - name: ml-service
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: ml-service
+          - name: migrator
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: migrator
+          - name: factory-control
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: factory-control
+          - name: ui
+            context: ./ui
+            dockerfile: ui/Dockerfile
+            bin_name: ""
+          - name: db
+            context: ./infra/db
+            dockerfile: infra/db/Dockerfile
+            bin_name: ""
+          - name: tools
+            context: .
+            dockerfile: infra/docker/Dockerfile.tools
+            bin_name: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute Docker metadata tags & labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.verify.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.verify.outputs.tag }}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ needs.verify.outputs.is_prerelease == 'false' }}
+
+      - name: Build & push multi-arch image (with SBOM + provenance)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            BIN_NAME=${{ matrix.bin_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=release-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Install Cosign & sign published digest (keyless OIDC)
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign GHCR image digest
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+  github-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [verify, publish-images]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-contracts
+          path: dist-release/
+
+      - name: Extract changelog notes & create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
+        run: |
+          VER="${TAG#v}"
+          NOTES_FILE="$(mktemp)"
+          awk -v v="${VER}" '
+            $0 ~ "^## \\[" v "\\]" { capture=1; next }
+            capture && $0 ~ "^## \\[" { exit }
+            capture { print }
+          ' CHANGELOG.md > "${NOTES_FILE}"
+          if [[ ! -s "${NOTES_FILE}" ]]; then
+            echo "Release ${TAG} — multi-arch GHCR images published with SBOM, provenance, and Cosign signatures." > "${NOTES_FILE}"
+          fi
+          FLAGS=(--title "${TAG}" --notes-file "${NOTES_FILE}")
+          if [[ "${IS_PRE}" == "true" ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist-release/* --clobber
+          else
+            gh release create "${TAG}" dist-release/* "${FLAGS[@]}"
+          fi
+          rm -f "${NOTES_FILE}"

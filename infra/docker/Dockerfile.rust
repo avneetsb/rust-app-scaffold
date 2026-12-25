@@ -9,10 +9,16 @@ ARG BIN_NAME
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY services ./services
-RUN cargo build --release --locked --bin "${BIN_NAME}" \
+RUN --mount=type=cache,id=cargo-reg,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-${BIN_NAME},target=/app/target \
+    cargo build --release --locked --bin "${BIN_NAME}" \
     && cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
 
 FROM debian:bookworm-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/avneetsb/rust-app-scaffold" \
+      org.opencontainers.image.description="Pure-Rust containerized microservice (Solo Autonomous Software Factory)" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home appuser \

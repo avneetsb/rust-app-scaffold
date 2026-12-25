@@ -7,6 +7,9 @@ COPY . .
 RUN npm run build
 
 FROM caddy:2-alpine AS runtime
+LABEL org.opencontainers.image.source="https://github.com/avneetsb/rust-app-scaffold" \
+      org.opencontainers.image.description="React 19 + shadcn/ui Console for Solo Autonomous Software Factory" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0"
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY --from=builder /app/dist /srv
 EXPOSE 8080

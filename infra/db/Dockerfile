@@ -2,6 +2,9 @@
 # For native in-DB columnar OLAP via pg_duckdb, swap base image with ghcr.io/pglayers/pglayers-full:17
 # (documented in docs/adr/0001-database-stack.md).
 FROM pgvector/pgvector:pg17
+LABEL org.opencontainers.image.source="https://github.com/avneetsb/rust-app-scaffold" \
+      org.opencontainers.image.description="PostgreSQL 17 + pgvector hybrid DB for Solo Autonomous Software Factory" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0"
 RUN apt-get update && apt-get install -y --no-install-recommends zstd \
     && rm -rf /var/lib/apt/lists/*
 COPY export.sh /usr/local/bin/export-db

@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 concurrency:
   group: security-${{ github.ref }}
@@ -26,6 +27,8 @@ jobs:
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
 
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
@@ -47,6 +50,24 @@ jobs:
       - name: UI Production Dependency Audit
         working-directory: ui
         run: npm audit --omit=dev --audit-level=high
+
+      - name: Trivy Filesystem & IaC Security Scan
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF report
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: trivy-results.sarif
 
       - name: Secret Hygiene & Container Security Posture
         run: |
