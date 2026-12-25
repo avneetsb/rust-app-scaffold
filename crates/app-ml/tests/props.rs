@@ -14,9 +14,16 @@ proptest! {
         prop_assert_eq!(v.len(), dim);
         prop_assert!(v.iter().all(|x| x.is_finite()));
         let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-        prop_assert!((norm - 1.0).abs() < 1e-4, "norm={}", norm);
-        let self_sim = cosine_similarity(&v, &v).expect("self cosine");
-        prop_assert!((self_sim - 1.0).abs() < 1e-4, "self_sim={}", self_sim);
+        // Signed hashing can cancel exactly to the zero vector on collisions (e.g. +1 and -1 in the same bucket).
+        prop_assert!(
+            norm == 0.0 || (norm - 1.0).abs() < 1e-4,
+            "expected zero or unit norm, got norm={}",
+            norm
+        );
+        if norm > 0.0 {
+            let self_sim = cosine_similarity(&v, &v).expect("self cosine");
+            prop_assert!((self_sim - 1.0).abs() < 1e-4, "self_sim={}", self_sim);
+        }
     }
 
     #[test]
