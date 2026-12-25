@@ -17,5 +17,12 @@ app-resilience.workspace = true
 app-secrets.workspace = true
 app-storage.workspace = true
 
+[dev-dependencies]
+app-jobs.workspace = true
+app-pools.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
 [lints]
 workspace = true

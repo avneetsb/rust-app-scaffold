@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase 2 — Small-Model Cognitive Engine)
+- **AST Context v2 (`crates/xtask/src/context.rs`):** `syn`-powered public signature extraction (bodies stripped), 1-hop direct `app-*` trait resolution, keyword-matched `.agent/cards/` & `docs/exemplars/`, ranked `PITFALLS_LEDGER.md` entries, `--json` output, and strict token budget enforcement.
+- **Repair-Hint Verifier (`crates/xtask/src/verify.rs`):** Added line-number-agnostic FNV-1a `error_fingerprint` and deduplicated actionable `repair_hints` (`--repair-hints` flag in text mode; always included in `--json`).
+- **Worktree Transactions & MCP Server (`tx.rs`, `mcp.rs`):** Added atomic `.factory-tx/<slug>` Git worktree transactions (`begin`/`status`/`commit`/`abort`) and zero-dependency stdio JSON-RPC 2.0 MCP server (`cargo factory mcp`, 7 tools, `.harnesses/mcp.json`).
+- **2-Strike Loop, Exemplars & Evals v2:** Added `scripts/agent-loop.sh` (automatic escalation after 2 identical fingerprints), compile-tested golden exemplars (`crates/app-testkit/tests/exemplars.rs` + `docs/exemplars/*.md`), updated `.harnesses/{pi,deepseek,openhands}/` v2, expanded `evals/tasks.json` to 15 tasks (incl. 4 pitfall traps) with batch `--all`/`--tier`/`--report` support in `evals/run-eval.sh`, added 2 `arch-tests`, and added [docs/COGNITIVE_ENGINE.md](docs/COGNITIVE_ENGINE.md).
+
 ### Added (Phase 1 — Declarative Full-Stack Vertical-Slice Compiler)
 - **Spec Schema & Examples:** Added `specs/schema.json` (JSON Schema Draft 2020-12) and validated personal-app examples `specs/examples/expense.yaml` (typestate workflow + enum + cron job + `tsvector` search) and `specs/examples/note.yaml` (`tsvector` + `pgvector`).
 - **Compiler Engine (`crates/xtask`):** Added modular `spec.rs` (`yaml-rust2` YAML/JSON parser + validator), `anchors.rs` (idempotent `FACTORY_ANCHOR` injection + `FACTORY_FILL_BEGIN/END` preservation), and `compiler.rs` (`validate-spec`, `generate`, `scaffold-service`, `scaffold-adapter`, `scaffold-ui-page`, and `scaffold-entity --full-stack`).

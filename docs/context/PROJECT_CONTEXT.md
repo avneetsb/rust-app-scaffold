@@ -23,7 +23,7 @@
 | `app-storage` | Local-volume blob storage | `BlobStore`, `LocalFsBlobStore` (`blobs_data`), `InMemoryBlobStore` (S3 swap-ready) |
 | `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier` |
 | `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
-| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify`, `context`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
+| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify` (`--repair-hints`), `context` (AST v2), `tx`, `mcp`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
 | `arch-tests` | Executable fitness tests | Hexagonal DAG + SQL/observability/purity + `env_example_covers_all_app_config_fields` |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 

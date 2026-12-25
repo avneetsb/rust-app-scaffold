@@ -42,7 +42,9 @@ Every agent starts a session by reading compact, high-signal artifacts:
 
 | Command | Description |
 |---------|-------------|
-| `cargo factory context --task "<goal>" --budget 4000` | Emit token-budgeted context bundle |
+| `cargo factory context --task "<goal>" --focus <c> --budget 4000 [--json]` | Emit AST v2 token-budgeted context + card + exemplar + ranked pitfalls |
+| `cargo factory tx <begin\|status\|commit\|abort>` | Atomic Git worktree transaction lifecycle |
+| `cargo factory mcp` | Zero-dependency stdio MCP server exposing 7 factory tools |
 | `cargo factory env-sync [--check] [--require-env]` | Non-destructively sync `.env` from `.env.example` |
 | `cargo factory openapi-export` | Dump OpenAPI 3.1 JSON snapshots into `contracts/openapi/` |
 | `cargo factory codegen-ts` | Generate TypeScript types in `ui/src/generated/*.d.ts` |
@@ -53,7 +55,7 @@ Every agent starts a session by reading compact, high-signal artifacts:
 | `cargo factory scaffold-ui-page --name <n> --title <t> [--apply]` | Scaffold standalone `shadcn/ui` tab wired into `ui/src/App.tsx` |
 | `cargo factory scaffold-job <name>` | Scaffold a hexagonal `JobHandler` |
 | `cargo factory scaffold-entity <name> [--full-stack]` | Scaffold SeaORM migration (or full vertical slice) |
-| `cargo factory verify --json` | Machine-readable gate summary for agents |
+| `cargo factory verify [--fast] [--json] [--repair-hints]` | Machine-readable gate summary with fingerprint & repair hints |
 | `cargo factory doctor` | Check Docker, containers, `.env` drift, and contracts |
 
 ## Harness Profiles & Local LLM Mode

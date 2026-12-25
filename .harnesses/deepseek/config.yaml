@@ -1,11 +1,18 @@
-# DeepSeek / Bash-First Barebones Harness Configuration
+---
+# DeepSeek / Bash-First Barebones Harness Configuration (v2 — Cognitive Engine)
 name: deepseek-bash-harness
 mode: bash_first
+mcp_server: "cargo factory mcp"
 context_budget_tokens: 4000
 bootstrap_commands:
   - "cargo factory context --task \"${TASK}\" --budget 4000"
-  - "cargo factory snapshot --label pre-task"
-verify_command: "./scripts/policy-proxy.sh && cargo factory verify --json"
+  - "cargo factory tx begin \"${TX_SLUG:-task}\""
+spec_command: "cargo factory validate-spec --all --json"
+generate_command: "cargo factory generate --spec \"${SPEC}\" --apply"
+verify_command: "./scripts/policy-proxy.sh && cargo factory verify --fast --json --repair-hints"
+repair_loop: "./scripts/agent-loop.sh"
 max_repair_iterations: 5
-rollback_command: "cargo factory undo --apply"
+two_strike_escalation: true
+rollback_command: "cargo factory tx abort \"${TX_SLUG:-task}\""
 cards_dir: ".agent/cards"
+exemplars_dir: "docs/exemplars"

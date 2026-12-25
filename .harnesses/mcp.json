@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "rust-software-factory": {
+      "command": "cargo",
+      "args": ["factory", "mcp"],
+      "description": "Zero-dependency stdio MCP server exposing factory_context, factory_verify, factory_validate_spec, factory_generate, factory_doctor, factory_pitfall_record, and factory_tx_status."
+    }
+  }
+}

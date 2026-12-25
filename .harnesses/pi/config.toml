@@ -1,13 +1,16 @@
-# Pi Barebones Harness Profile
-# Start every task with:
-#   cargo factory context --task "<goal>" --budget 4000
-# After every edit run:
-#   ./scripts/policy-proxy.sh && cargo factory verify --json
+# Pi Barebones Harness Profile (v2 — Cognitive Engine)
+# Prefer MCP server (`cargo factory mcp`) or bash commands below:
+#   cargo factory context --task "<goal>" --focus <crate> --budget 4000
+#   cargo factory verify --fast --json --repair-hints
 
 [harness]
 name = "pi"
+mcp_config = ".harnesses/mcp.json"
 context_budget_tokens = 4000
-verifier = "cargo factory verify --json"
+verifier = "cargo factory verify --fast --json --repair-hints"
 policy_proxy = "./scripts/policy-proxy.sh"
+repair_loop = "./scripts/agent-loop.sh"
 snapshot_before_edit = "cargo factory snapshot"
+spec_validator = "cargo factory validate-spec --all --json"
 cards_dir = ".agent/cards"
+exemplars_dir = "docs/exemplars"

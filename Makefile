@@ -6,7 +6,7 @@ FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory
 .PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev down logs ps build \
         fmt clippy test deny check arch docs bench export-db backup restore \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
-        validate-spec generate \
+        validate-spec generate mcp tx-status \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
 
 help:
@@ -30,6 +30,8 @@ help:
 	@echo "  make contracts        Export OpenAPI 3.1 specs & regenerate TypeScript client types"
 	@echo "  make validate-spec    Validate declarative FeatureSpec files under specs/"
 	@echo "  make generate         Compile FeatureSpec (SPEC=specs/...yaml APPLY=1)"
+	@echo "  make mcp              Run stdio MCP server (7 Software Factory tools)"
+	@echo "  make tx-status        List active Git worktree transactions"
 	@echo "  make refresh-context  Regenerate .context/repo-snapshot.md for agents"
 	@echo "  make visual-qa        Capture desktop & mobile UI screenshots via Playwright container"
 	@echo "  make ui-check         Run UI typecheck, lint, and build inside node:22-alpine"
@@ -110,6 +112,12 @@ validate-spec:
 
 generate:
 	$(FACTORY) generate --spec "$(SPEC)" $(if $(filter 1 true yes,$(APPLY)),--apply)
+
+mcp:
+	$(FACTORY) mcp
+
+tx-status:
+	$(FACTORY) tx status
 
 refresh-context:
 	./scripts/refresh-context.sh

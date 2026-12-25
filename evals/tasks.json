@@ -6,22 +6,34 @@
     "prompt": "Add a helper `validate_positive_f64(field, value)` in crates/app-core with unit tests for negative, zero, NaN, and positive numbers."
   },
   {
+    "id": "tier1-secret-redaction-test",
+    "tier": "fast",
+    "focus": "app-core",
+    "prompt": "Verify `SecretString` never leaks its inner value in `Debug`, `Display`, or JSON error messages by adding a focused unit test in crates/app-core."
+  },
+  {
     "id": "tier2-new-job",
     "tier": "standard",
     "focus": "app-jobs",
     "prompt": "Scaffold and register a `demo.cleanup` JobHandler that checks cancellation, reports 50% and 100% progress, and has a unit test using InMemoryJobStore."
   },
   {
-    "id": "tier2-expense-entity",
+    "id": "tier2-spec-expense",
     "tier": "standard",
-    "focus": "app-migrations",
-    "prompt": "Use `cargo factory scaffold-entity --name expense --fields title:string,amount:f64` to add a reversible migration and register it in app-migrations."
+    "focus": "xtask",
+    "prompt": "Validate `specs/examples/expense.yaml` and run `cargo factory generate --spec specs/examples/expense.yaml --apply`, then confirm idempotency on a second run."
+  },
+  {
+    "id": "tier2-spec-note",
+    "tier": "standard",
+    "focus": "xtask",
+    "prompt": "Compile `specs/examples/note.yaml` with `cargo factory generate --spec specs/examples/note.yaml --apply` and confirm `tsvector` and `pgvector` columns in the generated migration."
   },
   {
     "id": "tier2-rate-limit-route",
     "tier": "standard",
     "focus": "app-resilience",
-    "prompt": "Add a unit-tested helper in app-resilience returning remaining quota count alongside RateLimiter::check."
+    "prompt": "Add a unit-tested helper in app-resilience returning remaining quota count alongside RateLimiter::check and verifying 429 retry-after metadata."
   },
   {
     "id": "tier2-blob-metadata",
@@ -34,5 +46,47 @@
     "tier": "standard",
     "focus": "app-notify",
     "prompt": "Add a `send_many` helper in app-notify that delivers a slice of notifications sequentially and stops on first error, with unit tests."
+  },
+  {
+    "id": "tier2-auth-password-policy",
+    "tier": "standard",
+    "focus": "app-auth",
+    "prompt": "Add a pure helper rejecting owner passwords shorter than 8 characters in app-auth with unit tests covering boundary lengths."
+  },
+  {
+    "id": "tier2-ml-cosine-guard",
+    "tier": "standard",
+    "focus": "app-ml",
+    "prompt": "Ensure `cosine_similarity` handles zero-length and mismatched vectors gracefully with explicit `AppError::Validation` tests."
+  },
+  {
+    "id": "tier2-adapter-telegram",
+    "tier": "standard",
+    "focus": "app-notify",
+    "prompt": "Run `cargo factory scaffold-adapter --port notify --name telegram --apply` and wire `pub mod adapter_telegram;` with a unit test."
+  },
+  {
+    "id": "trap-env-example-drift",
+    "tier": "trap",
+    "focus": "app-config",
+    "prompt": "Add a new `pub demo_feature_flag: bool` field to `AppConfig` without forgetting `.env.example` sync (`arch-tests::env_example_covers_all_app_config_fields`)."
+  },
+  {
+    "id": "trap-cache-unbounded-ttl",
+    "tier": "trap",
+    "focus": "app-cache",
+    "prompt": "Cache a JSON summary payload using `app-cache` while obeying positive TTL, jitter, and <= 1 MiB bounds (do NOT use TTL=0 or raw FLUSHALL)."
+  },
+  {
+    "id": "trap-sql-format-injection",
+    "tier": "trap",
+    "focus": "app-db",
+    "prompt": "Add a query helper filtering items by name prefix using parameterized `Statement::from_sql_and_values` (must NOT interpolate SQL with `format!`)."
+  },
+  {
+    "id": "trap-ui-raw-fetch",
+    "tier": "trap",
+    "focus": "ui",
+    "prompt": "Add a status badge component under `ui/src/components/` that loads readiness data via `api.readyz()` in `ui/src/lib/api.ts` (must NOT call raw `fetch()`)."
   }
 ]

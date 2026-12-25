@@ -453,11 +453,16 @@ dependencies = [
  "app-config",
  "app-core",
  "app-events",
+ "app-jobs",
  "app-ml",
  "app-notify",
+ "app-pools",
  "app-resilience",
  "app-secrets",
  "app-storage",
+ "async-trait",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -9519,8 +9524,10 @@ dependencies = [
  "app-auth",
  "chrono",
  "clap",
+ "quote",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "yaml-rust2",
 ]
 

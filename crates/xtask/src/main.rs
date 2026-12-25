@@ -5,7 +5,11 @@
 
 mod anchors;
 mod compiler;
+mod context;
+mod mcp;
 mod spec;
+mod tx;
+mod verify;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -33,6 +37,9 @@ enum Commands {
         /// Output machine-readable JSON instead of compact text.
         #[arg(long)]
         json: bool,
+        /// Include actionable single-step repair hints in text output (always included in --json).
+        #[arg(long)]
+        repair_hints: bool,
         /// Maximum error lines emitted per failed check.
         #[arg(long, default_value_t = 10)]
         max_errors: usize,
@@ -49,7 +56,7 @@ enum Commands {
         #[arg(long)]
         password: String,
     },
-    /// Assemble a token-budgeted Context Pack (<4k tokens) for small/local LLMs.
+    /// Assemble a token-budgeted AST v2 Context Pack (<4k tokens) for small/local LLMs.
     Context {
         /// Plain-English task description or Bead ID.
         #[arg(long)]
@@ -60,7 +67,20 @@ enum Commands {
         /// Approximate token budget (4 chars ~= 1 token).
         #[arg(long, default_value_t = 4000)]
         budget: usize,
+        /// Output structured JSON bundle instead of Markdown.
+        #[arg(long)]
+        json: bool,
+        /// Omit matching golden exemplar section.
+        #[arg(long)]
+        no_exemplars: bool,
     },
+    /// Atomic Git worktree transaction manager for safe autonomous agent edits.
+    Tx {
+        #[command(subcommand)]
+        action: TxAction,
+    },
+    /// Run zero-dependency stdio MCP (JSON-RPC 2.0) server exposing 7 factory tools.
+    Mcp,
     /// Create a reversible Git + DB safety snapshot before an agent runs a feature.
     Snapshot {
         /// Short label for the snapshot (default: timestamp).
@@ -192,18 +212,31 @@ enum Commands {
     },
 }
 
-#[derive(Debug, Serialize)]
-struct CheckOutcome {
-    name: String,
-    ok: bool,
-    summary: String,
-    errors: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct VerifyReport {
-    all_ok: bool,
-    checks: Vec<CheckOutcome>,
+#[derive(Subcommand)]
+enum TxAction {
+    /// Open an isolated worktree transaction at `.factory-tx/<name>`.
+    Begin {
+        /// Transaction slug (`^[a-z0-9][a-z0-9_-]{0,31}$`).
+        name: String,
+    },
+    /// List open worktree transactions and dirty file counts.
+    Status,
+    /// Verify, commit, merge into base branch, and remove the transaction worktree.
+    Commit {
+        /// Transaction slug.
+        name: String,
+        /// Commit message.
+        #[arg(long, short)]
+        message: String,
+        /// Skip policy-proxy and fast verification checks (use with care).
+        #[arg(long)]
+        skip_verify: bool,
+    },
+    /// Abort and remove a transaction worktree and temporary branch.
+    Abort {
+        /// Transaction slug.
+        name: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -213,10 +246,11 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::Verify {
             json,
+            repair_hints,
             max_errors,
             fast,
             ui,
-        } => cmd_verify(&root, json, max_errors, fast, ui),
+        } => cmd_verify(&root, json, repair_hints, max_errors, fast, ui),
         Commands::HashPassword { password } => {
             let hash = app_auth::hash_password(&password)?;
             println!("{hash}");
@@ -226,7 +260,52 @@ fn main() -> Result<()> {
             task,
             focus,
             budget,
-        } => cmd_context(&root, &task, focus.as_deref(), budget),
+            json,
+            no_exemplars,
+        } => {
+            let bundle = context::build_context(
+                &root,
+                &context::ContextRequest {
+                    task: &task,
+                    focus: focus.as_deref(),
+                    budget_tokens: budget,
+                    include_exemplars: !no_exemplars,
+                },
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            } else {
+                println!("{}", bundle.to_markdown());
+            }
+            Ok(())
+        }
+        Commands::Tx { action } => match action {
+            TxAction::Begin { name } => {
+                let rec = tx::tx_begin(&root, &name)?;
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+                Ok(())
+            }
+            TxAction::Status => {
+                let list = tx::tx_status(&root)?;
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                Ok(())
+            }
+            TxAction::Commit {
+                name,
+                message,
+                skip_verify,
+            } => {
+                let sha = tx::tx_commit(&root, &name, &message, skip_verify)?;
+                println!("[TX COMMIT OK] Merged '{name}' ({sha})");
+                Ok(())
+            }
+            TxAction::Abort { name } => {
+                tx::tx_abort(&root, &name)?;
+                println!("[TX ABORT OK] Removed '{name}'");
+                Ok(())
+            }
+        },
+        Commands::Mcp => mcp::run_stdio_server(&root),
         Commands::Snapshot { label } => cmd_snapshot(&root, label.as_deref()),
         Commands::Undo { tag, apply } => cmd_undo(&root, tag.as_deref(), apply),
         Commands::Doctor => cmd_doctor(&root),
@@ -295,181 +374,15 @@ fn repo_root() -> Result<PathBuf> {
     }
 }
 
-fn run_check(
-    root: &Path,
-    name: &str,
-    prog: &str,
-    args: &[&str],
-    max_errors: usize,
-) -> CheckOutcome {
-    let out = Command::new(prog).args(args).current_dir(root).output();
-    match out {
-        Ok(o) if o.status.success() => CheckOutcome {
-            name: name.to_string(),
-            ok: true,
-            summary: "ok".to_string(),
-            errors: Vec::new(),
-        },
-        Ok(o) => {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            let errors = extract_actionable_lines(&combined, max_errors);
-            CheckOutcome {
-                name: name.to_string(),
-                ok: false,
-                summary: format!("failed (exit {:?})", o.status.code()),
-                errors,
-            }
-        }
-        Err(err) => CheckOutcome {
-            name: name.to_string(),
-            ok: false,
-            summary: format!("spawn error: {err}"),
-            errors: vec![err.to_string()],
-        },
-    }
-}
-
-fn extract_actionable_lines(raw: &str, max_errors: usize) -> Vec<String> {
-    let mut picked: Vec<String> = raw
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .filter(|l| {
-            l.starts_with("error")
-                || l.starts_with("--> ")
-                || l.contains("[ARCH ERROR]")
-                || l.contains("[DOCS ERROR]")
-                || l.contains("[DOCS-FRESHNESS ERROR]")
-                || l.contains("[ENV-SYNC DRIFT]")
-                || l.contains("[LIFECYCLE ERROR]")
-                || l.contains("FAILED")
-                || l.starts_with("Diff in ")
-        })
-        .take(max_errors)
-        .map(ToString::to_string)
-        .collect();
-
-    if picked.is_empty() {
-        picked = raw
-            .lines()
-            .rev()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .take(max_errors.min(5))
-            .map(ToString::to_string)
-            .collect();
-        picked.reverse();
-    }
-    picked
-}
-
 fn cmd_verify(
     root: &Path,
     json_out: bool,
+    show_hints: bool,
     max_errors: usize,
     fast: bool,
     include_ui: bool,
 ) -> Result<()> {
-    let mut checks = vec![
-        run_check(
-            root,
-            "arch",
-            "./scripts/check-architecture.sh",
-            &[],
-            max_errors,
-        ),
-        run_check(root, "docs", "./scripts/check-docs.sh", &[], max_errors),
-        run_check(
-            root,
-            "docs_fresh",
-            "./scripts/check-docs-freshness.sh",
-            &[],
-            max_errors,
-        ),
-        run_check(
-            root,
-            "lifecycle",
-            "./scripts/check-lifecycle.sh",
-            &[],
-            max_errors,
-        ),
-        run_check(
-            root,
-            "env_sync",
-            "cargo",
-            &["factory", "env-sync", "--check"],
-            max_errors,
-        ),
-        run_check(
-            root,
-            "fmt",
-            "cargo",
-            &["fmt", "--all", "--", "--check"],
-            max_errors,
-        ),
-        run_check(
-            root,
-            "clippy",
-            "cargo",
-            &[
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--message-format=short",
-                "--",
-                "-D",
-                "warnings",
-            ],
-            max_errors,
-        ),
-        run_check(
-            root,
-            "test",
-            "cargo",
-            &["test", "--workspace", "--quiet"],
-            max_errors,
-        ),
-    ];
-
-    if !fast {
-        checks.push(run_check(
-            root,
-            "benches",
-            "cargo",
-            &["check", "--workspace", "--benches"],
-            max_errors,
-        ));
-    }
-
-    if include_ui {
-        let ui_dir = root.join("ui");
-        let mount = format!("{}:/app", ui_dir.display());
-        checks.push(run_check(
-            root,
-            "ui",
-            "docker",
-            &[
-                "run",
-                "--rm",
-                "-v",
-                &mount,
-                "-w",
-                "/app",
-                "node:22-alpine",
-                "sh",
-                "-c",
-                "npm run typecheck && npm run lint",
-            ],
-            max_errors,
-        ));
-    }
-
-    let all_ok = checks.iter().all(|c| c.ok);
-    let report = VerifyReport { all_ok, checks };
+    let report = verify::run_verify(root, max_errors, fast, include_ui);
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -479,6 +392,16 @@ fn cmd_verify(
             println!("[{status}] {:10} {}", c.name, c.summary);
             for line in &c.errors {
                 println!("  -> {line}");
+            }
+        }
+        if show_hints && !report.repair_hints.is_empty() {
+            println!("Repair hints (fingerprint={}):", report.error_fingerprint);
+            for hint in &report.repair_hints {
+                let card = hint
+                    .card
+                    .as_deref()
+                    .map_or_else(String::new, |c| format!(" [card: {c}]"));
+                println!("  HINT [{}]: {}{card}", hint.code, hint.action);
             }
         }
         println!(
@@ -496,95 +419,6 @@ fn cmd_verify(
         std::process::exit(1);
     }
     Ok(())
-}
-
-fn cmd_context(root: &Path, task: &str, focus: Option<&str>, budget_tokens: usize) -> Result<()> {
-    let char_budget = budget_tokens.saturating_mul(4);
-    let mut out = String::new();
-    out.push_str("# Task Context Pack (Token-Budgeted)\n\n");
-    out.push_str(&format!("- **Task:** {task}\n"));
-    if let Some(f) = focus {
-        out.push_str(&format!("- **Focus:** `{f}`\n"));
-    }
-    out.push_str(&format!("- **Budget:** ~{budget_tokens} tokens\n\n"));
-
-    append_section(
-        &mut out,
-        "## Project Map",
-        &root.join("docs/context/PROJECT_CONTEXT.md"),
-        char_budget,
-    );
-    append_section(
-        &mut out,
-        "## Known Pitfalls",
-        &root.join("docs/context/PITFALLS_LEDGER.md"),
-        char_budget,
-    );
-
-    if let Some(f) = focus {
-        let crate_src = root.join("crates").join(f).join("src/lib.rs");
-        if crate_src.exists() {
-            let sigs = extract_public_signatures(&crate_src)?;
-            append_text(
-                &mut out,
-                &format!("## Public Signatures (`crates/{f}`)"),
-                &sigs,
-                char_budget,
-            );
-        }
-    }
-
-    append_section(
-        &mut out,
-        "## Decision Ledger",
-        &root.join("docs/context/DECISION_LEDGER.md"),
-        char_budget,
-    );
-
-    println!("{out}");
-    Ok(())
-}
-
-fn append_section(out: &mut String, heading: &str, path: &Path, budget: usize) {
-    if let Ok(content) = fs::read_to_string(path) {
-        append_text(out, heading, &content, budget);
-    }
-}
-
-fn append_text(out: &mut String, heading: &str, body: &str, budget: usize) {
-    if out.len() >= budget {
-        return;
-    }
-    out.push_str(heading);
-    out.push('\n');
-    let remaining = budget.saturating_sub(out.len());
-    if body.len() <= remaining {
-        out.push_str(body);
-    } else {
-        let safe_end = body.floor_char_boundary(remaining.saturating_sub(32));
-        out.push_str(&body[..safe_end]);
-        out.push_str("\n...[truncated to budget]\n");
-    }
-    out.push_str("\n\n");
-}
-
-fn extract_public_signatures(path: &Path) -> Result<String> {
-    let text = fs::read_to_string(path)?;
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("pub trait ")
-                || t.starts_with("pub struct ")
-                || t.starts_with("pub enum ")
-                || t.starts_with("pub async fn ")
-                || t.starts_with("pub fn ")
-                || t.starts_with("fn ")
-                || t.starts_with("async fn ")
-        })
-        .take(80)
-        .collect();
-    Ok(lines.join("\n"))
 }
 
 fn cmd_snapshot(root: &Path, label: Option<&str>) -> Result<()> {
@@ -1322,14 +1156,6 @@ fn cmd_env_sync(root: &Path, check_only: bool, require_env: bool) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extract_actionable_lines_trims_noise() {
-        let noisy = "Compiling foo v1.0\nCompiling bar v2.0\nerror[E0425]: cannot find value\n  --> src/lib.rs:12:5\n";
-        let out = extract_actionable_lines(noisy, 5);
-        assert_eq!(out.len(), 2);
-        assert!(out[0].starts_with("error[E0425]"));
-    }
 
     #[test]
     fn sanitize_label_keeps_safe_slug() {

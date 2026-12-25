@@ -488,6 +488,47 @@ mod tests {
         assert!(count >= 2, "Expected at least 2 example YAML specs");
     }
 
+    #[test]
+    fn evals_suite_has_minimum_tasks_and_pitfall_traps() {
+        let root = workspace_root();
+        let raw = fs::read_to_string(root.join("evals/tasks.json")).expect("read evals/tasks.json");
+        let tasks: Vec<serde_json::Value> =
+            serde_json::from_str(&raw).expect("evals/tasks.json must be valid JSON array");
+        assert!(
+            tasks.len() >= 15,
+            "Expected >= 15 eval tasks, got {}",
+            tasks.len()
+        );
+        let mut ids = std::collections::HashSet::new();
+        let mut trap_count = 0usize;
+        for t in &tasks {
+            let id = t.get("id").and_then(|v| v.as_str()).expect("task id");
+            assert!(ids.insert(id.to_string()), "Duplicate eval task id: {id}");
+            if t.get("tier").and_then(|v| v.as_str()) == Some("trap") {
+                trap_count += 1;
+            }
+        }
+        assert!(
+            trap_count >= 4,
+            "Expected >= 4 pitfall trap tasks, got {trap_count}"
+        );
+    }
+
+    #[test]
+    fn harnesses_mcp_config_is_valid_json() {
+        let root = workspace_root();
+        let raw =
+            fs::read_to_string(root.join(".harnesses/mcp.json")).expect("read .harnesses/mcp.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&raw).expect(".harnesses/mcp.json must be valid JSON");
+        assert!(
+            doc.get("mcpServers")
+                .and_then(|m| m.get("rust-software-factory"))
+                .is_some(),
+            ".harnesses/mcp.json must define mcpServers.rust-software-factory"
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

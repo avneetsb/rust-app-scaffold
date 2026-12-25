@@ -6,14 +6,18 @@ triggers:
   - crate
   - service
   - migration
+  - spec
   - ui
   - job
+  - workflow
 ---
 
-# OpenHands Microagent — Solo Software Factory
+# OpenHands Microagent — Solo Software Factory (v2)
 
-1. Before editing, run `cargo factory context --task "<goal>" --budget 4000` and read the relevant card in `.agent/cards/`.
-2. Never write boilerplate manually when `cargo factory` provides a generator.
-3. Never construct raw DB, Redis, HTTP, or NATS clients outside `crates/app-pools`.
-4. Never edit files marked `@generated` or weaken `deny.toml` / `scripts/check-architecture.sh`.
-5. After every edit, run `./scripts/policy-proxy.sh && cargo factory verify` and fix all reported lines before finishing.
+1. Connect the stdio MCP server (`cargo factory mcp`, defined in `.harnesses/mcp.json`) or run `cargo factory context --task "<goal>" --focus <crate> --budget 4000`.
+2. For new entities/workflows, write `specs/<entity>.yaml`, run `cargo factory validate-spec`, then `cargo factory generate --spec specs/<entity>.yaml --apply`. Fill **only** `FACTORY_FILL_BEGIN/END` blocks.
+3. Follow compile-tested patterns in `docs/exemplars/` and task cards in `.agent/cards/`.
+4. Never construct raw DB, Redis, HTTP, or NATS clients outside `crates/app-pools`.
+5. Never edit files marked `@generated` or weaken `deny.toml` / `scripts/check-architecture.sh`.
+6. Isolate risky changes in `cargo factory tx begin <slug>` (or run `./scripts/agent-loop.sh`).
+7. Verify with `./scripts/policy-proxy.sh && cargo factory verify --fast --json --repair-hints` and follow every `HINT [...]` before finishing.

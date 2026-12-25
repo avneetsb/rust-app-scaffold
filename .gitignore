@@ -30,6 +30,9 @@ infra/openbao/unseal-keys.json
 # Auto-generated Software Factory context snapshot & safety snapshots
 .context/
 .snapshots/
+.factory-tx/
+.agent-prompt.md
+.verify-feedback.json
 
 # Beads local runtime locks/temp (keep .beads/config.yaml & metadata tracked)
 .beads/dolt/

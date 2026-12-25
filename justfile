@@ -71,6 +71,12 @@ generate spec apply="false":
       command -v cargo >/dev/null && cargo factory generate --spec "{{spec}}" || {{tools}} cargo factory generate --spec "{{spec}}"; \
     fi
 
+mcp:
+    command -v cargo >/dev/null && cargo factory mcp || {{tools}} cargo factory mcp
+
+tx-status:
+    command -v cargo >/dev/null && cargo factory tx status || {{tools}} cargo factory tx status
+
 refresh-context:
     ./scripts/refresh-context.sh
 
