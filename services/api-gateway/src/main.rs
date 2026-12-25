@@ -3,21 +3,29 @@
 use app_audit::{
     AuditEntry, AuditStore, NewAuditEntry, NewTrashEntry, SeaOrmAuditStore, TrashRecord,
 };
-use app_auth::{AuthPrincipal, AuthProvider, SESSION_COOKIE_NAME, SingleOwnerAuth, require_auth};
+use app_auth::{
+    AuthMiddlewareState, AuthPrincipal, AuthProvider, SESSION_COOKIE_NAME, SingleOwnerAuth,
+    extract_session_token, require_auth_with_revocation, revoked_session_cache_key,
+};
 use app_cache::{CacheStore, PooledRedisCache, get_or_load_json, jittered_ttl, set_json};
 use app_config::AppConfig;
 use app_core::{AppError, PageRequest, RequestContext, validate_non_empty};
 use app_db::ItemRepository;
 use app_events::{EventPublisher, JetStreamPublisher, publish_event, subjects};
-use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metrics};
+use app_http::{
+    ApiError, DependencyStatus, ErrorBody, HealthStatus, RequestCorrelationId,
+    hydrate_and_validate_config, render_metrics,
+};
 use app_io::{TabularFormat, export_records};
 use app_jobs::{
     JobEngine, JobRecord, JobRegistry, JobRunRecord, JobSchedule, JobSpec, SeaOrmJobStore,
 };
 use app_notify::{Notification, Notifier, NotifySeverity, build_notifier};
-use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
+use app_pools::{
+    AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool, sea_orm::TransactionTrait,
+};
 use app_resilience::RateLimiter;
-use app_secrets::{OpenBaoClient, hydrate_config_secrets};
+use app_secrets::OpenBaoClient;
 use app_storage::{BlobStore, LocalFsBlobStore};
 use app_webhooks::verify_webhook_signature;
 use axum::{
@@ -34,7 +42,6 @@ use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tower_http::{request_id::MakeRequestUuid, trace::TraceLayer};
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -44,16 +51,17 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub(crate) struct AppState {
     config: Arc<AppConfig>,
-    auth: Arc<dyn AuthProvider>,
+    auth: Arc<SingleOwnerAuth>,
     pub(crate) db: DbPool,
     items: ItemRepository,
     pub(crate) cache: Arc<dyn CacheStore>,
     pub(crate) events: Arc<dyn EventPublisher>,
-    secrets: OpenBaoClient,
+    secrets: Arc<OpenBaoClient>,
     notifier: Arc<dyn Notifier>,
     audit: Arc<dyn AuditStore>,
     jobs: JobEngine,
-    storage: LocalFsBlobStore,
+    job_store: Arc<dyn app_jobs::JobStore>,
+    storage: Arc<dyn BlobStore>,
     login_limiter: RateLimiter,
     pub(crate) async_pool: AsyncTaskPool,
     metrics: PrometheusHandle,
@@ -443,43 +451,48 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&api)?);
         return Ok(());
     }
-    let mut config = AppConfig::from_env()?;
+    let config = hydrate_and_validate_config("api-gateway").await?;
     let service_name = resolve_service_name(&config);
     let _log_guard = app_telemetry::init(&service_name, &config)?;
+    let config = Arc::new(config);
 
     let db = DbPool::connect(&config).await?;
     let redis = RedisPool::connect(&config)?;
     let http = HttpClientPool::build(&config)?;
-    let secrets = OpenBaoClient::new(&config, http.clone());
-    if config.openbao_hydrate
-        && let Err(err) = hydrate_config_secrets(&mut config, &secrets).await
-    {
-        tracing::warn!(error = %err, "openbao secret hydration failed; continuing with env config");
-    }
-    let config = Arc::new(config);
+    let secrets = Arc::new(OpenBaoClient::new(&config, http.clone()));
     let notifier = build_notifier(&config, http);
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
     publisher.ensure_stream(&config.nats_stream_name).await?;
 
     let async_pool = AsyncTaskPool::new(config.async_pool_max_concurrency);
-    let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
-    let jobs = JobEngine::new(job_store, Arc::new(JobRegistry::new()), async_pool.clone());
-    let storage = LocalFsBlobStore::new(&config.storage_local_dir);
+    let job_store: Arc<dyn app_jobs::JobStore> = Arc::new(SeaOrmJobStore::new(db.clone()));
+    let jobs = JobEngine::new(
+        Arc::clone(&job_store),
+        Arc::new(JobRegistry::new()),
+        async_pool.clone(),
+    );
+    let storage: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::new(&config.storage_local_dir));
     let audit: Arc<dyn AuditStore> = Arc::new(SeaOrmAuditStore::new(db.clone()));
+    let cache: Arc<dyn CacheStore> = Arc::new(PooledRedisCache::new(redis, service_name.clone()));
 
-    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
+    let concrete_auth = Arc::new(SingleOwnerAuth::from_config(&config));
+    let auth_mw_state = AuthMiddlewareState {
+        auth: concrete_auth.clone() as Arc<dyn AuthProvider>,
+        revocation_cache: Some(Arc::clone(&cache)),
+    };
     let state = AppState {
         config: Arc::clone(&config),
-        auth: Arc::clone(&auth),
+        auth: concrete_auth,
         items: ItemRepository::new(db.clone()),
         db,
-        cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
+        cache,
         events: Arc::new(publisher),
         secrets,
         notifier,
         audit,
         jobs,
+        job_store,
         storage,
         login_limiter: RateLimiter::new(10, std::time::Duration::from_secs(60)),
         async_pool,
@@ -504,13 +517,16 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
-        .layer(middleware::from_fn_with_state(auth, require_auth))
-        .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
-            MakeRequestUuid,
+        .layer(middleware::from_fn_with_state(
+            auth_mw_state,
+            require_auth_with_revocation,
         ))
-        .layer(TraceLayer::new_for_http())
         .with_state(state);
-    let app = app_http::observe_router(app, service_name.clone());
+    let app = app_http::observe_router_with_timeout(
+        app,
+        service_name.clone(),
+        std::time::Duration::from_secs(config.http_server_timeout_secs),
+    );
 
     let listener = TcpListener::bind(&config.api_gateway_bind).await?;
     tracing::info!(bind = %config.api_gateway_bind, "api-gateway listening");
@@ -529,19 +545,34 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
-    let mut checks = Vec::with_capacity(4);
-    checks.push(to_status("db", state.db.ping().await));
-    checks.push(to_status("redis", state.cache.ping().await));
-    checks.push(DependencyStatus {
-        name: "nats".to_string(),
-        ok: state.events.is_healthy(),
-        detail: if state.events.is_healthy() {
-            None
-        } else {
-            Some("disconnected".to_string())
+    let dep_timeout = std::time::Duration::from_secs(2);
+    let db_fut = tokio::time::timeout(dep_timeout, state.db.ping());
+    let redis_fut = tokio::time::timeout(dep_timeout, state.cache.ping());
+    let openbao_fut = tokio::time::timeout(dep_timeout, state.secrets.health());
+    let (db_res, redis_res, openbao_res) = tokio::join!(db_fut, redis_fut, openbao_fut);
+
+    let nats_ok = state.events.is_healthy();
+    let checks = vec![
+        to_status(
+            "db",
+            db_res.unwrap_or_else(|_| Err(AppError::Unavailable("db ping timeout".to_string()))),
+        ),
+        to_status(
+            "redis",
+            redis_res
+                .unwrap_or_else(|_| Err(AppError::Unavailable("redis ping timeout".to_string()))),
+        ),
+        DependencyStatus {
+            name: "nats".to_string(),
+            ok: nats_ok,
+            detail: (!nats_ok).then(|| "disconnected".to_string()),
         },
-    });
-    checks.push(to_status("openbao", state.secrets.health().await));
+        to_status(
+            "openbao",
+            openbao_res
+                .unwrap_or_else(|_| Err(AppError::Unavailable("openbao timeout".to_string()))),
+        ),
+    ];
 
     let all_ok = checks.iter().all(|c| c.ok);
     let status = if all_ok {
@@ -560,10 +591,11 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 fn client_ip_key(headers: &HeaderMap) -> &str {
+    // Use the rightmost proxy-appended entry so clients cannot spoof leftmost X-Forwarded-For values.
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
+        .and_then(|raw| raw.split(',').next_back())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("local")
@@ -586,8 +618,8 @@ async fn login(
 ) -> Result<impl IntoResponse, ApiError> {
     let limit_key = format!("{}:{}", client_ip_key(&req_headers), req.username);
     state.login_limiter.check(&limit_key).await?;
-    let (token, principal) = state.auth.login(&req.username, &req.password)?;
-    let secure = if state.config.app_env == "production" {
+    let (token, principal) = state.auth.login_async(&req.username, &req.password).await?;
+    let secure = if state.config.session_cookie_secure() {
         "; Secure"
     } else {
         ""
@@ -613,11 +645,18 @@ async fn login(
 #[utoipa::path(
     post,
     path = "/api/v1/auth/logout",
-    responses((status = 204, description = "Session cleared"))
+    responses((status = 204, description = "Session cleared and revoked server-side"))
 )]
-async fn logout(State(state): State<AppState>) -> impl IntoResponse {
+async fn logout(State(state): State<AppState>, req_headers: HeaderMap) -> impl IntoResponse {
+    if let Some(token) = extract_session_token(&req_headers) {
+        let ttl = state.config.auth_session_ttl_secs.max(1);
+        let key = revoked_session_cache_key(&token);
+        if let Err(err) = state.cache.set_raw(&key, "1", ttl).await {
+            tracing::warn!(error = %err, "failed to record session revocation in cache");
+        }
+    }
     let mut headers = HeaderMap::new();
-    let secure = if state.config.app_env == "production" {
+    let secure = if state.config.session_cookie_secure() {
         "; Secure"
     } else {
         ""
@@ -722,9 +761,15 @@ async fn list_items(
 async fn create_item(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthPrincipal>,
+    req_corr: Option<Extension<RequestCorrelationId>>,
     Json(payload): Json<CreateItemRequest>,
 ) -> Result<(StatusCode, Json<ItemDto>), ApiError> {
-    let ctx = RequestContext::new("api-gateway");
+    let mut ctx = RequestContext::new(resolve_service_name(&state.config));
+    if let Some(Extension(rid)) = req_corr
+        && let Some(parsed) = rid.as_uuid()
+    {
+        ctx.correlation_id = parsed;
+    }
     let name = validate_non_empty("name", &payload.name, 255)?;
     let metadata = if payload.metadata.is_null() {
         serde_json::json!({})
@@ -866,10 +911,14 @@ async fn delete_item(
     Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    let existing = state
-        .async_pool
-        .run_bounded(state.items.find_by_id(id))
-        .await??
+    let tx = state
+        .db
+        .conn()
+        .begin()
+        .await
+        .map_err(|e| AppError::Database(format!("begin delete tx failed: {e}")))?;
+    let existing = ItemRepository::find_by_id_with_conn(&tx, id)
+        .await?
         .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
     let snapshot = serde_json::json!({
         "id": existing.id,
@@ -877,43 +926,39 @@ async fn delete_item(
         "description": existing.description,
         "metadata": existing.metadata,
     });
-    if let Err(err) = state
-        .audit
-        .move_to_trash(NewTrashEntry {
+    SeaOrmAuditStore::move_to_trash_with_conn(
+        &tx,
+        NewTrashEntry {
             entity_type: "item".to_string(),
             entity_id: id.to_string(),
             actor: principal.subject.clone(),
             snapshot,
             retention_days: 30,
-        })
-        .await
-    {
-        tracing::warn!(error = %err, item_id = %id, "trash snapshot failed before item delete");
-    }
-    let removed = state
-        .async_pool
-        .run_bounded(state.items.delete(id))
-        .await??;
+        },
+    )
+    .await?;
+    let removed = ItemRepository::delete_with_conn(&tx, id).await?;
     if !removed {
         return Err(ApiError::new(AppError::NotFound(format!(
             "item {id} not found"
         ))));
     }
-    if let Err(err) = state.cache.del(&format!("item:{id}")).await {
-        tracing::warn!(error = %err, item_id = %id, "cache invalidation failed after item deletion");
-    }
-    if let Err(err) = state
-        .audit
-        .append_audit(NewAuditEntry {
+    SeaOrmAuditStore::append_audit_with_conn(
+        &tx,
+        NewAuditEntry {
             actor: principal.subject,
             action: "item.deleted".to_string(),
             entity_type: "item".to_string(),
             entity_id: id.to_string(),
             payload: serde_json::json!({ "name": existing.name }),
-        })
+        },
+    )
+    .await?;
+    tx.commit()
         .await
-    {
-        tracing::warn!(error = %err, item_id = %id, "audit log failed on item delete");
+        .map_err(|e| AppError::Database(format!("commit delete tx failed: {e}")))?;
+    if let Err(err) = state.cache.del(&format!("item:{id}")).await {
+        tracing::warn!(error = %err, item_id = %id, "cache invalidation failed after item deletion");
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -943,33 +988,27 @@ async fn create_job(
 ) -> Result<(StatusCode, Json<JobDto>), ApiError> {
     let name = validate_non_empty("name", &req.name, 255)?;
     let kind = validate_non_empty("kind", &req.kind, 128)?;
-    let schedule = match req.schedule_type.as_str() {
-        "interval" => JobSchedule::Interval {
-            seconds: req.interval_secs.unwrap_or(60),
-        },
-        "cron" => JobSchedule::Cron {
-            expression: req.cron_expr.unwrap_or_else(|| "0 0 * * * *".to_string()),
-        },
-        _ => JobSchedule::Once,
-    };
+    let schedule = app_jobs::parse_job_schedule(
+        Some(req.schedule_type.as_str()),
+        req.interval_secs,
+        req.cron_expr.as_deref(),
+    )?;
     let payload = if req.payload.is_null() {
         serde_json::json!({})
     } else {
         req.payload
     };
-    // Enqueue directly to the shared PostgreSQL job store; `event-worker` executes registered kinds.
-    let store = SeaOrmJobStore::new(state.db.clone());
-    let rec = app_jobs::JobStore::create(
-        &store,
-        JobSpec {
+    let rec = state
+        .job_store
+        .create(JobSpec {
             name,
             kind,
             schedule,
             payload,
             max_attempts: req.max_attempts.clamp(1, 20),
-        },
-    )
-    .await?;
+        })
+        .await?;
+    app_telemetry::record_event("jobs_enqueued_total", "kind", rec.kind.clone());
     Ok((StatusCode::CREATED, Json(rec.into())))
 }
 
@@ -1047,8 +1086,8 @@ async fn put_blob(
 
 #[utoipa::path(
     get,
-    path = "/api/v1/blobs/{key}",
-    params(("key" = String, Path, description = "Blob key")),
+    path = "/api/v1/blobs/{*key}",
+    params(("key" = String, Path, description = "Blob key (supports nested slash paths)")),
     responses(
         (status = 200, description = "Blob retrieved", body = BlobObjectDto),
         (status = 404, description = "Blob not found", body = ErrorBody)
@@ -1073,8 +1112,8 @@ async fn get_blob(
 
 #[utoipa::path(
     delete,
-    path = "/api/v1/blobs/{key}",
-    params(("key" = String, Path, description = "Blob key")),
+    path = "/api/v1/blobs/{*key}",
+    params(("key" = String, Path, description = "Blob key (supports nested slash paths)")),
     responses((status = 204, description = "Blob deleted"), (status = 404, description = "Not found"))
 )]
 async fn delete_blob(
@@ -1161,6 +1200,11 @@ async fn receive_alertmanager_webhook(
         failed,
         "alertmanager webhook batch processed"
     );
+    if failed > 0 && forwarded == 0 {
+        return Err(ApiError::new(AppError::Upstream(format!(
+            "failed to forward all {failed} alertmanager notification(s)"
+        ))));
+    }
     Ok(Json(AlertWebhookAckDto {
         forwarded,
         failed,
@@ -1270,51 +1314,68 @@ async fn restore_trash_entry(
     Extension(principal): Extension<AuthPrincipal>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<RestoreTrashResponse>, ApiError> {
-    let entry = state
-        .audit
-        .restore_from_trash(id)
+    let tx = state
+        .db
+        .conn()
+        .begin()
+        .await
+        .map_err(|e| AppError::Database(format!("begin restore tx failed: {e}")))?;
+    let entry = SeaOrmAuditStore::restore_from_trash_with_conn(&tx, id)
         .await?
-        .ok_or_else(|| AppError::NotFound(format!("trash entry {id} not found or restored")))?;
-    let restored_entity_id = if entry.entity_type == "item" {
-        let name = entry
-            .snapshot
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("restored-item")
-            .to_string();
-        let description = entry
-            .snapshot
-            .get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let metadata = entry
-            .snapshot
-            .get("metadata")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        let created = state
-            .async_pool
-            .run_bounded(state.items.create(name, description, metadata))
-            .await??;
-        let _ = state
-            .audit
-            .append_audit(NewAuditEntry {
-                actor: principal.subject,
-                action: "item.restored".to_string(),
-                entity_type: "item".to_string(),
-                entity_id: created.id.to_string(),
-                payload: serde_json::json!({ "trash_id": id }),
-            })
-            .await;
-        Some(created.id)
-    } else {
-        None
-    };
+        .ok_or_else(|| {
+            AppError::NotFound(format!("trash entry {id} not found, expired, or restored"))
+        })?;
+    if entry.entity_type != "item" {
+        return Err(ApiError::new(AppError::Validation(format!(
+            "restore not supported for entity_type '{}'",
+            entry.entity_type
+        ))));
+    }
+    let original_id = entry
+        .snapshot
+        .get("id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .or_else(|| Uuid::parse_str(&entry.entity_id).ok())
+        .unwrap_or_else(Uuid::now_v7);
+    let name = entry
+        .snapshot
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("restored-item")
+        .to_string();
+    let description = entry
+        .snapshot
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let metadata = entry
+        .snapshot
+        .get("metadata")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let created =
+        ItemRepository::create_with_id_and_conn(&tx, original_id, name, description, metadata)
+            .await?;
+    SeaOrmAuditStore::append_audit_with_conn(
+        &tx,
+        NewAuditEntry {
+            actor: principal.subject,
+            action: "item.restored".to_string(),
+            entity_type: "item".to_string(),
+            entity_id: created.id.to_string(),
+            payload: serde_json::json!({ "trash_id": id }),
+        },
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::Database(format!("commit restore tx failed: {e}")))?;
     Ok(Json(RestoreTrashResponse {
         restored: true,
         trash_id: id,
-        restored_entity_id,
+        restored_entity_id: Some(created.id),
     }))
 }
 

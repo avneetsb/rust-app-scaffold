@@ -20,7 +20,178 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tracing::Instrument;
+use utoipa::ToSchema;
 use uuid::Uuid;
+
+/// Shared OpenAPI request payload to enqueue a one-shot or scheduled background job.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct CreateJobRequest {
+    /// Human-readable job label.
+    pub name: String,
+    /// Registered handler kind (e.g. `demo.long_task`).
+    pub kind: String,
+    /// Schedule type (`once`, `interval`, or `cron`).
+    #[serde(default)]
+    pub schedule_type: Option<String>,
+    /// Positive interval in seconds when `schedule_type = "interval"`.
+    #[serde(default)]
+    pub interval_secs: Option<u64>,
+    /// 6- or 7-field UTC cron expression when `schedule_type = "cron"`.
+    #[serde(default)]
+    pub cron_expr: Option<String>,
+    /// Structured JSON payload passed to the handler.
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    /// Maximum retry attempts before marking `failed` (clamped `1..=10`).
+    #[serde(default)]
+    pub max_attempts: Option<i32>,
+}
+
+/// Strictly parse and validate a [`CreateJobRequest`] schedule (never silently coerces typos).
+pub fn parse_job_schedule(
+    schedule_type: Option<&str>,
+    interval_secs: Option<u64>,
+    cron_expr: Option<&str>,
+) -> AppResult<JobSchedule> {
+    let raw = schedule_type.unwrap_or("once").trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "" | "once" => Ok(JobSchedule::Once),
+        "interval" => {
+            let secs = interval_secs.unwrap_or(0);
+            if secs == 0 {
+                return Err(AppError::Validation(
+                    "interval_secs must be > 0 when schedule_type='interval'".to_string(),
+                ));
+            }
+            Ok(JobSchedule::Interval { seconds: secs })
+        }
+        "cron" => {
+            let expr = cron_expr.unwrap_or("").trim();
+            if expr.is_empty() {
+                return Err(AppError::Validation(
+                    "cron_expr is required when schedule_type='cron'".to_string(),
+                ));
+            }
+            let sched = JobSchedule::Cron {
+                expression: expr.to_string(),
+            };
+            let _ = sched.next_run_after(Utc::now())?;
+            Ok(sched)
+        }
+        other => Err(AppError::Validation(format!(
+            "unsupported schedule_type '{other}'; expected once, interval, or cron"
+        ))),
+    }
+}
+
+/// Shared OpenAPI DTO representing a background job.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct JobDto {
+    /// Job UUID.
+    pub id: Uuid,
+    /// Human-readable label.
+    pub name: String,
+    /// Handler kind.
+    pub kind: String,
+    /// Status string.
+    pub status: String,
+    /// Schedule type string.
+    pub schedule_type: String,
+    /// Cron expression (when `cron`).
+    pub cron_expr: Option<String>,
+    /// Interval seconds (when `interval`).
+    pub interval_secs: Option<i64>,
+    /// Progress percentage (`0..=100`).
+    pub progress_pct: i16,
+    /// Latest progress message.
+    pub progress_message: String,
+    /// Attempts executed.
+    pub attempts: i32,
+    /// Maximum attempts.
+    pub max_attempts: i32,
+    /// Cancellation flag.
+    pub cancel_requested: bool,
+    /// Last error summary.
+    pub last_error: Option<String>,
+    /// Next scheduled run (UTC).
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// Most recent run timestamp (UTC).
+    pub last_run_at: Option<DateTime<Utc>>,
+    /// Creation timestamp (UTC).
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp (UTC).
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<JobRecord> for JobDto {
+    fn from(r: JobRecord) -> Self {
+        let (schedule_type, cron_expr, interval_secs) = r.schedule.as_db_fields();
+        Self {
+            id: r.id,
+            name: r.name,
+            kind: r.kind,
+            status: r.status.as_str().to_string(),
+            schedule_type: schedule_type.to_string(),
+            cron_expr,
+            interval_secs,
+            progress_pct: r.progress_pct,
+            progress_message: r.progress_message,
+            attempts: r.attempts,
+            max_attempts: r.max_attempts,
+            cancel_requested: r.cancel_requested,
+            last_error: r.last_error,
+            next_run_at: r.next_run_at,
+            last_run_at: r.last_run_at,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+/// Shared OpenAPI DTO representing one execution attempt of a background job.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct JobRunDto {
+    /// Run UUID.
+    pub id: Uuid,
+    /// Parent job UUID.
+    pub job_id: Uuid,
+    /// Run status string.
+    pub status: String,
+    /// 1-based attempt number.
+    pub attempt: i32,
+    /// Structured output JSON.
+    pub output: serde_json::Value,
+    /// Error message when failed.
+    pub error_message: Option<String>,
+    /// Start timestamp (UTC).
+    pub started_at: DateTime<Utc>,
+    /// Completion timestamp (UTC).
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+impl From<JobRunRecord> for JobRunDto {
+    fn from(r: JobRunRecord) -> Self {
+        Self {
+            id: r.id,
+            job_id: r.job_id,
+            status: r.status.as_str().to_string(),
+            attempt: r.attempt,
+            output: r.output,
+            error_message: r.error_message,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+        }
+    }
+}
+
+/// Shared OpenAPI response for job cancel requests.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct JobCancelResponse {
+    /// Job UUID.
+    pub id: Uuid,
+    /// Whether cancellation was recorded.
+    pub cancel_requested: bool,
+}
 
 // FACTORY_ANCHOR:job_mods
 
@@ -266,8 +437,15 @@ pub trait JobStore: Send + Sync {
     async fn get(&self, id: Uuid) -> AppResult<Option<JobRecord>>;
     /// List recent jobs ordered newest first.
     async fn list(&self, limit: u64) -> AppResult<Vec<JobRecord>>;
-    /// Atomically claim up to `limit` pending jobs due at or before `now`.
-    async fn claim_due(&self, now: DateTime<Utc>, limit: u64) -> AppResult<Vec<JobRecord>>;
+    /// Atomically claim up to `limit` pending jobs due at or before `now`, strictly filtered
+    /// to the handler `kinds` registered by the calling worker so sibling workers never sabotage
+    /// each other's jobs.
+    async fn claim_due(
+        &self,
+        now: DateTime<Utc>,
+        kinds: &[String],
+        limit: u64,
+    ) -> AppResult<Vec<JobRecord>>;
     /// Update progress percentage and message.
     async fn update_progress(&self, id: Uuid, pct: i16, message: &str) -> AppResult<()>;
     /// Mark a run complete; recurring jobs are rescheduled back to `pending`.
@@ -397,15 +575,19 @@ impl JobEngine {
         self.registry.kinds()
     }
 
-    /// Execute one scheduler poll cycle, claiming and dispatching due jobs bounded by pool permits.
+    /// Execute one scheduler poll cycle, claiming and dispatching due jobs registered on this worker.
     pub async fn poll_once(&self, max_batch: u64) -> AppResult<usize> {
+        let kinds = self.registry.kinds();
+        if kinds.is_empty() {
+            return Ok(0);
+        }
         let available = self.async_pool.available();
         if available == 0 {
             return Ok(0);
         }
         let bounded = max_batch.min(u64::try_from(available).unwrap_or(1).max(1));
         let now = Utc::now();
-        let claimed = self.store.claim_due(now, bounded).await?;
+        let claimed = self.store.claim_due(now, &kinds, bounded).await?;
         let count = claimed.len();
         for job in claimed {
             let engine = self.clone();
@@ -427,8 +609,9 @@ impl JobEngine {
         Ok(count)
     }
 
-    /// Spawn a background polling loop that bounds claims by available permits, tracks active
-    /// jobs in a `JoinSet`, recovers stale jobs, and drains in-flight jobs cleanly on shutdown.
+    /// Spawn a background polling loop that bounds claims by available permits, filters strictly
+    /// by this worker's registered handler kinds, heartbeats active job leases, recovers stale
+    /// jobs, and drains in-flight jobs cleanly on shutdown.
     pub fn spawn_scheduler(
         self,
         poll_interval: Duration,
@@ -440,9 +623,12 @@ impl JobEngine {
             if let Err(err) = self.recover_stale(stale_timeout).await {
                 tracing::error!(error = %err, "initial stale job recovery failed");
             }
-            let mut interval = tokio::time::interval(poll_interval);
+            let safe_interval = poll_interval.max(Duration::from_millis(20));
+            let mut interval = tokio::time::interval(safe_interval);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut ticks: u64 = 0;
             let mut active_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+            let kinds = self.registry.kinds();
             loop {
                 while let Some(res) = active_tasks.try_join_next() {
                     if let Err(err) = res {
@@ -466,12 +652,17 @@ impl JobEngine {
                         {
                             tracing::error!(error = %err, "periodic stale job recovery failed");
                         }
-                        let available = self.async_pool.available();
-                        if available == 0 {
+                        if kinds.is_empty() {
                             continue;
                         }
-                        let bounded = max_batch.min(u64::try_from(available).unwrap_or(1).max(1));
-                        match self.store.claim_due(Utc::now(), bounded).await {
+                        let available = self.async_pool.available();
+                        let in_flight = active_tasks.len();
+                        let free_slots = available.saturating_sub(in_flight);
+                        if free_slots == 0 {
+                            continue;
+                        }
+                        let bounded = max_batch.min(u64::try_from(free_slots).unwrap_or(1).max(1));
+                        match self.store.claim_due(Utc::now(), &kinds, bounded).await {
                             Ok(claimed) => {
                                 for job in claimed {
                                     let engine = self.clone();
@@ -487,7 +678,7 @@ impl JobEngine {
                     }
                 }
             }
-            let drain = tokio::time::timeout(Duration::from_secs(25), async {
+            let drain = tokio::time::timeout(Duration::from_secs(20), async {
                 while active_tasks.join_next().await.is_some() {}
             })
             .await;
@@ -502,6 +693,13 @@ impl JobEngine {
     }
 
     async fn run_job(&self, job: JobRecord) {
+        struct ActiveJobGuard;
+        impl Drop for ActiveJobGuard {
+            fn drop(&mut self) {
+                metrics::gauge!("jobs_active").decrement(1.0);
+            }
+        }
+
         let attempt = job.attempts + 1;
         let span = tracing::info_span!(
             "job.execute",
@@ -515,6 +713,10 @@ impl JobEngine {
                 Ok(id) => id,
                 Err(err) => {
                     tracing::error!(error = %err, "failed to record job run start");
+                    let _ = self
+                        .store
+                        .mark_failed(&job, Uuid::nil(), &format!("start_run failed: {err}"), None)
+                        .await;
                     return;
                 }
             };
@@ -528,16 +730,49 @@ impl JobEngine {
             };
 
             metrics::gauge!("jobs_active").increment(1.0);
+            let _active_guard = ActiveJobGuard;
             let start = Instant::now();
-            let ctx = JobContext { job_id: job.id, attempt, store: Arc::clone(&self.store) };
+            let ctx = JobContext {
+                job_id: job.id,
+                attempt,
+                store: Arc::clone(&self.store),
+            };
+
+            // Lease heartbeat keeps `updated_at` fresh for long-running jobs so stale recovery
+            // never double-executes an actively running task.
+            let (hb_tx, mut hb_rx) = tokio::sync::watch::channel(false);
+            let hb_store = Arc::clone(&self.store);
+            let hb_job_id = job.id;
+            let hb_task = tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                ticker.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = hb_rx.changed() => {
+                            if *hb_rx.borrow() { break; }
+                        }
+                        _ = ticker.tick() => {
+                            if let Ok(Some(cur)) = hb_store.get(hb_job_id).await
+                                && cur.status == JobStatus::Running
+                            {
+                                let _ = hb_store
+                                    .update_progress(hb_job_id, cur.progress_pct, &cur.progress_message)
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            });
 
             let result = self
                 .async_pool
                 .run_bounded(handler.execute(ctx, job.payload.clone()))
                 .await;
+            let _ = hb_tx.send(true);
+            let _ = hb_task.await;
 
             let elapsed = start.elapsed().as_secs_f64();
-            metrics::gauge!("jobs_active").decrement(1.0);
             metrics::histogram!("job_duration_seconds", "kind" => job.kind.clone()).record(elapsed);
 
             match result {
@@ -563,11 +798,19 @@ impl JobEngine {
                         .flatten()
                         .is_some_and(|j| j.cancel_requested)
                         || job.cancel_requested;
-                    let retry_at = if attempt < job.max_attempts && !live_cancelled {
-                        let backoff_secs = 2_i64.saturating_pow(u32::try_from(attempt).unwrap_or(1)).min(300);
+                    let retry_at = if live_cancelled {
+                        None
+                    } else if attempt < job.max_attempts {
+                        let backoff_secs = 2_i64
+                            .saturating_pow(u32::try_from(attempt).unwrap_or(1))
+                            .min(300);
                         Some(Utc::now() + ChronoDuration::seconds(backoff_secs))
                     } else {
-                        None
+                        // Recurring scheduled jobs resume on their next cadence rather than dying forever.
+                        match job.schedule {
+                            JobSchedule::Once => None,
+                            ref sched => sched.next_run_after(Utc::now()).ok(),
+                        }
                     };
                     let _ = self
                         .store
@@ -738,25 +981,40 @@ impl JobStore for SeaOrmJobStore {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    async fn claim_due(&self, now: DateTime<Utc>, limit: u64) -> AppResult<Vec<JobRecord>> {
+    async fn claim_due(
+        &self,
+        now: DateTime<Utc>,
+        kinds: &[String],
+        limit: u64,
+    ) -> AppResult<Vec<JobRecord>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
         let bounded = i64::try_from(limit.clamp(1, 100)).unwrap_or(10);
         let backend = self.db.conn().get_database_backend();
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            r#"
-            UPDATE background_jobs
-            SET status = 'running', last_run_at = $1, updated_at = $1, progress_pct = 0, progress_message = 'started'
-            WHERE id IN (
-                SELECT id FROM background_jobs
-                WHERE status = 'pending' AND cancel_requested = FALSE AND next_run_at <= $1
-                ORDER BY next_run_at ASC
-                LIMIT $2
-                FOR UPDATE SKIP LOCKED
-            )
-            RETURNING *
-            "#,
-            [now.into(), bounded.into()],
+        let mut values: Vec<sea_orm::Value> = Vec::with_capacity(kinds.len() + 2);
+        values.push(now.into());
+        values.push(bounded.into());
+        let mut placeholders = Vec::with_capacity(kinds.len());
+        for (idx, kind) in kinds.iter().enumerate() {
+            placeholders.push(format!("${}", idx + 3));
+            values.push(kind.clone().into());
+        }
+        let sql = format!(
+            "UPDATE background_jobs \
+             SET status = 'running', last_run_at = $1, updated_at = $1, progress_pct = 0, progress_message = 'started' \
+             WHERE id IN ( \
+                 SELECT id FROM background_jobs \
+                 WHERE status = 'pending' AND cancel_requested = FALSE AND next_run_at <= $1 \
+                   AND kind IN ({}) \
+                 ORDER BY next_run_at ASC \
+                 LIMIT $2 \
+                 FOR UPDATE SKIP LOCKED \
+             ) \
+             RETURNING *",
+            placeholders.join(", ")
         );
+        let stmt = Statement::from_sql_and_values(backend, sql, values);
         let rows = JobDbRow::find_by_statement(stmt)
             .all(self.db.conn())
             .await
@@ -967,8 +1225,9 @@ impl JobStore for SeaOrmJobStore {
             UPDATE background_jobs
             SET cancel_requested = TRUE,
                 status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END,
+                next_run_at = CASE WHEN status = 'pending' THEN NULL ELSE next_run_at END,
                 updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND status IN ('pending', 'running')
             "#,
             [id.into()],
         );
@@ -983,25 +1242,55 @@ impl JobStore for SeaOrmJobStore {
 
     async fn recover_stale_running(&self, stale_before: DateTime<Utc>) -> AppResult<u64> {
         let backend = self.db.conn().get_database_backend();
+        let tx = self
+            .db
+            .conn()
+            .begin()
+            .await
+            .map_err(|e| AppError::Database(format!("begin recover stale tx failed: {e}")))?;
+        let close_runs = Statement::from_sql_and_values(
+            backend,
+            r#"
+            UPDATE job_runs
+            SET status = 'failed',
+                error_message = 'recovered stale running lease after worker restart',
+                finished_at = NOW()
+            WHERE status = 'running'
+              AND job_id IN (SELECT id FROM background_jobs WHERE status = 'running' AND updated_at < $1)
+            "#,
+            [stale_before.into()],
+        );
+        tx.execute_raw(close_runs)
+            .await
+            .map_err(|e| AppError::Database(format!("close orphaned job runs failed: {e}")))?;
         let stmt = Statement::from_sql_and_values(
             backend,
             r#"
             UPDATE background_jobs
-            SET status = CASE WHEN attempts + 1 < max_attempts THEN 'pending' ELSE 'failed' END,
+            SET status = CASE
+                    WHEN cancel_requested = TRUE THEN 'cancelled'
+                    WHEN attempts + 1 < max_attempts THEN 'pending'
+                    ELSE 'failed'
+                END,
                 attempts = attempts + 1,
                 last_error = 'recovered stale running job after worker restart',
-                next_run_at = CASE WHEN attempts + 1 < max_attempts THEN NOW() ELSE NULL END,
+                next_run_at = CASE
+                    WHEN cancel_requested = TRUE THEN NULL
+                    WHEN attempts + 1 < max_attempts THEN NOW()
+                    ELSE NULL
+                END,
                 updated_at = NOW()
             WHERE status = 'running' AND updated_at < $1
             "#,
             [stale_before.into()],
         );
-        let res = self
-            .db
-            .conn()
+        let res = tx
             .execute_raw(stmt)
             .await
             .map_err(|e| AppError::Database(format!("recover stale jobs failed: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit recover stale tx failed: {e}")))?;
         Ok(res.rows_affected())
     }
 
@@ -1082,7 +1371,15 @@ impl JobStore for InMemoryJobStore {
         Ok(items)
     }
 
-    async fn claim_due(&self, now: DateTime<Utc>, limit: u64) -> AppResult<Vec<JobRecord>> {
+    async fn claim_due(
+        &self,
+        now: DateTime<Utc>,
+        kinds: &[String],
+        limit: u64,
+    ) -> AppResult<Vec<JobRecord>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut guard = self.jobs.write().await;
         let max = usize::try_from(limit).unwrap_or(10);
         let mut claimed = Vec::new();
@@ -1092,6 +1389,7 @@ impl JobStore for InMemoryJobStore {
             }
             if job.status == JobStatus::Pending
                 && !job.cancel_requested
+                && kinds.iter().any(|k| k == &job.kind)
                 && job.next_run_at.is_some_and(|ts| ts <= now)
             {
                 job.status = JobStatus::Running;
@@ -1120,21 +1418,37 @@ impl JobStore for InMemoryJobStore {
         next_run: Option<DateTime<Utc>>,
     ) -> AppResult<()> {
         let now = Utc::now();
+        let mut live_cancelled = false;
         if let Some(j) = self.jobs.write().await.get_mut(&job.id) {
-            j.status = if j.cancel_requested {
+            live_cancelled = j.cancel_requested;
+            j.status = if live_cancelled {
                 JobStatus::Cancelled
             } else if next_run.is_some() {
                 JobStatus::Pending
             } else {
                 JobStatus::Succeeded
             };
+            j.attempts = if !live_cancelled && next_run.is_some() {
+                0
+            } else {
+                j.attempts + 1
+            };
+            j.last_error = None;
             j.progress_pct = 100;
-            j.progress_message = "completed".to_string();
-            j.next_run_at = if j.cancel_requested { None } else { next_run };
+            j.progress_message = if live_cancelled {
+                "cancelled".to_string()
+            } else {
+                "completed".to_string()
+            };
+            j.next_run_at = if live_cancelled { None } else { next_run };
             j.updated_at = now;
         }
         if let Some(r) = self.runs.write().await.iter_mut().find(|r| r.id == run_id) {
-            r.status = JobStatus::Succeeded;
+            r.status = if live_cancelled {
+                JobStatus::Cancelled
+            } else {
+                JobStatus::Succeeded
+            };
             r.output = output;
             r.finished_at = Some(now);
         }
@@ -1178,11 +1492,15 @@ impl JobStore for InMemoryJobStore {
 
     async fn request_cancel(&self, id: Uuid) -> AppResult<bool> {
         let mut guard = self.jobs.write().await;
-        if let Some(job) = guard.get_mut(&id) {
+        if let Some(job) = guard.get_mut(&id)
+            && matches!(job.status, JobStatus::Pending | JobStatus::Running)
+        {
             job.cancel_requested = true;
             if job.status == JobStatus::Pending {
                 job.status = JobStatus::Cancelled;
+                job.next_run_at = None;
             }
+            job.updated_at = Utc::now();
             return Ok(true);
         }
         Ok(false)
@@ -1191,13 +1509,17 @@ impl JobStore for InMemoryJobStore {
     async fn recover_stale_running(&self, stale_before: DateTime<Utc>) -> AppResult<u64> {
         let mut guard = self.jobs.write().await;
         let mut recovered = 0_u64;
+        let mut recovered_ids = Vec::new();
         let now = Utc::now();
         for job in guard.values_mut() {
             if job.status == JobStatus::Running && job.updated_at < stale_before {
                 job.attempts += 1;
                 job.last_error =
                     Some("recovered stale running job after worker restart".to_string());
-                if job.attempts < job.max_attempts {
+                if job.cancel_requested {
+                    job.status = JobStatus::Cancelled;
+                    job.next_run_at = None;
+                } else if job.attempts < job.max_attempts {
                     job.status = JobStatus::Pending;
                     job.next_run_at = Some(now);
                 } else {
@@ -1205,7 +1527,20 @@ impl JobStore for InMemoryJobStore {
                     job.next_run_at = None;
                 }
                 job.updated_at = now;
+                recovered_ids.push(job.id);
                 recovered += 1;
+            }
+        }
+        drop(guard);
+        if !recovered_ids.is_empty() {
+            let mut runs = self.runs.write().await;
+            for r in runs.iter_mut() {
+                if r.status == JobStatus::Running && recovered_ids.contains(&r.job_id) {
+                    r.status = JobStatus::Failed;
+                    r.error_message =
+                        Some("recovered stale running lease after worker restart".to_string());
+                    r.finished_at = Some(now);
+                }
             }
         }
         Ok(recovered)

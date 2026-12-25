@@ -92,7 +92,11 @@ async fn postgres_items_pgvector_and_job_mid_run_cancel_tx() {
         .await
         .expect("create job");
     let claimed = jobs
-        .claim_due(Utc::now() + chrono::Duration::seconds(5), 10)
+        .claim_due(
+            Utc::now() + chrono::Duration::seconds(5),
+            &["demo.long_task".to_string()],
+            10,
+        )
         .await
         .expect("claim due");
     let mine = claimed

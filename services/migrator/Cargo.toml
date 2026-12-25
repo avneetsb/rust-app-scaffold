@@ -11,6 +11,7 @@ anyhow.workspace = true
 app-config.workspace = true
 app-migrations.workspace = true
 app-pools.workspace = true
+app-secrets.workspace = true
 app-telemetry.workspace = true
 sea-orm-migration.workspace = true
 tokio.workspace = true

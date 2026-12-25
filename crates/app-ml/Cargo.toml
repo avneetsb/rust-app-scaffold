@@ -8,12 +8,13 @@ publish = false
 
 [features]
 default = []
-# Enable optional pure-Rust Burn tensor backend (`cargo build -p app-ml --features burn`).
-burn = ["dep:burn"]
+# Pure-Rust tensor backend (`cargo test -p app-ml --features tensor` or `--features burn`).
+tensor = ["dep:ndarray"]
+burn = ["tensor"]
 
 [dependencies]
 app-core.workspace = true
-burn = { workspace = true, optional = true }
+ndarray = { workspace = true, optional = true }
 serde.workspace = true
 uuid.workspace = true
 

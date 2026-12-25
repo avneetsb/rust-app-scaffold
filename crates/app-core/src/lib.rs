@@ -4,8 +4,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 /// Shared result alias across all workspace crates and services.
 pub type AppResult<T> = Result<T, AppError>;
@@ -129,8 +131,8 @@ impl AppError {
     }
 }
 
-/// Wrapper that prevents accidental logging of sensitive secrets.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+/// Wrapper that prevents accidental logging and zeroizes memory on drop.
+#[derive(Clone, Deserialize)]
 pub struct SecretString(String);
 
 impl SecretString {
@@ -152,6 +154,20 @@ impl SecretString {
         self.0.is_empty()
     }
 }
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl PartialEq for SecretString {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+    }
+}
+
+impl Eq for SecretString {}
 
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -209,11 +225,16 @@ impl Default for PageRequest {
 impl PageRequest {
     /// Maximum allowed page size to protect database reads.
     pub const MAX_PER_PAGE: u64 = 100;
+    /// Maximum allowed 1-based page number to prevent huge OFFSET scans and `i64` overflow.
+    pub const MAX_PAGE: u64 = 10_000;
 
     /// Validate and normalize pagination bounds.
     pub fn validate(&self) -> AppResult<(u64, u64)> {
-        if self.page == 0 {
-            return Err(AppError::Validation("page must be >= 1".to_string()));
+        if self.page == 0 || self.page > Self::MAX_PAGE {
+            return Err(AppError::Validation(format!(
+                "page must be between 1 and {}",
+                Self::MAX_PAGE
+            )));
         }
         if self.per_page == 0 || self.per_page > Self::MAX_PER_PAGE {
             return Err(AppError::Validation(format!(

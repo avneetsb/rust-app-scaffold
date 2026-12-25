@@ -1,17 +1,14 @@
 //! `ml-service`: dedicated OpenAPI 3.1 microservice for pure-Rust ML embedding & similarity flows.
 
 use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
-use app_config::AppConfig;
-use app_http::{ApiError, ErrorBody, HealthStatus, render_metrics};
+use app_http::{ApiError, ErrorBody, HealthStatus, hydrate_and_validate_config, render_metrics};
 use app_ml::{MlFlowRequest, ModelRegistry, cosine_similarity};
-use app_pools::{AsyncTaskPool, HttpClientPool};
-use app_secrets::{OpenBaoClient, hydrate_config_secrets};
+use app_pools::AsyncTaskPool;
 use axum::{Json, Router, extract::State, middleware, response::IntoResponse, routing::get};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tower_http::trace::TraceLayer;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -84,21 +81,9 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&api)?);
         return Ok(());
     }
-    let mut config = AppConfig::from_env()?;
-    let service_name = if config.service_name == "app" {
-        config.ml_service_name.clone()
-    } else {
-        config.service_name.clone()
-    };
+    let config = hydrate_and_validate_config("ml-service").await?;
+    let service_name = config.service_name.clone();
     let _log_guard = app_telemetry::init(&service_name, &config)?;
-
-    if config.openbao_hydrate {
-        let http = HttpClientPool::build(&config)?;
-        let secrets = OpenBaoClient::new(&config, http);
-        if let Err(err) = hydrate_config_secrets(&mut config, &secrets).await {
-            tracing::warn!(error = %err, "openbao secret hydration failed in ml-service; continuing with env config");
-        }
-    }
     let config = Arc::new(config);
 
     let registry = Arc::new(ModelRegistry::with_baseline(
@@ -137,9 +122,12 @@ async fn main() -> anyhow::Result<()> {
             }),
         )
         .layer(middleware::from_fn_with_state(auth, require_auth))
-        .layer(TraceLayer::new_for_http())
         .with_state(state);
-    let app = app_http::observe_router(app, service_name.clone());
+    let app = app_http::observe_router_with_timeout(
+        app,
+        service_name.clone(),
+        std::time::Duration::from_secs(config.http_server_timeout_secs),
+    );
 
     let listener = TcpListener::bind(&config.ml_service_bind).await?;
     tracing::info!(bind = %config.ml_service_bind, "ml-service listening");
@@ -209,7 +197,7 @@ async fn embed_text(
     request_body = SimilarityRequest,
     responses(
         (status = 200, description = "Cosine similarity score", body = SimilarityResponse),
-        (status = 500, description = "Dimension mismatch", body = ErrorBody)
+        (status = 400, description = "Dimension mismatch or invalid vector", body = ErrorBody)
     )
 )]
 async fn compute_similarity(

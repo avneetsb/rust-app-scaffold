@@ -2,22 +2,20 @@
 //! DLQ routing with owner alerts, and the production [`JobEngine`] background/cron scheduler.
 
 use app_audit::{AuditStore, SeaOrmAuditStore};
-use app_config::AppConfig;
 use app_core::{AppError, AppResult};
 use app_db::{TelemetryRow, insert_telemetry_batch};
 use app_events::{EventEnvelope, EventPublisher, JetStreamPublisher, subjects};
-use app_http::render_metrics;
+use app_http::{hydrate_and_validate_config, render_metrics};
 use app_jobs::{
     JobContext, JobEngine, JobHandler, JobRegistry, JobSchedule, JobSpec, SeaOrmJobStore,
 };
 use app_notify::{Notification, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, WritePool};
-use app_secrets::{OpenBaoClient, hydrate_config_secrets};
 use async_trait::async_trait;
-use axum::{Router, routing::get};
+use axum::{Router, http::StatusCode, routing::get};
 use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use futures::StreamExt;
-use sea_orm::{ConnectionTrait, Statement};
+use sea_orm::{ConnectionTrait, Statement, TransactionTrait};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -92,14 +90,38 @@ impl JobHandler for EnsurePartitionsHandler {
                 continue;
             };
             let part_name = format!("telemetry_events_{year:04}_{month:02}");
+            let mut created_err: Option<String> = None;
             let sql = format!(
                 "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}') TO ('{end}')"
             );
-            self.db
+            if let Err(err) = self
+                .db
                 .conn()
                 .execute_raw(Statement::from_string(backend, sql))
                 .await
-                .map_err(|e| AppError::Database(format!("partition {part_name} failed: {e}")))?;
+            {
+                let msg = err.to_string();
+                // If rows landed in `telemetry_events_default` before this partition existed,
+                // move just this month's rows into a temp table, attach the partition, and re-insert atomically.
+                if offset == 0 && msg.contains("telemetry_events_default") {
+                    match self
+                        .migrate_default_rows_and_attach(&part_name, start, end)
+                        .await
+                    {
+                        Ok(()) => {
+                            tracing::info!(partition = %part_name, "migrated default-partition rows and attached monthly partition");
+                        }
+                        Err(mig_err) => created_err = Some(mig_err.to_string()),
+                    }
+                } else {
+                    created_err = Some(msg);
+                }
+            }
+            if let Some(err_msg) = created_err {
+                return Err(AppError::Database(format!(
+                    "partition {part_name} failed: {err_msg}"
+                )));
+            }
             ensured.push(part_name);
         }
 
@@ -123,14 +145,16 @@ impl JobHandler for EnsurePartitionsHandler {
                 .collect();
             for part_name in expired_partition_names(&existing, now, self.retention_days) {
                 let drop_sql = format!("DROP TABLE IF EXISTS public.{part_name}");
-                if self
+                match self
                     .db
                     .conn()
                     .execute_raw(Statement::from_string(backend, drop_sql))
                     .await
-                    .is_ok()
                 {
-                    pruned.push(part_name);
+                    Ok(_) => pruned.push(part_name),
+                    Err(err) => {
+                        tracing::warn!(partition = %part_name, error = %err, "failed to drop expired telemetry partition");
+                    }
                 }
             }
         }
@@ -138,6 +162,51 @@ impl JobHandler for EnsurePartitionsHandler {
         ctx.report_progress(100, "monthly partitions ensured and pruned")
             .await?;
         Ok(serde_json::json!({ "partitions": ensured, "pruned": pruned }))
+    }
+}
+
+impl EnsurePartitionsHandler {
+    async fn migrate_default_rows_and_attach(
+        &self,
+        part_name: &str,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> AppResult<()> {
+        if parse_partition_year_month(part_name).is_none() {
+            return Err(AppError::Validation(
+                "invalid partition identifier".to_string(),
+            ));
+        }
+        let backend = self.db.conn().get_database_backend();
+        let tx =
+            self.db.conn().begin().await.map_err(|e| {
+                AppError::Database(format!("begin partition migration tx failed: {e}"))
+            })?;
+        let move_out = format!(
+            "CREATE TEMP TABLE _mig_part ON COMMIT DROP AS \
+             DELETE FROM telemetry_events_default \
+             WHERE recorded_at >= '{start}'::timestamptz AND recorded_at < '{end}'::timestamptz \
+             RETURNING *"
+        );
+        tx.execute_raw(Statement::from_string(backend, move_out))
+            .await
+            .map_err(|e| AppError::Database(format!("move rows out of default failed: {e}")))?;
+        let create_part = format!(
+            "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}') TO ('{end}')"
+        );
+        tx.execute_raw(Statement::from_string(backend, create_part))
+            .await
+            .map_err(|e| AppError::Database(format!("attach partition failed: {e}")))?;
+        tx.execute_raw(Statement::from_string(
+            backend,
+            "INSERT INTO telemetry_events SELECT * FROM _mig_part".to_string(),
+        ))
+        .await
+        .map_err(|e| AppError::Database(format!("re-insert migrated rows failed: {e}")))?;
+        tx.commit().await.map_err(|e| {
+            AppError::Database(format!("commit partition migration tx failed: {e}"))
+        })?;
+        Ok(())
     }
 }
 
@@ -205,8 +274,8 @@ impl JobHandler for RefreshOlapViewsHandler {
     }
 }
 
-async fn ensure_system_jobs(jobs: &JobEngine) {
-    let existing = jobs.list(200).await.unwrap_or_default();
+async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
+    let backend = db.conn().get_database_backend();
     let specs = [
         JobSpec {
             name: "sys-ensure-telemetry-partitions".to_string(),
@@ -231,33 +300,67 @@ async fn ensure_system_jobs(jobs: &JobEngine) {
         },
     ];
     for spec in specs {
-        if !existing.iter().any(|j| j.name == spec.name)
-            && let Err(err) = jobs.enqueue(spec).await
-        {
-            tracing::warn!(error = %err, "failed to seed system background job");
+        let existing = db
+            .conn()
+            .query_one_raw(Statement::from_sql_and_values(
+                backend,
+                "SELECT id, status FROM background_jobs WHERE kind = $1 ORDER BY created_at ASC LIMIT 1",
+                [spec.kind.clone().into()],
+            ))
+            .await;
+        match existing {
+            Ok(Some(row)) => {
+                let status = row.try_get::<String>("", "status").unwrap_or_default();
+                let id = row.try_get::<uuid::Uuid>("", "id");
+                if status == "failed"
+                    && let Ok(job_id) = id
+                {
+                    let _ = db
+                        .conn()
+                        .execute_raw(Statement::from_sql_and_values(
+                            backend,
+                            "UPDATE background_jobs SET status = 'pending', attempts = 0, next_run_at = NOW(), updated_at = NOW() WHERE id = $1",
+                            [job_id.into()],
+                        ))
+                        .await;
+                    tracing::warn!(kind = %spec.kind, job_id = %job_id, "auto-healed failed system job back to pending");
+                }
+            }
+            Ok(None) => {
+                let kind = spec.kind.clone();
+                match jobs.enqueue(spec).await {
+                    Ok(rec) if kind == "sys.ensure_partitions" => {
+                        let _ = db
+                            .conn()
+                            .execute_raw(Statement::from_sql_and_values(
+                                backend,
+                                "UPDATE background_jobs SET next_run_at = NOW() WHERE id = $1",
+                                [rec.id.into()],
+                            ))
+                            .await;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(error = %err, kind = %kind, "failed to seed system background job");
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, kind = %spec.kind, "failed checking existing system job");
+            }
         }
     }
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let mut config = AppConfig::from_env()?;
-    let service_name = if config.service_name == "app" {
-        config.event_worker_name.clone()
-    } else {
-        config.service_name.clone()
-    };
+    let config = hydrate_and_validate_config("event-worker").await?;
+    let service_name = config.service_name.clone();
     let _log_guard = app_telemetry::init(&service_name, &config)?;
+    let config = Arc::new(config);
 
     let db = DbPool::connect(&config).await?;
     let http = HttpClientPool::build(&config)?;
-    if config.openbao_hydrate {
-        let secrets = OpenBaoClient::new(&config, http.clone());
-        if let Err(err) = hydrate_config_secrets(&mut config, &secrets).await {
-            tracing::warn!(error = %err, "openbao secret hydration failed in event-worker; continuing with env config");
-        }
-    }
-    let config = Arc::new(config);
     let notifier = build_notifier(&config, http);
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
@@ -281,7 +384,7 @@ async fn main() -> anyhow::Result<()> {
     job_registry.register(Arc::new(PurgeExpiredTrashHandler { db: db.clone() }));
     let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
     let jobs = JobEngine::new(job_store, Arc::new(job_registry), async_pool);
-    ensure_system_jobs(&jobs).await;
+    ensure_system_jobs(&db, &jobs).await;
     let (sched_tx, sched_rx) = tokio::sync::watch::channel(false);
     let scheduler_handle = jobs.spawn_scheduler(
         Duration::from_secs(5),
@@ -290,14 +393,19 @@ async fn main() -> anyhow::Result<()> {
         sched_rx.clone(),
     );
 
-    // Post-commit ACK WritePool: JetStream messages are ACKed ONLY after PostgreSQL commits.
+    // Post-commit ACK WritePool with row-level poison-pill isolation so one bad event
+    // never destroys an entire healthy batch.
     let db_for_writer = db.clone();
+    let dlq_for_writer = dlq_publisher.clone();
+    let notifier_for_writer = Arc::clone(&notifier);
     let writer = WritePool::spawn(
         config.write_pool_channel_capacity,
         config.write_pool_batch_size,
         Duration::from_millis(config.write_pool_flush_interval_ms),
         move |batch: Vec<PendingEvent>| {
             let db = db_for_writer.clone();
+            let dlq = dlq_for_writer.clone();
+            let notifier = Arc::clone(&notifier_for_writer);
             async move {
                 let rows: Vec<TelemetryRow> = batch.iter().map(|e| e.row.clone()).collect();
                 match insert_telemetry_batch(&db, &rows).await {
@@ -310,15 +418,48 @@ async fn main() -> anyhow::Result<()> {
                         tracing::debug!(rows = count, "flushed and acked telemetry write batch");
                         Ok(())
                     }
-                    Err(err) => {
+                    Err(batch_err) => {
                         metrics::counter!("event_worker_batch_failures_total").increment(1);
+                        tracing::warn!(error = %batch_err, size = batch.len(), "batch insert failed; falling back to per-row insert");
                         for ev in batch {
-                            let _ = ev
-                                .msg
-                                .ack_with(app_pools::async_nats::jetstream::AckKind::Nak(None))
-                                .await;
+                            match insert_telemetry_batch(&db, std::slice::from_ref(&ev.row)).await {
+                                Ok(_) => {
+                                    let _ = ev.msg.ack().await;
+                                }
+                                Err(row_err) => {
+                                    let dlq_subject = subjects::dead_letter(&ev.msg.subject);
+                                    metrics::counter!("event_worker_dlq_total", "subject" => ev.msg.subject.to_string()).increment(1);
+                                    tracing::error!(error = %row_err, subject = %ev.msg.subject, "poison-pill event failed DB insert; moving to DLQ");
+                                    if dlq
+                                        .publish_raw(&dlq_subject, ev.msg.payload.to_vec())
+                                        .await
+                                        .is_ok()
+                                    {
+                                        let _ = notifier
+                                            .send(&Notification {
+                                                title: "Event routed to DLQ".to_string(),
+                                                message: format!(
+                                                    "Failed DB insert on '{}': {row_err}",
+                                                    ev.msg.subject
+                                                ),
+                                                severity: NotifySeverity::Warning,
+                                            })
+                                            .await;
+                                        let _ = ev.msg.ack().await;
+                                    } else {
+                                        let _ = ev
+                                            .msg
+                                            .ack_with(
+                                                app_pools::async_nats::jetstream::AckKind::Nak(
+                                                    Some(Duration::from_secs(5)),
+                                                ),
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
                         }
-                        Err(err)
+                        Ok(())
                     }
                 }
             }
@@ -327,10 +468,29 @@ async fn main() -> anyhow::Result<()> {
 
     let metrics_handle = _log_guard.metrics.clone();
     let metrics_addr = config.event_worker_metrics_bind.clone();
+    let ready_db = db.clone();
+    let ready_pub = publisher.clone();
     let mut metrics_shutdown_rx = sched_rx.clone();
+    let listener = TcpListener::bind(&metrics_addr).await?;
     let metrics_server_handle = tokio::spawn(async move {
         let app = Router::new()
             .route("/healthz", get(|| async { "ok" }))
+            .route(
+                "/readyz",
+                get(move || {
+                    let db = ready_db.clone();
+                    let pub_ref = ready_pub.clone();
+                    async move {
+                        let db_ok = db.ping().await.is_ok();
+                        let nats_ok = pub_ref.is_healthy();
+                        if db_ok && nats_ok {
+                            (StatusCode::OK, "ok")
+                        } else {
+                            (StatusCode::SERVICE_UNAVAILABLE, "degraded")
+                        }
+                    }
+                }),
+            )
             .route(
                 "/metrics",
                 get(move || {
@@ -338,16 +498,17 @@ async fn main() -> anyhow::Result<()> {
                     async move { render_metrics(&h) }
                 }),
             );
-        if let Ok(listener) = TcpListener::bind(&metrics_addr).await {
-            let _ = axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    while !*metrics_shutdown_rx.borrow() {
-                        if metrics_shutdown_rx.changed().await.is_err() {
-                            break;
-                        }
+        if let Err(err) = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                while !*metrics_shutdown_rx.borrow() {
+                    if metrics_shutdown_rx.changed().await.is_err() {
+                        break;
                     }
-                })
-                .await;
+                }
+            })
+            .await
+        {
+            tracing::error!(error = %err, "event-worker metrics server exited with error");
         }
     });
 
@@ -374,9 +535,12 @@ async fn main() -> anyhow::Result<()> {
                             Ok(env) => TelemetryRow {
                                 id: env.event_id,
                                 event_name: env.event_type,
-                                service: service_name.clone(),
+                                service: env.source.unwrap_or_else(|| service_name.clone()),
                                 value: 1.0,
-                                tags: serde_json::json!({ "correlation_id": env.correlation_id }),
+                                tags: serde_json::json!({
+                                    "correlation_id": env.correlation_id,
+                                    "traceparent": env.traceparent,
+                                }),
                                 recorded_at: env.occurred_at,
                             },
                             Err(err) => {
@@ -432,9 +596,15 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let _ = sched_tx.send(true);
-    let _ = scheduler_handle.await;
-    let _ = metrics_server_handle.await;
-    writer.shutdown().await?;
+    let (sched_res, metrics_res, writer_res) =
+        tokio::join!(scheduler_handle, metrics_server_handle, writer.shutdown());
+    if let Err(err) = sched_res {
+        tracing::warn!(error = %err, "scheduler task join error during shutdown");
+    }
+    if let Err(err) = metrics_res {
+        tracing::warn!(error = %err, "metrics server join error during shutdown");
+    }
+    writer_res?;
     Ok(())
 }
 

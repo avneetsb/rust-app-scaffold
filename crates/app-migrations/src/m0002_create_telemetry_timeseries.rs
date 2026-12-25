@@ -25,6 +25,27 @@ impl MigrationTrait for Migration {
                 CREATE TABLE IF NOT EXISTS telemetry_events_default
                     PARTITION OF telemetry_events DEFAULT;
 
+                -- Pre-create current + next 2 monthly partitions immediately so first-day
+                -- telemetry never lands in telemetry_events_default (which blocks attaching
+                -- the current month's partition later).
+                DO $$
+                DECLARE
+                    m INTEGER;
+                    part_start TIMESTAMPTZ;
+                    part_end TIMESTAMPTZ;
+                    part_name TEXT;
+                BEGIN
+                    FOR m IN 0..2 LOOP
+                        part_start := date_trunc('month', NOW()) + make_interval(months => m);
+                        part_end := part_start + INTERVAL '1 month';
+                        part_name := format('telemetry_events_%s', to_char(part_start AT TIME ZONE 'UTC', 'YYYY_MM'));
+                        EXECUTE format(
+                            'CREATE TABLE IF NOT EXISTS %I PARTITION OF telemetry_events FOR VALUES FROM (%L) TO (%L)',
+                            part_name, part_start, part_end
+                        );
+                    END LOOP;
+                END $$;
+
                 CREATE INDEX IF NOT EXISTS idx_telemetry_events_brin_time
                     ON telemetry_events USING BRIN (recorded_at);
                 CREATE INDEX IF NOT EXISTS idx_telemetry_events_name_time

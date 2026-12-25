@@ -12,6 +12,7 @@ app-core.workspace = true
 app-pools.workspace = true
 app-resilience.workspace = true
 async-trait.workspace = true
+metrics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -111,11 +111,15 @@ metrics = "0.25"
 metrics-exporter-prometheus = "0.19"
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-client", "reqwest-rustls"] }
 tracing-opentelemetry = "0.34"
 
-# Optional pure-Rust deep learning framework (enable with `--features burn`)
-burn = { version = "0.22", default-features = false, features = ["std", "ndarray"] }
+# Secret zeroization
+zeroize = "1.9"
+
+# Optional pure-Rust n-dimensional tensor / linear-algebra backend (`--features tensor` or `--features burn`;
+# avoids `burn-tensor` -> `burn-tch` -> `zip 0.6.6` and `burn-flex` -> `gemm-f16` ARM64 inline-asm issues).
+ndarray = "0.17"
 
 # Benchmarking & Testing
 criterion = { version = "0.8", features = ["html_reports"] }

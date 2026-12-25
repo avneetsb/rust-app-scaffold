@@ -128,7 +128,51 @@ impl ItemRepository {
         })
     }
 
-    /// Update an existing item by primary key, returning `None` if absent.
+    /// Insert a new OLTP item record with an explicit ID using any connection/transaction.
+    pub async fn create_with_id_and_conn<C: ConnectionTrait>(
+        conn: &C,
+        id: Uuid,
+        name: String,
+        description: String,
+        metadata: serde_json::Value,
+    ) -> AppResult<item::Model> {
+        let now = Utc::now();
+        let active = item::ActiveModel {
+            id: Set(id),
+            name: Set(name),
+            description: Set(description),
+            metadata: Set(metadata),
+            created_at: Set(now),
+            updated_at: Set(now),
+        };
+        active
+            .insert(conn)
+            .await
+            .map_err(|e| AppError::Database(format!("insert item failed: {e}")))
+    }
+
+    /// Retrieve an item by primary key using any connection/transaction.
+    pub async fn find_by_id_with_conn<C: ConnectionTrait>(
+        conn: &C,
+        id: Uuid,
+    ) -> AppResult<Option<item::Model>> {
+        item::Entity::find_by_id(id)
+            .one(conn)
+            .await
+            .map_err(|e| AppError::Database(format!("find item failed: {e}")))
+    }
+
+    /// Delete an item by primary key using any connection/transaction.
+    pub async fn delete_with_conn<C: ConnectionTrait>(conn: &C, id: Uuid) -> AppResult<bool> {
+        let res = item::Entity::delete_many()
+            .filter(item::Column::Id.eq(id))
+            .exec(conn)
+            .await
+            .map_err(|e| AppError::Database(format!("delete item failed: {e}")))?;
+        Ok(res.rows_affected > 0)
+    }
+
+    /// Update an existing item by primary key, returning `None` if absent (TOCTOU-safe).
     pub async fn update(
         &self,
         id: Uuid,
@@ -136,7 +180,13 @@ impl ItemRepository {
         description: String,
         metadata: serde_json::Value,
     ) -> AppResult<Option<item::Model>> {
-        let Some(existing) = self.find_by_id(id).await? else {
+        let tx = self
+            .db
+            .conn()
+            .begin()
+            .await
+            .map_err(|e| AppError::Database(format!("begin update item tx failed: {e}")))?;
+        let Some(existing) = Self::find_by_id_with_conn(&tx, id).await? else {
             return Ok(None);
         };
         let mut active: item::ActiveModel = existing.into();
@@ -144,58 +194,72 @@ impl ItemRepository {
         active.description = Set(description);
         active.metadata = Set(metadata);
         active.updated_at = Set(Utc::now());
-        active
-            .update(self.db.conn())
+        let updated = active
+            .update(&tx)
             .await
-            .map(Some)
-            .map_err(|e| AppError::Database(format!("update item failed: {e}")))
+            .map_err(|e| AppError::Database(format!("update item failed: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit update item tx failed: {e}")))?;
+        Ok(Some(updated))
     }
 
     /// Delete an item by primary key, returning whether a row was removed.
     pub async fn delete(&self, id: Uuid) -> AppResult<bool> {
-        let res = item::Entity::delete_many()
-            .filter(item::Column::Id.eq(id))
-            .exec(self.db.conn())
-            .await
-            .map_err(|e| AppError::Database(format!("delete item failed: {e}")))?;
-        Ok(res.rows_affected > 0)
+        Self::delete_with_conn(self.db.conn(), id).await
+    }
+
+    /// Borrow the underlying [`DbPool`] for multi-step transactions.
+    #[must_use]
+    pub fn pool(&self) -> &DbPool {
+        &self.db
     }
 }
 
-/// Insert a batch of time-series telemetry rows inside a single atomic DB transaction.
+/// Insert a batch of time-series telemetry rows inside a single multi-row SQL insert.
 pub async fn insert_telemetry_batch(db: &DbPool, rows: &[TelemetryRow]) -> AppResult<u64> {
     if rows.is_empty() {
         return Ok(0);
     }
-    let backend = db.conn().get_database_backend();
-    let tx = db
-        .conn()
-        .begin()
-        .await
-        .map_err(|e| AppError::Database(format!("begin telemetry tx failed: {e}")))?;
-    let mut inserted = 0_u64;
     for row in rows {
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            "INSERT INTO telemetry_events (id, event_name, service, value, tags, recorded_at) VALUES ($1, $2, $3, $4, $5, $6)",
-            [
-                row.id.into(),
-                row.event_name.clone().into(),
-                row.service.clone().into(),
-                row.value.into(),
-                row.tags.clone().into(),
-                row.recorded_at.into(),
-            ],
-        );
-        tx.execute_raw(stmt)
-            .await
-            .map_err(|e| AppError::Database(format!("telemetry insert failed: {e}")))?;
-        inserted += 1;
+        if !row.value.is_finite() {
+            return Err(AppError::Validation(
+                "telemetry row value must be finite".to_string(),
+            ));
+        }
     }
-    tx.commit()
+    let backend = db.conn().get_database_backend();
+    let mut values: Vec<sea_orm::Value> = Vec::with_capacity(rows.len() * 6);
+    let mut tuples = Vec::with_capacity(rows.len());
+    for (idx, row) in rows.iter().enumerate() {
+        let base = idx * 6;
+        tuples.push(format!(
+            "(${}, ${}, ${}, ${}, ${}, ${})",
+            base + 1,
+            base + 2,
+            base + 3,
+            base + 4,
+            base + 5,
+            base + 6
+        ));
+        values.push(row.id.into());
+        values.push(row.event_name.clone().into());
+        values.push(row.service.clone().into());
+        values.push(row.value.into());
+        values.push(row.tags.clone().into());
+        values.push(row.recorded_at.into());
+    }
+    let sql = format!(
+        "INSERT INTO telemetry_events (id, event_name, service, value, tags, recorded_at) VALUES {} ON CONFLICT (id, recorded_at) DO NOTHING",
+        tuples.join(", ")
+    );
+    let stmt = Statement::from_sql_and_values(backend, sql, values);
+    let res = db
+        .conn()
+        .execute_raw(stmt)
         .await
-        .map_err(|e| AppError::Database(format!("commit telemetry tx failed: {e}")))?;
-    Ok(inserted)
+        .map_err(|e| AppError::Database(format!("telemetry batch insert failed: {e}")))?;
+    Ok(res.rows_affected())
 }
 
 /// Similarity search hit returned from `pgvector` HNSW cosine distance queries.
@@ -224,6 +288,11 @@ impl ItemEmbeddingRepository {
 
     /// Insert or update an item's embedding vector.
     pub async fn upsert(&self, item_id: Uuid, model: &str, embedding: &[f32]) -> AppResult<()> {
+        if embedding.is_empty() || embedding.iter().any(|v| !v.is_finite()) {
+            return Err(AppError::Validation(
+                "embedding vector must be non-empty and contain only finite floats".to_string(),
+            ));
+        }
         let lit = format_vector_literal(embedding);
         let backend = self.db.conn().get_database_backend();
         let stmt = Statement::from_sql_and_values(
@@ -246,6 +315,11 @@ impl ItemEmbeddingRepository {
         query_embedding: &[f32],
         limit: u64,
     ) -> AppResult<Vec<SimilarItemRow>> {
+        if query_embedding.is_empty() || query_embedding.iter().any(|v| !v.is_finite()) {
+            return Err(AppError::Validation(
+                "query embedding must be non-empty and contain only finite floats".to_string(),
+            ));
+        }
         let lit = format_vector_literal(query_embedding);
         let bounded = i64::try_from(limit.clamp(1, 100)).unwrap_or(10);
         let backend = self.db.conn().get_database_backend();

@@ -7,15 +7,25 @@ license.workspace = true
 publish = false
 
 [dependencies]
+app-config.workspace = true
 app-core.workspace = true
+app-pools.workspace = true
+app-secrets.workspace = true
+app-telemetry.workspace = true
 axum.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+opentelemetry.workspace = true
 serde.workspace = true
 tokio.workspace = true
+tower-http.workspace = true
 tracing.workspace = true
+tracing-opentelemetry.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true
