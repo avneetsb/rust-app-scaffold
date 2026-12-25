@@ -32,10 +32,11 @@ flowchart TD
 
 1. Ensure all targeted PRs are squash-merged to `main` and `CI Gate` is green.
 2. Take a safety backup (`make backup`) before deploying any schema changes.
-3. Run `./scripts/cut-release.sh --version X.Y.Z` on a release branch (`release/vX.Y.Z`), open a PR, and merge.
-4. Push the annotated SemVer tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z`).
-5. Wait for `.github/workflows/release.yml` to publish all 8 multi-arch images, attach SBOM/provenance/Cosign signatures, and create the GitHub Release.
-6. Pull zero-compile images anywhere via `make up-ghcr` or `./scripts/deploy-solo.sh --prod --pull --version vX.Y.Z`.
-7. Old untagged GHCR manifests are pruned automatically by `.github/workflows/ghcr-cleanup.yml`.
+3. Ensure `## [Unreleased]` in `CHANGELOG.md` contains detailed release bullets (`scripts/cut-release.sh` and `release.yml` fail fast if missing or empty).
+4. Run `./scripts/cut-release.sh --version X.Y.Z` on a release branch (`release/vX.Y.Z`), open a PR (optionally with `auto-merge` label), and merge.
+5. Push the annotated SemVer tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z`) — publishing a release in the GitHub UI also triggers `release.yml`.
+6. `.github/workflows/release.yml` enforces `docs/templates/RELEASE_NOTES_TEMPLATE.md` + `.github/release.yml`, builds & updates **all 8 native multi-arch (`linux/amd64` + `linux/arm64`) GHCR packages** with dynamic `OCI_SOURCE`, attaches SBOM/provenance/Cosign signatures, renders the exact 8-image digest table + auto-generated PR notes, and verifies the published release post-creation.
+7. Pull zero-compile images anywhere via `make up-ghcr` or `./scripts/deploy-solo.sh --prod --pull --version vX.Y.Z`.
+8. Old untagged GHCR manifests are pruned automatically by `.github/workflows/ghcr-cleanup.yml`.
 
 See also [CI/CD Setup](CI_CD_SETUP.md) and [Production Operations](PRODUCTION_OPS.md).

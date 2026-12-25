@@ -72,6 +72,35 @@ In pull requests, modifying these paths requires either:
 2. The `allow-guardrail-change` PR label, or
 3. The repository owner including `Guardrail-Change: <reason>` in the PR body.
 
+## PR Auto-Merge Policy (`infra/github/automerge-policy.json`)
+
+Auto-merge is enforced automatically by `.github/workflows/pr-automerge.yml`:
+
+- **Eligible:** Owner-authored non-draft PRs carrying the **`auto-merge`** label, or non-major `dependabot[bot]` PRs (with any protected guardrail edits properly authorized).
+- **Blocked:** Fork PRs, draft PRs, or any PR carrying `do-not-merge`, `hold`, or `wip` immediately disables auto-merge.
+- **Merge Method:** Always **squash** with automatic branch deletion once `CI Gate`, `Dependency, Secret & Posture Audit`, and `PR Hygiene & Guardrail Check` all pass.
+
+## Portable GitHub Settings (Forks & Template Repos)
+
+All GitHub settings live declaratively under `infra/github/`:
+
+- `repo-settings.json` — description, dynamic Wiki homepage, topics, `is_template: true`, Discussions, squash-only merge settings, security alerts, Actions permissions
+- `labels.json` — full label taxonomy (incl. `auto-merge`, `do-not-merge`, `hold`, `wip`, `allow-guardrail-change`, `breaking-change`)
+- `automerge-policy.json` — declarative auto-merge policy
+- `main-ruleset.json` & `tag-ruleset.json` — zero-bypass strict rulesets
+
+Apply everything to any fork or template-derived repo in one command:
+
+```bash
+# Preview merge settings, labels, topics, security & rulesets without mutating GitHub
+./scripts/bootstrap-github-repo.sh --dry-run
+
+# Apply live settings (also runnable via `make bootstrap-github`)
+./scripts/bootstrap-github-repo.sh
+```
+
+`.github/workflows/repo-bootstrap.yml` keeps labels synced automatically and applies full settings when `REPO_ADMIN_TOKEN` is configured.
+
 ## GitHub Rulesets
 
 Rulesets are stored declaratively in the repository and applied idempotently via `./scripts/apply-branch-protection.sh`:

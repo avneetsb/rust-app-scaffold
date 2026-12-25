@@ -23,4 +23,6 @@ flowchart LR
 - **Local Git Hooks (`make install-hooks`):**
   - `.githooks/pre-commit` blocks direct commits on `main`, blocks `.env`/private keys, and enforces `check-docs-freshness.sh --staged`, `check-docs.sh`, and `policy-proxy.sh`.
   - `.githooks/pre-push` blocks pushes to `refs/heads/main`, enforces branch prefixes, and runs `policy-proxy.sh`.
+- **Auto-Merge Policy (`infra/github/automerge-policy.json`, `.github/workflows/pr-automerge.yml`):** Owner non-draft PRs labeled `auto-merge` (and non-major `dependabot[bot]` PRs) automatically enable squash auto-merge with branch deletion; fork PRs, drafts, and `do-not-merge`/`hold`/`wip` labels block it immediately.
+- **Portable Repo-as-Code (`infra/github/{repo-settings,labels,automerge-policy,main-ruleset,tag-ruleset}.json`):** Run `make bootstrap-github` (`./scripts/bootstrap-github-repo.sh`) on any fork or template repo to carry forward identical settings, labels, security posture, and rulesets.
 - **Protected Guardrail Files:** `deny.toml`, `scripts/check-architecture.sh`, `scripts/policy-proxy.sh`, `.githooks/*`, `crates/arch-tests/src/lib.rs`, `.github/workflows/*`, and `infra/github/*` require `dependabot[bot]`, the `allow-guardrail-change` label, or repo owner `Guardrail-Change: <reason>` in the PR body.

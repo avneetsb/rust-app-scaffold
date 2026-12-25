@@ -1,0 +1,50 @@
+name: Repo Settings Bootstrap
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/github/**"
+      - "scripts/bootstrap-github-repo.sh"
+      - ".github/workflows/repo-bootstrap.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  sync:
+    name: Sync Repo Labels, Settings & Rulesets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sync labels via GITHUB_TOKEN
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x scripts/bootstrap-github-repo.sh
+          ./scripts/bootstrap-github-repo.sh --repo "${{ github.repository }}" --labels-only
+
+      - name: Sync full repo settings, security posture & rulesets
+        env:
+          GH_TOKEN: ${{ secrets.REPO_ADMIN_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          if ./scripts/bootstrap-github-repo.sh --repo "${{ github.repository }}"; then
+            echo "Full GitHub repository configuration synced cleanly." >> "${GITHUB_STEP_SUMMARY}"
+          else
+            {
+              echo "### Admin Token Needed for Full Settings & Rulesets Sync"
+              echo "Labels were synced automatically."
+              echo "To carry forward repo settings, topics, discussions, template flag, and rulesets:"
+              echo ""
+              echo "\`\`\`bash"
+              echo "./scripts/bootstrap-github-repo.sh --repo ${{ github.repository }}"
+              echo "\`\`\`"
+              echo ""
+              echo "Or store a repo-admin PAT as secret \`REPO_ADMIN_TOKEN\` to automate every future push."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi

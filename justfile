@@ -9,6 +9,9 @@ default:
 bootstrap:
     ./scripts/bootstrap.sh
 
+bootstrap-github *args:
+    ./scripts/bootstrap-github-repo.sh {{args}}
+
 install-hooks:
     git config core.hooksPath .githooks && chmod +x .githooks/pre-commit .githooks/pre-push && echo "[HOOKS OK] core.hooksPath set to .githooks (pre-commit + pre-push)"
 

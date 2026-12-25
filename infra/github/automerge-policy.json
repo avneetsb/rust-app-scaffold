@@ -1,0 +1,26 @@
+{
+  "target_branch": "main",
+  "merge_method": "squash",
+  "delete_branch": true,
+  "allow_fork_prs": false,
+  "allow_draft_prs": false,
+  "blocking_labels": ["do-not-merge", "hold", "wip"],
+  "opt_in_labels": ["auto-merge"],
+  "trusted_bots": ["dependabot[bot]"],
+  "disallow_major_bot_titles": true,
+  "require_guardrail_authorization": true,
+  "required_checks": [
+    "CI Gate",
+    "Dependency, Secret & Posture Audit",
+    "PR Hygiene & Guardrail Check"
+  ],
+  "protected_guardrail_globs": [
+    "deny.toml",
+    "scripts/check-architecture.sh",
+    "scripts/policy-proxy.sh",
+    ".githooks/*",
+    "crates/arch-tests/src/lib.rs",
+    ".github/workflows/*",
+    "infra/github/*"
+  ]
+}
