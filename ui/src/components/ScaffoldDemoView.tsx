@@ -30,9 +30,9 @@ import {
 } from "@/components/ui/table";
 import {
   api,
-  type CreateJobPayload,
+  type DemoCreateJobPayload,
   type DemoE2eResponse,
-  type JobDto,
+  type DemoJobDto,
 } from "@/lib/api";
 
 const ACCENTS = [
@@ -69,7 +69,7 @@ export function ScaffoldDemoView({
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<DemoE2eResponse | null>(null);
   const [alertActive, setAlertActive] = useState(false);
-  const [jobs, setJobs] = useState<JobDto[]>([]);
+  const [jobs, setJobs] = useState<DemoJobDto[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const accent = ACCENTS[accentIdx];
@@ -109,7 +109,7 @@ export function ScaffoldDemoView({
 
   const enqueueJob = async (kind: "long" | "interval" | "cron") => {
     setError(null);
-    const body: CreateJobPayload =
+    const body: DemoCreateJobPayload =
       kind === "long"
         ? {
             name: "Demo Long Task (5 steps)",
@@ -219,7 +219,7 @@ export function ScaffoldDemoView({
               <Button size="sm" variant="outline" onClick={() => void enqueueJob("cron")}>
                 <Clock className="h-3.5 w-3.5" /> Schedule Cron (1m)
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => void loadJobs()}>
+              <Button size="sm" variant="ghost" aria-label="Refresh demo jobs" onClick={() => void loadJobs()}>
                 <RefreshCw className="h-3.5 w-3.5" />
               </Button>
             </div>
@@ -267,7 +267,12 @@ export function ScaffoldDemoView({
                   </TableCell>
                   <TableCell className="text-right">
                     {(job.status === "pending" || job.status === "running") && (
-                      <Button size="sm" variant="ghost" onClick={() => void cancelJob(job.id)}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Cancel demo job ${job.name}`}
+                        onClick={() => void cancelJob(job.id)}
+                      >
                         <Square className="h-3.5 w-3.5 text-destructive" />
                       </Button>
                     )}

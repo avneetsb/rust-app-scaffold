@@ -25,6 +25,9 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
       - .:/workspace
+    read_only: true
+    tmpfs:
+      - /tmp
     stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true

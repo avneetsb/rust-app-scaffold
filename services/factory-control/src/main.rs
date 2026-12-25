@@ -5,27 +5,35 @@
 
 mod studio;
 
-use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
+use app_auth::{AuthMiddlewareState, AuthProvider, SingleOwnerAuth, require_auth_with_revocation};
 use app_cache::{CacheStore, PooledRedisCache};
 use app_config::AppConfig;
 use app_core::AppError;
 use app_events::{EventPublisher, JetStreamPublisher};
-use app_http::{ApiError, DependencyStatus, ErrorBody, HealthStatus, render_metrics};
+use app_http::{
+    ApiError, DependencyStatus, ErrorBody, HealthStatus, hydrate_and_validate_config,
+    render_metrics,
+};
 use app_jobs::{JobEngine, JobRegistry, SeaOrmJobStore};
 use app_llm::build_llm_client;
 use app_notify::{Notification, Notifier, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
-use app_secrets::{OpenBaoClient, hydrate_config_secrets};
-use axum::{Json, Router, extract::State, middleware, response::IntoResponse, routing::get};
+use app_secrets::check_openbao_health;
+use axum::{
+    Json, Router, extract::State, http::StatusCode, middleware, response::IntoResponse,
+    routing::get,
+};
 use metrics_exporter_prometheus::PrometheusHandle;
+use sea_orm::{ConnectionTrait, Statement};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use studio::{
-    BackupArchiveDto, BlueprintDto, IncidentDto, IncidentsResponse, IntegrationsDto,
-    SelfHealRequest, SelfHealResponse, SnapshotTagDto, SpecApplyRequest, SpecApplyResponse,
-    SpecDraftRequest, SpecDraftResponse, SpecPreviewRequest, SpecPreviewResponse, StudioStatusDto,
-    TimeMachineDto, WorktreeTxDto, apply_spec_yaml, discover_blueprints, draft_spec_deterministic,
+    BackupArchiveDto, BlueprintDto, DoctorCheckDto, IncidentDto, IncidentsResponse,
+    IntegrationsDto, SelfHealRequest, SelfHealResponse, SnapshotTagDto, SpecApplyRequest,
+    SpecApplyResponse, SpecDraftRequest, SpecDraftResponse, SpecFilePreviewDto, SpecPreviewRequest,
+    SpecPreviewResponse, StudioDoctorDto, StudioStatusDto, TimeMachineDto, WorktreeTxDto,
+    apply_spec_yaml, build_studio_doctor, discover_blueprints, draft_spec_deterministic,
     extract_yaml_block, preview_spec_yaml, scan_timemachine, translate_incidents,
 };
 use tokio::net::TcpListener;
@@ -42,7 +50,6 @@ struct StudioState {
     db: DbPool,
     cache: Arc<dyn CacheStore>,
     events: Arc<dyn EventPublisher>,
-    secrets: OpenBaoClient,
     jobs: JobEngine,
     http: HttpClientPool,
     notifier: Arc<dyn Notifier>,
@@ -58,7 +65,10 @@ struct StudioState {
     ),
     components(schemas(
         StudioStatusDto,
+        DoctorCheckDto,
+        StudioDoctorDto,
         BlueprintDto,
+        SpecFilePreviewDto,
         SpecPreviewRequest,
         SpecPreviewResponse,
         SpecApplyRequest,
@@ -84,6 +94,7 @@ struct StudioApiDoc;
 fn studio_router() -> OpenApiRouter<StudioState> {
     OpenApiRouter::with_openapi(StudioApiDoc::openapi())
         .routes(routes!(get_status))
+        .routes(routes!(get_doctor))
         .routes(routes!(list_blueprints))
         .routes(routes!(draft_spec))
         .routes(routes!(preview_spec))
@@ -148,7 +159,15 @@ async fn dependency_statuses(state: &StudioState) -> Vec<DependencyStatus> {
                 Some("disconnected".to_string())
             },
         },
-        to_status("openbao", state.secrets.health().await),
+        to_status(
+            "openbao",
+            check_openbao_health(
+                &state.http,
+                &state.config.openbao_addr,
+                state.config.is_production(),
+            )
+            .await,
+        ),
     ]
 }
 
@@ -161,24 +180,19 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mut config = AppConfig::from_env()?;
-    if config.app_env == "production" {
+    let config = hydrate_and_validate_config("factory-control").await?;
+    if config.app_env == "production" || config.is_production() {
         anyhow::bail!("factory-control is disabled when APP_ENV=production");
     }
 
     let service_name = resolve_service_name(&config);
     let _log_guard = app_telemetry::init(&service_name, &config)?;
 
+    let config = Arc::new(config);
     let db = DbPool::connect(&config).await?;
     let redis = RedisPool::connect(&config)?;
     let http = HttpClientPool::build(&config)?;
-    let secrets = OpenBaoClient::new(&config, http.clone());
-    if config.openbao_hydrate
-        && let Err(err) = hydrate_config_secrets(&mut config, &secrets).await
-    {
-        tracing::warn!(error = %err, "openbao secret hydration failed in factory-control; continuing with env config");
-    }
-    let config = Arc::new(config);
+    let cache: Arc<dyn CacheStore> = Arc::new(PooledRedisCache::new(redis, service_name.clone()));
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
     let notifier = build_notifier(&config, http.clone());
@@ -187,14 +201,17 @@ async fn main() -> anyhow::Result<()> {
     let jobs = JobEngine::new(job_store, Arc::new(JobRegistry::new()), async_pool);
 
     let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
+    let auth_mw_state = AuthMiddlewareState {
+        auth,
+        revocation_cache: Some(Arc::clone(&cache)),
+    };
     let state = StudioState {
         workspace_dir: PathBuf::from(&config.factory_workspace_dir),
         config: Arc::clone(&config),
         service_name: service_name.clone(),
         db,
-        cache: Arc::new(PooledRedisCache::new(redis, service_name.clone())),
+        cache,
         events: Arc::new(publisher),
-        secrets,
         jobs,
         http,
         notifier,
@@ -204,8 +221,13 @@ async fn main() -> anyhow::Result<()> {
     let (router, mut api) = studio_router().split_for_parts();
     api.info.title = format!("{} — {}", config.project_name, service_name);
     let openapi_json = Arc::new(api);
-    let app: Router = router
+    let protected = router.layer(middleware::from_fn_with_state(
+        auth_mw_state,
+        require_auth_with_revocation,
+    ));
+    let app: Router = protected
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .route("/metrics", get(metrics_handler))
         .route(
             "/openapi.json",
@@ -217,7 +239,6 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
-        .layer(middleware::from_fn_with_state(auth, require_auth))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     let app = app_http::observe_router(app, service_name.clone());
@@ -242,8 +263,40 @@ async fn healthz(State(state): State<StudioState>) -> impl IntoResponse {
     })
 }
 
+async fn readyz(State(state): State<StudioState>) -> impl IntoResponse {
+    let checks = dependency_statuses(&state).await;
+    let all_ok = checks.iter().all(|c| c.ok);
+    let code = if all_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(HealthStatus {
+            service: state.service_name.clone(),
+            status: if all_ok { "ok" } else { "degraded" }.to_string(),
+            checks,
+        }),
+    )
+}
+
 async fn metrics_handler(State(state): State<StudioState>) -> impl IntoResponse {
     render_metrics(&state.metrics)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/studio/doctor",
+    responses((status = 200, description = "Plain-English workspace and dependency doctor checklist", body = StudioDoctorDto))
+)]
+async fn get_doctor(State(state): State<StudioState>) -> Json<StudioDoctorDto> {
+    let deps = dependency_statuses(&state).await;
+    Json(build_studio_doctor(
+        &state.workspace_dir,
+        state.config.factory_allow_write,
+        &deps,
+    ))
 }
 
 #[utoipa::path(
@@ -461,6 +514,32 @@ async fn run_self_heal(
             let recovered = state.jobs.recover_stale(Duration::from_secs(300)).await?;
             format!("Recovered {recovered} stale running job(s) back to pending.")
         }
+        "retry_job" => {
+            let raw_id = req.target_id.as_deref().ok_or_else(|| {
+                AppError::Validation("target_id is required for retry_job".to_string())
+            })?;
+            let id = Uuid::parse_str(raw_id)
+                .map_err(|e| AppError::Validation(format!("invalid job UUID: {e}")))?;
+            let backend = state.db.conn().get_database_backend();
+            let res = state
+                .db
+                .conn()
+                .execute_raw(Statement::from_sql_and_values(
+                    backend,
+                    "UPDATE background_jobs \
+                     SET status = 'pending', attempts = 0, cancel_requested = FALSE, \
+                         last_error = NULL, next_run_at = NOW(), updated_at = NOW() \
+                     WHERE id = $1 AND status IN ('failed', 'cancelled')",
+                    [id.into()],
+                ))
+                .await
+                .map_err(|e| AppError::Database(format!("retry job failed: {e}")))?;
+            if res.rows_affected() > 0 {
+                format!("Re-queued job {id} for immediate execution.")
+            } else {
+                format!("Job {id} was not in a failed or cancelled state.")
+            }
+        }
         "cancel_job" => {
             let raw_id = req.target_id.as_deref().ok_or_else(|| {
                 AppError::Validation("target_id is required for cancel_job".to_string())
@@ -532,7 +611,13 @@ async fn run_self_heal(
     responses((status = 200, description = "Redacted vault and integrations status", body = IntegrationsDto))
 )]
 async fn get_integrations(State(state): State<StudioState>) -> Json<IntegrationsDto> {
-    let openbao_healthy = state.secrets.health().await.is_ok();
+    let openbao_healthy = check_openbao_health(
+        &state.http,
+        &state.config.openbao_addr,
+        state.config.is_production(),
+    )
+    .await
+    .is_ok();
     Json(IntegrationsDto {
         openbao_addr: state.config.openbao_addr.clone(),
         openbao_healthy,

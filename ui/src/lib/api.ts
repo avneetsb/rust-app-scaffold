@@ -1,6 +1,7 @@
 import type { components as ApiComponents } from "@/generated/api-gateway";
 import type { components as MlComponents } from "@/generated/ml-service";
 import type { components as StudioComponents } from "@/generated/factory-control";
+import { encodeBlobKeyPath } from "@/lib/encoding";
 // DEMO_BEGIN
 import type { components as DemoComponents } from "@/generated/scaffold-demo";
 // DEMO_END
@@ -11,16 +12,29 @@ export type ServiceNames = ApiComponents["schemas"]["ServiceNamesDto"];
 export type PlatformMeta = ApiComponents["schemas"]["PlatformMetaDto"];
 export type ItemDto = ApiComponents["schemas"]["ItemDto"];
 export type ItemPageDto = ApiComponents["schemas"]["ItemPageDto"];
+export type CreateItemRequest = ApiComponents["schemas"]["CreateItemRequest"];
 export type AuthStatus = ApiComponents["schemas"]["AuthStatusDto"];
 export type AuditEntryDto = ApiComponents["schemas"]["AuditEntryDto"];
 export type TrashRecordDto = ApiComponents["schemas"]["TrashRecordDto"];
 export type RestoreTrashResponse = ApiComponents["schemas"]["RestoreTrashResponse"];
+export type JobDto = ApiComponents["schemas"]["JobDto"];
+export type JobRunDto = ApiComponents["schemas"]["JobRunDto"];
+export type CreateJobRequest = ApiComponents["schemas"]["CreateJobRequest"];
+export type JobCancelResponse = ApiComponents["schemas"]["JobCancelResponse"];
+export type BlobListDto = ApiComponents["schemas"]["BlobListDto"];
+export type BlobObjectDto = ApiComponents["schemas"]["BlobObjectDto"];
+export type PutBlobRequest = ApiComponents["schemas"]["PutBlobRequest"];
+
 export type EmbedResponse = MlComponents["schemas"]["EmbedResponse"];
 export type SimilarityResponse = MlComponents["schemas"]["SimilarityResponse"];
 export type ModelsResponse = MlComponents["schemas"]["ModelsResponse"];
+
 export type StudioStatus = StudioComponents["schemas"]["StudioStatusDto"];
+export type DoctorCheckDto = StudioComponents["schemas"]["DoctorCheckDto"];
+export type StudioDoctorDto = StudioComponents["schemas"]["StudioDoctorDto"];
 export type BlueprintDto = StudioComponents["schemas"]["BlueprintDto"];
 export type SpecDraftResponse = StudioComponents["schemas"]["SpecDraftResponse"];
+export type SpecFilePreviewDto = StudioComponents["schemas"]["SpecFilePreviewDto"];
 export type SpecPreviewResponse = StudioComponents["schemas"]["SpecPreviewResponse"];
 export type SpecApplyResponse = StudioComponents["schemas"]["SpecApplyResponse"];
 export type TimeMachineDto = StudioComponents["schemas"]["TimeMachineDto"];
@@ -31,13 +45,13 @@ export type IntegrationsDto = StudioComponents["schemas"]["IntegrationsDto"];
 // DEMO_BEGIN
 export type DemoStepResult = DemoComponents["schemas"]["DemoStepResult"];
 export type DemoE2eResponse = DemoComponents["schemas"]["DemoE2eResponse"];
-export type JobDto = DemoComponents["schemas"]["JobDto"];
-export type CreateJobPayload = DemoComponents["schemas"]["CreateJobRequest"];
+export type DemoJobDto = DemoComponents["schemas"]["JobDto"];
+export type DemoCreateJobPayload = DemoComponents["schemas"]["CreateJobRequest"];
 export type DemoAlertResponse = DemoComponents["schemas"]["DemoAlertResponse"];
 // DEMO_END
 // FACTORY_ANCHOR:api_types
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
@@ -83,8 +97,13 @@ export const api = {
   },
   listItems: (page = 1, perPage = 20) =>
     requestJson<ItemPageDto>(`/api/v1/items?page=${page}&per_page=${perPage}`),
-  createItem: (payload: ApiComponents["schemas"]["CreateItemRequest"]) =>
+  createItem: (payload: CreateItemRequest) =>
     requestJson<ItemDto>("/api/v1/items", { method: "POST", body: JSON.stringify(payload) }),
+  updateItem: (id: string, payload: CreateItemRequest) =>
+    requestJson<ItemDto>(`/api/v1/items/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   deleteItem: (id: string) =>
     requestJson<void>(`/api/v1/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
   exportItems: async (format: "csv" | "json" | "ndjson") => {
@@ -105,6 +124,28 @@ export const api = {
     requestJson<RestoreTrashResponse>(`/api/v1/trash/${encodeURIComponent(id)}/restore`, {
       method: "POST",
     }),
+  listJobs: () => requestJson<JobDto[]>("/api/v1/jobs"),
+  createJob: (payload: CreateJobRequest) =>
+    requestJson<JobDto>("/api/v1/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cancelJob: (id: string) =>
+    requestJson<JobCancelResponse>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    }),
+  listJobRuns: (id: string) =>
+    requestJson<JobRunDto[]>(`/api/v1/jobs/${encodeURIComponent(id)}/runs`),
+  listBlobs: () => requestJson<BlobListDto>("/api/v1/blobs"),
+  uploadBlob: (key: string, contentBase64: string) =>
+    requestJson<BlobObjectDto>("/api/v1/blobs", {
+      method: "POST",
+      body: JSON.stringify({ key, content_base64: contentBase64 } satisfies PutBlobRequest),
+    }),
+  getBlob: (key: string) =>
+    requestJson<BlobObjectDto>(`/api/v1/blobs/${encodeBlobKeyPath(key)}`),
+  deleteBlob: (key: string) =>
+    requestJson<void>(`/api/v1/blobs/${encodeBlobKeyPath(key)}`, { method: "DELETE" }),
   listModels: () => requestJson<ModelsResponse>("/ml/api/v1/models"),
   embed: (text: string, model?: string) =>
     requestJson<EmbedResponse>("/ml/api/v1/embed", {
@@ -127,9 +168,9 @@ export const api = {
   },
   // DEMO_BEGIN
   demoRunE2e: () => requestJson<DemoE2eResponse>("/demo/api/v1/demo/run-e2e", { method: "POST" }),
-  demoListJobs: () => requestJson<JobDto[]>("/demo/api/v1/demo/jobs"),
-  demoCreateJob: (payload: CreateJobPayload) =>
-    requestJson<JobDto>("/demo/api/v1/demo/jobs", {
+  demoListJobs: () => requestJson<DemoJobDto[]>("/demo/api/v1/demo/jobs"),
+  demoCreateJob: (payload: DemoCreateJobPayload) =>
+    requestJson<DemoJobDto>("/demo/api/v1/demo/jobs", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -145,6 +186,7 @@ export const api = {
     }),
   // DEMO_END
   studioStatus: () => requestJson<StudioStatus>("/studio-api/api/v1/studio/status"),
+  studioDoctor: () => requestJson<StudioDoctorDto>("/studio-api/api/v1/studio/doctor"),
   studioBlueprints: () => requestJson<BlueprintDto[]>("/studio-api/api/v1/studio/blueprints"),
   studioDraftSpec: (prompt: string) =>
     requestJson<SpecDraftResponse>("/studio-api/api/v1/studio/specs/draft", {
