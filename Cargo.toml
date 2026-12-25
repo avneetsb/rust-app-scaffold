@@ -63,7 +63,7 @@ async-trait = "0.1"
 
 # Web & OpenAPI
 axum = { version = "0.8", features = ["json", "macros"] }
-tower-http = { version = "0.6", features = ["trace", "cors", "timeout", "request-id", "util", "limit"] }
+tower-http = { version = "0.7", features = ["trace", "cors", "timeout", "request-id", "util", "limit"] }
 utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-axum = "0.3"
 
