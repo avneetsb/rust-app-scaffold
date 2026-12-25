@@ -1,0 +1,92 @@
+[
+  {
+    "name": "auto-merge",
+    "color": "0e8a16",
+    "description": "Enable squash auto-merge once all required checks pass"
+  },
+  {
+    "name": "do-not-merge",
+    "color": "b60205",
+    "description": "Explicitly block auto-merge and merging until removed"
+  },
+  {
+    "name": "hold",
+    "color": "d93f0b",
+    "description": "Hold PR temporarily; disables auto-merge"
+  },
+  {
+    "name": "wip",
+    "color": "fbca04",
+    "description": "Work in progress; disables auto-merge"
+  },
+  {
+    "name": "allow-guardrail-change",
+    "color": "5319e7",
+    "description": "Authorize edits to protected guardrail files and workflows"
+  },
+  {
+    "name": "breaking-change",
+    "color": "e11d48",
+    "description": "SemVer major / backwards-incompatible change"
+  },
+  {
+    "name": "security",
+    "color": "ee0701",
+    "description": "Security hardening, advisory, or secret hygiene change"
+  },
+  {
+    "name": "factory",
+    "color": "1d76db",
+    "description": "Software Factory CLI, MCP, context engine, or verifier change"
+  },
+  {
+    "name": "release",
+    "color": "006b75",
+    "description": "Release preparation, changelog, tag, or GHCR packaging"
+  },
+  {
+    "name": "bug",
+    "color": "d73a4a",
+    "description": "Something is not working"
+  },
+  {
+    "name": "enhancement",
+    "color": "a2eeef",
+    "description": "New feature or request"
+  },
+  {
+    "name": "documentation",
+    "color": "0075ca",
+    "description": "Improvements or additions to documentation and wiki"
+  },
+  {
+    "name": "dependencies",
+    "color": "0366d6",
+    "description": "Pull requests that update a dependency file"
+  },
+  {
+    "name": "rust",
+    "color": "000000",
+    "description": "Pull requests that update Rust code or Cargo dependencies"
+  },
+  {
+    "name": "javascript",
+    "color": "168700",
+    "description": "Pull requests that update UI / JavaScript code"
+  },
+  {
+    "name": "docker",
+    "color": "21ceff",
+    "description": "Pull requests that update Dockerfiles or Compose stacks"
+  },
+  {
+    "name": "good first issue",
+    "color": "7057ff",
+    "description": "Good for newcomers"
+  },
+  {
+    "name": "help wanted",
+    "color": "008672",
+    "description": "Extra attention is needed"
+  }
+]

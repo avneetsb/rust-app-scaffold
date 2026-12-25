@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (GitHub Community 100%, Auto-Merge Policy, Portable Repo-as-Code & Enforced Release Notes)
+- **GitHub Community Standards (100%):** Replaced `LICENSE` with clean SPDX `MIT` + added full `LICENSE-APACHE` (preserving dual `MIT OR Apache-2.0`), adopted standard **Contributor Covenant 2.1** in `CODE_OF_CONDUCT.md`, added `## Supported Versions` & private reporting to `SECURITY.md`, added `.github/SUPPORT.md`, added `.github/ISSUE_TEMPLATE/config.yml`, updated issue/PR templates with YAML frontmatter + auto-merge/guardrail checklists, and updated `CONTRIBUTING.md`.
+- **Portable Repo-as-Code & Auto-Merge Policy:** Added `infra/github/{repo-settings,labels,automerge-policy}.json`, `scripts/bootstrap-github-repo.sh` (`make bootstrap-github`, also wrapped by `apply-branch-protection.sh`), `.github/workflows/repo-bootstrap.yml`, `.github/workflows/pr-automerge.yml`, and removed hardcoded `rust-app-scaffold/` references across `ci.yml`, `ghcr-cleanup.yml`, and all 4 Dockerfiles (`ARG OCI_SOURCE`).
+- **Enforced Templated Release Notes & Guaranteed GHCR Updates:** Added `.github/release.yml` and `docs/templates/RELEASE_NOTES_TEMPLATE.md`, updated `scripts/cut-release.sh` to enforce non-empty `CHANGELOG.md` notes, and updated `.github/workflows/release.yml` to trigger on both `push: tags: ["v*"]` and `release: types: [published]`, verify template completeness, embed all 8 multi-arch GHCR manifest digests + Cosign/SLSA verification commands, and run post-release checks.
+- **Fitness & Docs Parity:** Added `arch-tests::github_community_automerge_and_release_governance_are_complete` (31 total) and synced `docs/CI_CD_SETUP.md`, `docs/GIT_WORKFLOW.md`, `docs/RELEASE_PROCESS.md`, and `docs/wiki/*`.
+
 ## [1.0.0] - 2026-12-25
 
 ### Changed (Phase E — Complete Documentation, Agent Mirrors & GitHub Wiki Refresh)

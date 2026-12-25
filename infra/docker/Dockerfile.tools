@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Containerized developer & agentic toolchain: Rust, clippy, rustfmt, cargo-deny, CodeGraph, Beads, linters.
 FROM rust:1.100-bookworm
-LABEL org.opencontainers.image.source="https://github.com/avneetsb/rust-app-scaffold" \
+ARG OCI_SOURCE="https://github.com/avneetsb/rust-app-scaffold"
+LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
       org.opencontainers.image.description="Containerized Rust/CodeGraph/Beads toolchain for Solo Autonomous Software Factory" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 WORKDIR /workspace

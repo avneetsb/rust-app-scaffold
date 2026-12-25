@@ -3,7 +3,7 @@ COMPOSE := docker compose
 TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools
 FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
-.PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev up-studio up-ghcr up-prod-tailnet up-prod-public down logs ps build cut-release \
+.PHONY: help bootstrap bootstrap-github install-hooks init-project up up-obs up-llm up-dev up-studio up-ghcr up-prod-tailnet up-prod-public down logs ps build cut-release \
         fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore restore-drill deploy-solo \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
         validate-spec generate mcp tx-status tx-pr tx-sync tx-gc check-migrations new-app-instance \
@@ -66,6 +66,9 @@ help:
 
 bootstrap:
 	./scripts/bootstrap.sh
+
+bootstrap-github:
+	./scripts/bootstrap-github-repo.sh $(ARGS)
 
 install-hooks:
 	git config core.hooksPath .githooks && chmod +x .githooks/pre-commit .githooks/pre-push && echo "[HOOKS OK] core.hooksPath set to .githooks (pre-commit + pre-push)"

@@ -875,6 +875,7 @@ mod tests {
         let make_src = fs::read_to_string(root.join("Makefile")).expect("read Makefile");
         let just_src = fs::read_to_string(root.join("justfile")).expect("read justfile");
         for target in [
+            "bootstrap-github",
             "install-hooks",
             "up-studio",
             "up-ghcr",
@@ -937,6 +938,117 @@ mod tests {
                 "mcp.rs missing tool '{tool}'"
             );
         }
+    }
+
+    #[test]
+    fn github_community_automerge_and_release_governance_are_complete() {
+        let root = workspace_root();
+
+        for rel in [
+            "LICENSE",
+            "LICENSE-APACHE",
+            "CODE_OF_CONDUCT.md",
+            "CONTRIBUTING.md",
+            "SECURITY.md",
+            ".github/SUPPORT.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            ".github/ISSUE_TEMPLATE/bug_report.md",
+            ".github/ISSUE_TEMPLATE/feature_request.md",
+            ".github/ISSUE_TEMPLATE/config.yml",
+            ".github/release.yml",
+            "docs/templates/RELEASE_NOTES_TEMPLATE.md",
+            "infra/github/repo-settings.json",
+            "infra/github/labels.json",
+            "infra/github/automerge-policy.json",
+            ".github/workflows/pr-automerge.yml",
+            ".github/workflows/repo-bootstrap.yml",
+            "scripts/bootstrap-github-repo.sh",
+        ] {
+            let p = root.join(rel);
+            assert!(
+                p.is_file(),
+                "missing required community/governance file: {rel}"
+            );
+            let len = fs::metadata(&p).expect("stat file").len();
+            assert!(len > 50, "required file is unexpectedly empty: {rel}");
+        }
+
+        let license = fs::read_to_string(root.join("LICENSE")).expect("read LICENSE");
+        assert!(
+            license.starts_with("MIT License"),
+            "LICENSE must start with 'MIT License' so GitHub detects SPDX MIT"
+        );
+        let coc = fs::read_to_string(root.join("CODE_OF_CONDUCT.md")).expect("read CoC");
+        assert!(
+            coc.contains("Contributor Covenant"),
+            "CODE_OF_CONDUCT.md must follow Contributor Covenant 2.1"
+        );
+
+        let settings: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("infra/github/repo-settings.json"))
+                .expect("read repo-settings.json"),
+        )
+        .expect("valid repo-settings.json");
+        assert_eq!(settings["is_template"], true);
+        assert_eq!(settings["allow_auto_merge"], true);
+        assert_eq!(settings["allow_squash_merge"], true);
+        assert_eq!(settings["allow_merge_commit"], false);
+        assert_eq!(settings["allow_rebase_merge"], false);
+        assert_eq!(settings["delete_branch_on_merge"], true);
+
+        let labels: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("infra/github/labels.json")).expect("read labels.json"),
+        )
+        .expect("valid labels.json");
+        let label_names: Vec<&str> = labels
+            .as_array()
+            .expect("labels array")
+            .iter()
+            .filter_map(|l| l["name"].as_str())
+            .collect();
+        for required in [
+            "auto-merge",
+            "do-not-merge",
+            "allow-guardrail-change",
+            "breaking-change",
+        ] {
+            assert!(
+                label_names.contains(&required),
+                "infra/github/labels.json missing '{required}'"
+            );
+        }
+
+        let policy: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("infra/github/automerge-policy.json"))
+                .expect("read automerge-policy.json"),
+        )
+        .expect("valid automerge-policy.json");
+        assert_eq!(policy["merge_method"], "squash");
+        assert_eq!(policy["allow_fork_prs"], false);
+        assert_eq!(policy["allow_draft_prs"], false);
+
+        let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+        assert!(
+            !ci.contains("rust-app-scaffold/"),
+            "ci.yml must not hardcode rust-app-scaffold/ image names"
+        );
+        let cleanup = fs::read_to_string(root.join(".github/workflows/ghcr-cleanup.yml"))
+            .expect("read ghcr-cleanup.yml");
+        assert!(
+            !cleanup.contains("rust-app-scaffold/"),
+            "ghcr-cleanup.yml must not hardcode rust-app-scaffold/ image names"
+        );
+
+        let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
+            .expect("read release.yml");
+        assert!(
+            release.contains("release:")
+                && release.contains("types: [published]")
+                && release.contains("RELEASE_NOTES_TEMPLATE.md")
+                && release.contains("OCI_SOURCE=https://github.com/")
+                && release.contains("ubuntu-24.04-arm"),
+            "release.yml must trigger on tag+release, enforce template notes, set dynamic OCI_SOURCE, and build native arm64"
+        );
     }
 
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {

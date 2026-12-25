@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -16,9 +18,13 @@ permissions:
   id-token: write
   attestations: write
 
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   verify:
-    name: Verify Release Gates & Package Contracts
+    name: Verify Release Gates, Notes & Package Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -26,17 +32,43 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
 
-      - name: Resolve release tag
+      - name: Resolve release tag & enforce release notes template
         id: meta
+        env:
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
+            echo "[RELEASE ERROR] Invalid SemVer tag '${TAG}' (expected vX.Y.Z)." >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           if [[ "${TAG}" == *-* ]]; then
             echo "is_prerelease=true" >> "${GITHUB_OUTPUT}"
           else
             echo "is_prerelease=false" >> "${GITHUB_OUTPUT}"
           fi
+          for f in ".github/release.yml" "docs/templates/RELEASE_NOTES_TEMPLATE.md" "CHANGELOG.md"; do
+            if [[ ! -s "${f}" ]]; then
+              echo "[RELEASE ERROR] Missing required release template/changelog: ${f}" >&2
+              exit 1
+            fi
+          done
+          VER="${TAG#v}"
+          python3 - "${VER}" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          section = m.group(1).strip() if m else ""
+          if not section or "- " not in section:
+              raise SystemExit(
+                  f"[RELEASE ERROR] CHANGELOG.md must contain detailed release bullets under '## [{ver}]'."
+              )
+          print(f"[RELEASE OK] Verified CHANGELOG.md section for [{ver}] ({len(section)} chars).")
+          PY
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -190,6 +222,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -211,6 +245,7 @@ jobs:
           provenance: mode=max
           build-args: |
             BIN_NAME=${{ matrix.bin_name }}
+            OCI_SOURCE=https://github.com/${{ github.repository }}
           outputs: type=image,name=ghcr.io/${{ github.repository }}/${{ matrix.name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=release-${{ matrix.name }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}-${{ matrix.arch }}
@@ -247,6 +282,8 @@ jobs:
           - tools
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -297,7 +334,15 @@ jobs:
           FIRST_TAG="$(head -n 1 <<< "${TAGS_LIST}" | tr -d '[:space:]')"
           MANIFEST_DIGEST="$(docker buildx imagetools inspect "${FIRST_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"[:space:]')"
           echo "digest=${MANIFEST_DIGEST}" >> "${GITHUB_OUTPUT}"
+          mkdir -p manifest-out
+          printf '%s' "${MANIFEST_DIGEST}" > "manifest-out/${{ matrix.name }}.txt"
           echo "Created multi-arch manifest ${FIRST_TAG} (${MANIFEST_DIGEST})"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest-digest-${{ matrix.name }}
+          path: manifest-out/${{ matrix.name }}.txt
+          retention-days: 1
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -316,41 +361,104 @@ jobs:
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
   github-release:
-    name: Create GitHub Release
+    name: Create or Update Templated GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [verify, merge-and-sign]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
 
       - uses: actions/download-artifact@v4
         with:
           name: release-contracts
           path: dist-release/
 
-      - name: Extract changelog notes & create release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: manifest-digest-*
+          merge-multiple: true
+          path: manifest-digests/
+
+      - name: Render templated release notes, publish release & verify
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           TAG: ${{ needs.verify.outputs.tag }}
           IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
         run: |
           VER="${TAG#v}"
+          SHA="$(git rev-parse --short=12 HEAD)"
+          DATE="$(date -u +%Y-%m-%d)"
+          GEN_JSON="$(mktemp)"
           NOTES_FILE="$(mktemp)"
-          awk -v v="${VER}" '
-            $0 ~ "^## \\[" v "\\]" { capture=1; next }
-            capture && $0 ~ "^## \\[" { exit }
-            capture { print }
-          ' CHANGELOG.md > "${NOTES_FILE}"
-          if [[ ! -s "${NOTES_FILE}" ]]; then
-            echo "Release ${TAG} — multi-arch GHCR images published with SBOM, provenance, and Cosign signatures." > "${NOTES_FILE}"
-          fi
-          FLAGS=(--title "${TAG}" --notes-file "${NOTES_FILE}")
-          if [[ "${IS_PRE}" == "true" ]]; then
-            FLAGS+=(--prerelease)
-          fi
+          gh api -X POST "repos/${REPO}/releases/generate-notes" \
+            -f tag_name="${TAG}" > "${GEN_JSON}" || echo '{"body":"See CHANGELOG.md above."}' > "${GEN_JSON}"
+
+          python3 - "${REPO}" "${TAG}" "${VER}" "${SHA}" "${DATE}" "${GEN_JSON}" "${NOTES_FILE}" <<'PY'
+          import json, pathlib, re, sys
+          repo, tag, ver, sha, date, gen_path, out_path = sys.argv[1:]
+          parts = ver.split("-")[0].split(".")
+          major_minor = f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else ver
+
+          cl = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", cl, re.S | re.M)
+          changelog_notes = m.group(1).strip() if m else ""
+          if not changelog_notes:
+              raise SystemExit(f"[RELEASE ERROR] Empty CHANGELOG.md section for {ver}")
+
+          gen_body = json.load(open(gen_path, encoding="utf-8")).get("body", "").strip()
+          if not gen_body:
+              gen_body = "See detailed changelog above."
+
+          pkgs = [
+              "api-gateway", "event-worker", "ml-service", "migrator",
+              "factory-control", "ui", "db", "tools",
+          ]
+          rows = []
+          for pkg in pkgs:
+              dfile = pathlib.Path("manifest-digests") / f"{pkg}.txt"
+              digest = dfile.read_text(encoding="utf-8").strip() if dfile.exists() else "missing"
+              rows.append(f"| `{pkg}` | `ghcr.io/{repo}/{pkg}:{tag}` | `{digest}` |")
+          table = "\n".join(rows)
+
+          tmpl = pathlib.Path("docs/templates/RELEASE_NOTES_TEMPLATE.md").read_text(encoding="utf-8")
+          rendered = (
+              tmpl.replace("{{TAG}}", tag)
+              .replace("{{VERSION}}", ver)
+              .replace("{{MAJOR_MINOR}}", major_minor)
+              .replace("{{SHA}}", sha)
+              .replace("{{DATE}}", date)
+              .replace("{{REPO}}", repo)
+              .replace("{{CHANGELOG_NOTES}}", changelog_notes)
+              .replace("{{GENERATED_NOTES}}", gen_body)
+              .replace("{{GHCR_DIGEST_TABLE}}", table)
+          )
+          pathlib.Path(out_path).write_text(rendered, encoding="utf-8")
+          PY
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}" --draft=false
             gh release upload "${TAG}" dist-release/* --clobber
           else
+            FLAGS=(--title "${TAG}" --notes-file "${NOTES_FILE}")
+            if [[ "${IS_PRE}" == "true" ]]; then
+              FLAGS+=(--prerelease)
+            fi
             gh release create "${TAG}" dist-release/* "${FLAGS[@]}"
           fi
-          rm -f "${NOTES_FILE}"
+
+          # Post-release verification gate
+          REL_BODY="$(gh release view "${TAG}" --json body --jq '.body')"
+          if [[ "${#REL_BODY}" -lt 400 ]] || ! grep -q "Multi-Arch Container Packages" <<< "${REL_BODY}"; then
+            echo "[RELEASE ERROR] Published release notes failed template completeness check." >&2
+            exit 1
+          fi
+          ASSET_COUNT="$(gh release view "${TAG}" --json assets --jq '.assets | length')"
+          if [[ "${ASSET_COUNT}" -lt 3 ]]; then
+            echo "[RELEASE ERROR] Expected >= 3 release assets, found ${ASSET_COUNT}." >&2
+            exit 1
+          fi
+          echo "[RELEASE OK] Verified ${TAG} release notes (${#REL_BODY} chars) and ${ASSET_COUNT} assets."
+          rm -f "${GEN_JSON}" "${NOTES_FILE}"

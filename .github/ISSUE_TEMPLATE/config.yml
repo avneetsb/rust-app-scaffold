@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Wiki
+    url: https://github.com/avneetsb/rust-app-scaffold/wiki
+    about: Browse setup guides, architecture diagrams, Factory Studio, and release docs.
+  - name: Community Support Guide
+    url: https://github.com/avneetsb/rust-app-scaffold/blob/main/.github/SUPPORT.md
+    about: Troubleshooting steps, health checks (`make doctor`), and discussion channels.
+  - name: Security Vulnerability Reporting
+    url: https://github.com/avneetsb/rust-app-scaffold/security/advisories/new
+    about: Report security vulnerabilities privately — never open public security issues.
