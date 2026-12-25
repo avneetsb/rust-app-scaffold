@@ -1,6 +1,13 @@
 :8080 {
 	root * /srv
 	encode gzip zstd
+
+	@immutable path /assets/*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+	@shell path / /index.html /sw.js /manifest.webmanifest
+	header @shell Cache-Control "no-cache"
+
 	try_files {path} /index.html
 	file_server
 }

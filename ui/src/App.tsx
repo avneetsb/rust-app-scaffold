@@ -1,28 +1,29 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Box,
   Brain,
+  Clock,
   Database,
-  Download,
   FileCode2,
-  History,
+  HardDrive,
   Lock,
   LogOut,
   Moon,
   Palette,
-  Plus,
   RefreshCw,
-  RotateCcw,
   // DEMO_BEGIN
   Sparkles,
   // DEMO_END
   Sun,
-  Trash2,
   Wand2,
+  X,
 } from "lucide-react";
 import { DesignSystemView } from "@/components/DesignSystemView";
 import { FactoryStudioView } from "@/components/FactoryStudioView";
+import { ItemsView } from "@/components/ItemsView";
+import { JobsView } from "@/components/JobsView";
+import { StorageView } from "@/components/StorageView";
 // DEMO_BEGIN
 import { ScaffoldDemoView } from "@/components/ScaffoldDemoView";
 // DEMO_END
@@ -33,6 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -42,15 +44,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  api,
-  type AuditEntryDto,
-  type EmbedResponse,
-  type HealthStatus,
-  type ItemDto,
-  type PlatformMeta,
-  type TrashRecordDto,
-} from "@/lib/api";
+import { api, type EmbedResponse, type HealthStatus, type PlatformMeta } from "@/lib/api";
 
 export function App() {
   const [dark, setDark] = useState<boolean>(() => {
@@ -62,26 +56,20 @@ export function App() {
   });
   const [authedUser, setAuthedUser] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [loginUser, setLoginUser] = useState("");
   const [loginPass, setLoginPass] = useState("");
   const [meta, setMeta] = useState<PlatformMeta | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [items, setItems] = useState<ItemDto[]>([]);
   const [totalItems, setTotalItems] = useState(0);
-  const [auditLogs, setAuditLogs] = useState<AuditEntryDto[]>([]);
-  const [trashRecords, setTrashRecords] = useState<TrashRecordDto[]>([]);
-  const [exportNote, setExportNote] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
   const [models, setModels] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
   );
-
-  // Items form
-  const [itemName, setItemName] = useState("");
-  const [itemDesc, setItemDesc] = useState("");
-  const [search, setSearch] = useState("");
 
   // ML state
   const [mlTextA, setMlTextA] = useState("rust docker vector database");
@@ -92,6 +80,16 @@ export function App() {
   // API & metrics preview
   const [openApiPreview, setOpenApiPreview] = useState<string>("");
   const [metricsPreview, setMetricsPreview] = useState<string>("");
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -121,13 +119,10 @@ export function App() {
     }
 
     try {
-      const [mRes, hRes, listRes, modRes, auditRes, trashRes] = await Promise.allSettled([
+      const [mRes, hRes, modRes] = await Promise.allSettled([
         api.meta(),
         api.readyz(),
-        api.listItems(1, 50),
         api.listModels(),
-        api.listAudit(25),
-        api.listTrash(25),
       ]);
       const warnings: string[] = [];
       if (mRes.status === "fulfilled") {
@@ -141,26 +136,15 @@ export function App() {
       } else {
         warnings.push("readiness checks");
       }
-      if (listRes.status === "fulfilled") {
-        setItems(listRes.value.items);
-        setTotalItems(listRes.value.total);
-      } else {
-        warnings.push("items");
-      }
       if (modRes.status === "fulfilled") {
         setModels(modRes.value.models);
       } else {
         warnings.push("ml-service");
       }
-      if (auditRes.status === "fulfilled") {
-        setAuditLogs(auditRes.value);
-      }
-      if (trashRes.status === "fulfilled") {
-        setTrashRecords(trashRes.value);
-      }
       if (warnings.length > 0) {
         setError(`Degraded services (still signed in): ${warnings.join(", ")}`);
       }
+      setReloadToken((n) => n + 1);
     } finally {
       setLoading(false);
     }
@@ -169,6 +153,7 @@ export function App() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSigningIn(true);
     try {
       const res = await api.login(loginUser, loginPass);
       setAuthedUser(res.subject);
@@ -176,6 +161,8 @@ export function App() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid credentials");
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -199,66 +186,6 @@ export function App() {
     };
   }, []);
 
-  const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (i) => i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q),
-    );
-  }, [items, search]);
-
-  const handleCreateItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      await api.createItem({ name: itemName, description: itemDesc });
-      setItemName("");
-      setItemDesc("");
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create item");
-    }
-  };
-
-  const handleExportItems = async (format: "csv" | "json" | "ndjson") => {
-    setError(null);
-    setExportNote(null);
-    try {
-      const { blob, filename, exportedRows } = await api.exportItems(format);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-      setExportNote(`Exported ${exportedRows} row(s) as ${filename}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to export items");
-    }
-  };
-
-  const handleRestoreTrash = async (id: string) => {
-    setError(null);
-    try {
-      await api.restoreTrash(id);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to restore trashed item");
-    }
-  };
-
-  const handleDeleteItem = async (id: string) => {
-    setError(null);
-    try {
-      await api.deleteItem(id);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete item");
-    }
-  };
-
   const handleRunMl = async () => {
     setError(null);
     try {
@@ -269,6 +196,7 @@ export function App() {
       setEmbedA(a);
       const sim = await api.similarity(a.embedding, b.embedding);
       setSimilarity(sim.cosine_similarity);
+      notify(`Computed similarity (${sim.cosine_similarity.toFixed(4)}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "ML flow failed");
     }
@@ -295,7 +223,28 @@ export function App() {
 
   const projectName = meta?.project_name ?? "rust-app-scaffold";
 
-  if (authChecked && !authedUser) {
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+        <Card className="w-full max-w-sm">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Box className="h-5 w-5" />
+              Checking session...
+            </CardTitle>
+            <CardDescription>Connecting securely to the platform gateway.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-9 w-full" />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!authedUser) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
         <Card className="w-full max-w-sm">
@@ -322,6 +271,7 @@ export function App() {
                   value={loginUser}
                   onChange={(e) => setLoginUser(e.target.value)}
                   placeholder="OWNER_USERNAME from .env"
+                  autoComplete="username"
                   required
                 />
               </div>
@@ -333,11 +283,12 @@ export function App() {
                   value={loginPass}
                   onChange={(e) => setLoginPass(e.target.value)}
                   placeholder="OWNER_PASSWORD from .env"
+                  autoComplete="current-password"
                   required
                 />
               </div>
-              <Button type="submit" className="w-full">
-                Sign In
+              <Button type="submit" disabled={signingIn} className="w-full">
+                {signingIn ? "Signing in..." : "Sign In"}
               </Button>
             </form>
           </CardContent>
@@ -359,7 +310,13 @@ export function App() {
             </Badge>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Refresh console data"
+              onClick={() => void refresh()}
+              disabled={loading}
+            >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               Refresh
             </Button>
@@ -371,12 +328,15 @@ export function App() {
             >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
-            {authedUser && (
-              <Button variant="ghost" size="sm" onClick={() => void handleLogout()}>
-                <LogOut className="h-3.5 w-3.5" />
-                {authedUser}
-              </Button>
-            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Sign out"
+              onClick={() => void handleLogout()}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              {authedUser}
+            </Button>
           </div>
         </div>
       </header>
@@ -389,6 +349,23 @@ export function App() {
               You are offline — showing cached UI shell; actions will resume once reconnected.
             </AlertDescription>
           </Alert>
+        )}
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300"
+          >
+            <span>{toast}</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
         )}
         {error && (
           <Alert variant="destructive">
@@ -404,6 +381,12 @@ export function App() {
             </TabsTrigger>
             <TabsTrigger value="items">
               <Database className="h-4 w-4" /> Items ({totalItems})
+            </TabsTrigger>
+            <TabsTrigger value="jobs">
+              <Clock className="h-4 w-4" /> Jobs
+            </TabsTrigger>
+            <TabsTrigger value="storage">
+              <HardDrive className="h-4 w-4" /> Storage
             </TabsTrigger>
             <TabsTrigger value="ml">
               <Brain className="h-4 w-4" /> ML Flows
@@ -439,7 +422,9 @@ export function App() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <p className="text-xs text-muted-foreground">{chk.detail ?? "Pooled & healthy"}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {chk.detail ?? "Pooled & healthy"}
+                    </p>
                   </CardContent>
                 </Card>
               ))}
@@ -450,7 +435,8 @@ export function App() {
                 <CardHeader>
                   <CardTitle>Dynamic Microservice Topology</CardTitle>
                   <CardDescription>
-                    Container names derive automatically from <code>PROJECT_NAME</code> &amp; service names.
+                    Container names derive automatically from <code>PROJECT_NAME</code> &amp;
+                    service names.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -481,7 +467,9 @@ export function App() {
               <Card>
                 <CardHeader>
                   <CardTitle>Registered ML Models</CardTitle>
-                  <CardDescription>Served by the isolated pure-Rust ML microservice.</CardDescription>
+                  <CardDescription>
+                    Served by the isolated pure-Rust ML microservice.
+                  </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2">
                   {models.map((m) => (
@@ -501,225 +489,21 @@ export function App() {
             </div>
           </TabsContent>
 
-          <TabsContent value="items" className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Create Item</CardTitle>
-                <CardDescription>
-                  Persists to PostgreSQL, warms Valkey cache, and emits a NATS JetStream event.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={(e) => void handleCreateItem(e)} className="grid gap-4 md:grid-cols-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="item-name">Name</Label>
-                    <Input
-                      id="item-name"
-                      required
-                      value={itemName}
-                      onChange={(e) => setItemName(e.target.value)}
-                      placeholder="edge-node-01"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="item-desc">Description</Label>
-                    <Input
-                      id="item-desc"
-                      value={itemDesc}
-                      onChange={(e) => setItemDesc(e.target.value)}
-                      placeholder="Telemetry ingestion node"
-                    />
-                  </div>
-                  <div className="flex items-end">
-                    <Button type="submit" className="w-full md:w-auto">
-                      <Plus className="h-4 w-4" /> Create Item
-                    </Button>
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
+          <TabsContent value="items">
+            <ItemsView
+              onTotalChange={setTotalItems}
+              onError={setError}
+              onNotify={notify}
+              reloadToken={reloadToken}
+            />
+          </TabsContent>
 
-            <Card>
-              <CardHeader>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <CardTitle>Items ({filteredItems.length})</CardTitle>
-                    <CardDescription>Backed by SeaORM repository + Valkey read-through cache.</CardDescription>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleExportItems("csv")}
-                    >
-                      <Download className="h-3.5 w-3.5" /> CSV
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleExportItems("json")}
-                    >
-                      <Download className="h-3.5 w-3.5" /> JSON
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleExportItems("ndjson")}
-                    >
-                      <Download className="h-3.5 w-3.5" /> NDJSON
-                    </Button>
-                    <Input
-                      className="max-w-xs"
-                      placeholder="Filter items..."
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                    />
-                  </div>
-                </div>
-                {exportNote && (
-                  <p className="mt-2 text-xs text-muted-foreground">{exportNote}</p>
-                )}
-              </CardHeader>
-              <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Name</TableHead>
-                      <TableHead>Description</TableHead>
-                      <TableHead>ID</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredItems.map((item) => (
-                      <TableRow key={item.id}>
-                        <TableCell className="font-medium">{item.name}</TableCell>
-                        <TableCell className="text-muted-foreground">{item.description}</TableCell>
-                        <TableCell className="font-mono text-xs">{item.id.slice(0, 8)}…</TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void handleDeleteItem(item.id)}
-                          >
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {filteredItems.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={4} className="text-center text-muted-foreground">
-                          No items yet. Create one above.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </CardContent>
-            </Card>
+          <TabsContent value="jobs">
+            <JobsView onError={setError} onNotify={notify} />
+          </TabsContent>
 
-            <div className="grid gap-6 lg:grid-cols-2">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Trash2 className="h-4 w-4" />
-                    Trash Bin ({trashRecords.filter((t) => !t.restored_at).length})
-                  </CardTitle>
-                  <CardDescription>
-                    30-day soft-delete snapshots with one-click restore.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Entity</TableHead>
-                        <TableHead>Deleted</TableHead>
-                        <TableHead className="text-right">Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {trashRecords.map((rec) => (
-                        <TableRow key={rec.id}>
-                          <TableCell className="font-mono text-xs">
-                            {rec.entity_type}:{rec.entity_id.slice(0, 8)}
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            {new Date(rec.deleted_at).toLocaleString()}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            {rec.restored_at ? (
-                              <Badge variant="secondary">Restored</Badge>
-                            ) : (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => void handleRestoreTrash(rec.id)}
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" /> Restore
-                              </Button>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {trashRecords.length === 0 && (
-                        <TableRow>
-                          <TableCell colSpan={3} className="text-center text-muted-foreground">
-                            Trash bin is empty.
-                          </TableCell>
-                        </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <History className="h-4 w-4" />
-                    Recent Audit Log ({auditLogs.length})
-                  </CardTitle>
-                  <CardDescription>
-                    Immutable log of item mutations and restores.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Action</TableHead>
-                        <TableHead>Entity</TableHead>
-                        <TableHead>Actor</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {auditLogs.map((entry) => (
-                        <TableRow key={entry.id}>
-                          <TableCell>
-                            <Badge variant="outline">{entry.action}</Badge>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs">
-                            {entry.entity_type}:{entry.entity_id.slice(0, 8)}
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            {entry.actor}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {auditLogs.length === 0 && (
-                        <TableRow>
-                          <TableCell colSpan={3} className="text-center text-muted-foreground">
-                            No audit entries recorded yet.
-                          </TableCell>
-                        </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
-            </div>
+          <TabsContent value="storage">
+            <StorageView onError={setError} onNotify={notify} />
           </TabsContent>
 
           <TabsContent value="ml" className="space-y-6">
@@ -788,14 +572,15 @@ export function App() {
                 )}
               </CardContent>
             </Card>
-
           </TabsContent>
 
           <TabsContent value="api" className="space-y-6">
             <Card>
               <CardHeader>
                 <CardTitle>OpenAPI 3.1 Contracts &amp; Prometheus Metrics</CardTitle>
-                <CardDescription>Inspect live machine-readable specs from the running microservices.</CardDescription>
+                <CardDescription>
+                  Inspect live machine-readable specs from the running microservices.
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="flex flex-wrap gap-2">
@@ -824,7 +609,6 @@ export function App() {
                 )}
               </CardContent>
             </Card>
-
           </TabsContent>
 
           <TabsContent value="design">

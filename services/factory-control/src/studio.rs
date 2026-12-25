@@ -260,7 +260,19 @@ pub fn draft_spec_deterministic(prompt: &str) -> String {
     let mut yaml = String::new();
     yaml.push_str("---\nversion: 1\n");
     yaml.push_str(&format!("entity: {entity}\n"));
-    let clean_desc = prompt.replace('\n', " ").replace('"', "'");
+    let clean_desc: String = prompt
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\' | '`' | '<' | '>' | '{' | '}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let short_desc: String = clean_desc.chars().take(120).collect();
     yaml.push_str(&format!("description: \"{short_desc}\"\n"));
     yaml.push_str("fields:\n");
@@ -307,6 +319,17 @@ pub struct SpecPreviewRequest {
     pub layers: Vec<String>,
 }
 
+/// Structured file preview row produced from a dry-run compilation.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SpecFilePreviewDto {
+    /// Workspace-relative file path (or raw description when unparsed).
+    pub path: String,
+    /// Action type (`write`, `anchor`, or `other`).
+    pub action: String,
+    /// Human-readable summary (e.g. byte count or anchor marker).
+    pub summary: String,
+}
+
 /// Result of validating and dry-run compiling a `FeatureSpec`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SpecPreviewResponse {
@@ -320,8 +343,38 @@ pub struct SpecPreviewResponse {
     pub warnings: Vec<String>,
     /// Planned generated file actions (`[DRY-RUN] write ...`).
     pub planned_files: Vec<String>,
+    /// Structured file preview cards for visual confirmation dialogs.
+    pub file_previews: Vec<SpecFilePreviewDto>,
     /// Validation or parse errors.
     pub errors: Vec<String>,
+}
+
+/// One plain-English diagnostic check row returned by `GET /api/v1/studio/doctor`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DoctorCheckDto {
+    /// Check identifier (e.g. `env_sync`, `openbao`, `backups`).
+    pub id: String,
+    /// Friendly label for non-technical operators.
+    pub label: String,
+    /// Status string: `ok`, `warn`, or `error`.
+    pub status: String,
+    /// Concise plain-English finding.
+    pub detail: String,
+    /// Suggested next action (if any).
+    pub action_hint: Option<String>,
+}
+
+/// Aggregated plain-English doctor and onboarding checklist for Factory Studio.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StudioDoctorDto {
+    /// `true` when zero checks are in `error` state.
+    pub healthy: bool,
+    /// Count of warning checks.
+    pub warning_count: usize,
+    /// Count of error checks.
+    pub error_count: usize,
+    /// Ordered checklist rows.
+    pub checks: Vec<DoctorCheckDto>,
 }
 
 fn default_true() -> bool {
@@ -439,9 +492,9 @@ pub struct IncidentsResponse {
 /// Request to trigger one safe self-healing action.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SelfHealRequest {
-    /// Supported actions: `recover_stale_jobs`, `cancel_job`, `test_notification`, `test_llm`.
+    /// Supported actions: `recover_stale_jobs`, `retry_job`, `cancel_job`, `test_notification`, `test_llm`.
     pub action: String,
-    /// Optional target ID (required for `cancel_job`).
+    /// Optional target ID (required for `cancel_job` and `retry_job`).
     #[serde(default)]
     pub target_id: Option<String>,
 }
@@ -551,6 +604,48 @@ pub fn discover_blueprints(workspace: &Path) -> Vec<BlueprintDto> {
     blueprints
 }
 
+fn parse_file_previews(workspace: &Path, lines: &[String]) -> Vec<SpecFilePreviewDto> {
+    let prefix = workspace.display().to_string();
+    let relativize = |raw: &str| -> String {
+        raw.strip_prefix(&prefix)
+            .map(|s| s.trim_start_matches('/'))
+            .unwrap_or(raw)
+            .to_string()
+    };
+    lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("[DRY-RUN] write ") {
+                let (path_raw, size_info) = rest
+                    .split_once(" (")
+                    .map_or((rest, "create/update file".to_string()), |(p, sz)| {
+                        (p, sz.trim_end_matches(')').to_string())
+                    });
+                SpecFilePreviewDto {
+                    path: relativize(path_raw.trim()),
+                    action: "write".to_string(),
+                    summary: size_info,
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("[DRY-RUN] anchor ")
+                && let Some((marker, path_raw)) = rest.split_once(" in ")
+            {
+                SpecFilePreviewDto {
+                    path: relativize(path_raw.trim()),
+                    action: "anchor".to_string(),
+                    summary: format!("patch anchor {}", marker.trim()),
+                }
+            } else {
+                SpecFilePreviewDto {
+                    path: relativize(trimmed),
+                    action: "other".to_string(),
+                    summary: trimmed.to_string(),
+                }
+            }
+        })
+        .collect()
+}
+
 /// Validate a YAML `FeatureSpec` and run a dry-run compilation preview.
 #[must_use]
 pub fn preview_spec_yaml(workspace: &Path, req: &SpecPreviewRequest) -> SpecPreviewResponse {
@@ -563,6 +658,7 @@ pub fn preview_spec_yaml(workspace: &Path, req: &SpecPreviewRequest) -> SpecPrev
                 table: None,
                 warnings: Vec::new(),
                 planned_files: Vec::new(),
+                file_previews: Vec::new(),
                 errors: vec![err.to_string()],
             };
         }
@@ -576,6 +672,7 @@ pub fn preview_spec_yaml(workspace: &Path, req: &SpecPreviewRequest) -> SpecPrev
                 table: spec.table,
                 warnings: Vec::new(),
                 planned_files: Vec::new(),
+                file_previews: Vec::new(),
                 errors: vec![err.to_string()],
             };
         }
@@ -585,22 +682,215 @@ pub fn preview_spec_yaml(workspace: &Path, req: &SpecPreviewRequest) -> SpecPrev
         only: layer_filter(&req.layers),
     };
     match compile_entity_spec(workspace, &spec, &opts) {
-        Ok(planned_files) => SpecPreviewResponse {
-            valid: true,
-            entity: Some(spec.entity),
-            table: spec.table,
-            warnings,
-            planned_files,
-            errors: Vec::new(),
-        },
+        Ok(planned_files) => {
+            let file_previews = parse_file_previews(workspace, &planned_files);
+            SpecPreviewResponse {
+                valid: true,
+                entity: Some(spec.entity),
+                table: spec.table,
+                warnings,
+                planned_files,
+                file_previews,
+                errors: Vec::new(),
+            }
+        }
         Err(err) => SpecPreviewResponse {
             valid: false,
             entity: Some(spec.entity),
             table: spec.table,
             warnings,
             planned_files: Vec::new(),
+            file_previews: Vec::new(),
             errors: vec![err.to_string()],
         },
+    }
+}
+
+fn parse_env_keys(content: &str) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cleaned = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+        if let Some((k, _)) = cleaned.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                keys.insert(key.to_string());
+            }
+        }
+    }
+    keys
+}
+
+/// Build a pure-Rust plain-English workspace & dependency doctor report without leaking secrets.
+#[must_use]
+pub fn build_studio_doctor(
+    workspace: &Path,
+    allow_write: bool,
+    deps: &[DependencyStatus],
+) -> StudioDoctorDto {
+    let mut checks = Vec::new();
+
+    // 1. Environment file presence & key-name sync count (values are never read/exposed).
+    let ex_path = workspace.join(".env.example");
+    let env_path = workspace.join(".env");
+    if !ex_path.exists() {
+        checks.push(DoctorCheckDto {
+            id: "env_sync".to_string(),
+            label: "Environment Template (.env.example)".to_string(),
+            status: "error".to_string(),
+            detail: ".env.example is missing from the workspace.".to_string(),
+            action_hint: Some("Restore .env.example from git.".to_string()),
+        });
+    } else if !env_path.exists() {
+        checks.push(DoctorCheckDto {
+            id: "env_sync".to_string(),
+            label: "Environment File (.env)".to_string(),
+            status: "warn".to_string(),
+            detail: "No local .env file found; using container defaults.".to_string(),
+            action_hint: Some("Run `make env-sync` to create .env safely.".to_string()),
+        });
+    } else {
+        let ex_keys = fs::read_to_string(&ex_path)
+            .map(|s| parse_env_keys(&s))
+            .unwrap_or_default();
+        let env_keys = fs::read_to_string(&env_path)
+            .map(|s| parse_env_keys(&s))
+            .unwrap_or_default();
+        let missing = ex_keys.difference(&env_keys).count();
+        if missing == 0 {
+            checks.push(DoctorCheckDto {
+                id: "env_sync".to_string(),
+                label: "Environment Sync (.env)".to_string(),
+                status: "ok".to_string(),
+                detail: "All active keys from .env.example are present.".to_string(),
+                action_hint: None,
+            });
+        } else {
+            checks.push(DoctorCheckDto {
+                id: "env_sync".to_string(),
+                label: "Environment Sync (.env)".to_string(),
+                status: "warn".to_string(),
+                detail: format!("{missing} key(s) from .env.example are missing in .env."),
+                action_hint: Some("Run `cargo factory env-sync` (non-destructive).".to_string()),
+            });
+        }
+    }
+
+    // 2. Core runtime dependencies.
+    for d in deps {
+        checks.push(DoctorCheckDto {
+            id: format!("dep_{}", d.name),
+            label: format!("Service: {}", d.name),
+            status: if d.ok { "ok" } else { "error" }.to_string(),
+            detail: if d.ok {
+                "Responding normally.".to_string()
+            } else {
+                d.detail
+                    .clone()
+                    .unwrap_or_else(|| "Unreachable.".to_string())
+            },
+            action_hint: if d.ok {
+                None
+            } else {
+                Some("Inspect container logs via `make logs`.".to_string())
+            },
+        });
+    }
+
+    // 3. Specs & blueprints.
+    let bp_count = discover_blueprints(workspace).len();
+    let schema_ok = workspace.join("specs/schema.json").is_file();
+    checks.push(DoctorCheckDto {
+        id: "blueprints".to_string(),
+        label: "Spec Schema & Blueprints".to_string(),
+        status: if schema_ok && bp_count > 0 {
+            "ok"
+        } else {
+            "warn"
+        }
+        .to_string(),
+        detail: if schema_ok {
+            format!("schema.json ready with {bp_count} starter blueprint(s).")
+        } else {
+            "specs/schema.json is missing.".to_string()
+        },
+        action_hint: if schema_ok {
+            None
+        } else {
+            Some("Restore specs/schema.json before generating features.".to_string())
+        },
+    });
+
+    // 4. OpenAPI & TypeScript contracts.
+    let oa_ok = workspace
+        .join("contracts/openapi/api-gateway.json")
+        .is_file();
+    let ts_ok = workspace
+        .join("ui/src/generated/api-gateway.d.ts")
+        .is_file();
+    checks.push(DoctorCheckDto {
+        id: "contracts".to_string(),
+        label: "OpenAPI & TypeScript Contracts".to_string(),
+        status: if oa_ok && ts_ok { "ok" } else { "warn" }.to_string(),
+        detail: if oa_ok && ts_ok {
+            "OpenAPI 3.1 JSON and generated TS client types are present.".to_string()
+        } else {
+            "Generated contracts are incomplete.".to_string()
+        },
+        action_hint: if oa_ok && ts_ok {
+            None
+        } else {
+            Some("Run `make contracts` to regenerate.".to_string())
+        },
+    });
+
+    // 5. Backups & Time Machine snapshots.
+    let tm = scan_timemachine(workspace);
+    let enc_count = tm.backups.iter().filter(|b| b.encrypted).count();
+    checks.push(DoctorCheckDto {
+        id: "backups".to_string(),
+        label: "Backups & Safety Snapshots".to_string(),
+        status: if tm.backups.is_empty() { "warn" } else { "ok" }.to_string(),
+        detail: format!(
+            "{} backup archive(s) ({enc_count} encrypted), {} snapshot tag(s), {} active worktree(s).",
+            tm.backups.len(),
+            tm.snapshot_tags.len(),
+            tm.transactions.len()
+        ),
+        action_hint: if tm.backups.is_empty() {
+            Some("Run `make backup` before major changes.".to_string())
+        } else {
+            None
+        },
+    });
+
+    // 6. Workspace write safety mode.
+    checks.push(DoctorCheckDto {
+        id: "write_mode".to_string(),
+        label: "Workspace Write Gate".to_string(),
+        status: if allow_write { "warn" } else { "ok" }.to_string(),
+        detail: if allow_write {
+            "FACTORY_ALLOW_WRITE=true — Studio can write generated files directly.".to_string()
+        } else {
+            "Read-only preview mode (safe default).".to_string()
+        },
+        action_hint: if allow_write {
+            Some("Keep `FACTORY_ALLOW_WRITE=false` in production.".to_string())
+        } else {
+            Some("Set `FACTORY_ALLOW_WRITE=true` in .env to apply specs from UI.".to_string())
+        },
+    });
+
+    let error_count = checks.iter().filter(|c| c.status == "error").count();
+    let warning_count = checks.iter().filter(|c| c.status == "warn").count();
+    StudioDoctorDto {
+        healthy: error_count == 0,
+        warning_count,
+        error_count,
+        checks,
     }
 }
 
@@ -792,6 +1082,7 @@ pub fn translate_incidents(deps: &[DependencyStatus], jobs: &[JobRecord]) -> Inc
         .filter(|j| j.status == JobStatus::Running)
         .count();
 
+    let now = chrono::Utc::now();
     for job in jobs.iter().filter(|j| j.status == JobStatus::Failed) {
         let reason = job.last_error.as_deref().unwrap_or("unknown error");
         incidents.push(IncidentDto {
@@ -801,6 +1092,22 @@ pub fn translate_incidents(deps: &[DependencyStatus], jobs: &[JobRecord]) -> Inc
             plain_explanation: format!(
                 "Last run failed after {}/{} attempts: {reason}.",
                 job.attempts, job.max_attempts
+            ),
+            suggested_action: Some("retry_job".to_string()),
+            target_id: Some(job.id.to_string()),
+        });
+    }
+    for job in jobs
+        .iter()
+        .filter(|j| j.status == JobStatus::Running && (now - j.updated_at).num_seconds() > 600)
+    {
+        incidents.push(IncidentDto {
+            component: job.kind.clone(),
+            severity: "warning".to_string(),
+            title: format!("Background job '{}' appears stuck", job.name),
+            plain_explanation: format!(
+                "Job has been marked running without progress updates for over 10 minutes (at {}%).",
+                job.progress_pct
             ),
             suggested_action: Some("recover_stale_jobs".to_string()),
             target_id: Some(job.id.to_string()),
@@ -867,6 +1174,12 @@ mod tests {
         assert!(good.valid);
         assert_eq!(good.entity.as_deref(), Some("expense"));
         assert!(!good.planned_files.is_empty());
+        assert_eq!(good.file_previews.len(), good.planned_files.len());
+        assert!(
+            good.file_previews
+                .iter()
+                .all(|fp| !fp.path.is_empty() && !fp.action.is_empty())
+        );
 
         let bad = preview_spec_yaml(
             &root,
@@ -962,6 +1275,43 @@ mod tests {
         assert!(!report.healthy);
         assert_eq!(report.failed_jobs, 1);
         assert_eq!(report.incidents.len(), 2);
+        assert!(
+            report
+                .incidents
+                .iter()
+                .any(|i| i.suggested_action.as_deref() == Some("retry_job"))
+        );
+    }
+
+    #[test]
+    fn build_studio_doctor_reports_workspace_and_deps_without_leaking_secrets() {
+        let root = repo_root();
+        let deps = vec![DependencyStatus {
+            name: "db".to_string(),
+            ok: true,
+            detail: None,
+        }];
+        let doc = build_studio_doctor(&root, false, &deps);
+        assert!(doc.healthy);
+        assert!(
+            doc.checks
+                .iter()
+                .any(|c| c.id == "dep_db" && c.status == "ok")
+        );
+        assert!(doc.checks.iter().any(|c| c.id == "blueprints"));
+        assert!(
+            doc.checks
+                .iter()
+                .any(|c| c.id == "write_mode" && c.status == "ok")
+        );
+    }
+
+    #[test]
+    fn draft_spec_deterministic_sanitizes_hostile_punctuation() {
+        let prompt = "Track invoices <script>{bad}`\\ with \"quotes\" and nightly reminder";
+        let yaml = draft_spec_deterministic(prompt);
+        let parsed = parse_spec_yaml(&yaml).expect("must parse cleanly");
+        validate_spec(&parsed).expect("must validate cleanly despite hostile punctuation");
     }
 
     #[test]

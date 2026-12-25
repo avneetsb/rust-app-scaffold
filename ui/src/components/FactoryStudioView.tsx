@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Bell,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Database,
   FileCode2,
@@ -9,10 +12,13 @@ import {
   HeartPulse,
   Layers,
   Play,
+  Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Stethoscope,
+  Trash2,
   Wand2,
   Wrench,
 } from "lucide-react";
@@ -20,8 +26,17 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   api,
@@ -33,31 +48,75 @@ import {
   type SpecApplyResponse,
   type SpecDraftResponse,
   type SpecPreviewResponse,
+  type StudioDoctorDto,
   type StudioStatus,
   type TimeMachineDto,
 } from "@/lib/api";
+import { formatBytes } from "@/lib/encoding";
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+const FIELD_TYPES = [
+  "string",
+  "text",
+  "i64",
+  "f64",
+  "bool",
+  "uuid",
+  "date",
+  "timestamp",
+  "json",
+  "enum",
+] as const;
+
+type FieldTypeOption = (typeof FIELD_TYPES)[number];
+
+interface BuilderField {
+  id: string;
+  name: string;
+  type: FieldTypeOption;
+  nullable: boolean;
+  indexed: boolean;
+  unique: boolean;
+  enumValues: string;
+}
+
+function makeField(
+  name: string,
+  type: FieldTypeOption,
+  overrides: Partial<BuilderField> = {},
+): BuilderField {
+  return {
+    id: `${name}-${Math.random().toString(36).slice(2, 8)}`,
+    name,
+    type,
+    nullable: false,
+    indexed: false,
+    unique: false,
+    enumValues: "",
+    ...overrides,
+  };
 }
 
 /**
- * Interactive **Factory Studio** view backed by the opt-in `factory-control` sidecar
- * (`--profile studio`, disabled in production). Gracefully falls back to offline spec
- * building and plain-English health status when `factory-control` is not running.
+ * Interactive Zero-CLI **Factory Studio** workbench backed by `factory-control`
+ * (`--profile studio`, disabled in production). Gracefully falls back offline when stopped.
  */
 export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
   const [featureName, setFeatureName] = useState("expense");
-  const [fields, setFields] = useState("title:string,amount_cents:i64,category:string");
+  const [builderFields, setBuilderFields] = useState<BuilderField[]>([
+    makeField("title", "string", { indexed: true }),
+    makeField("amount_cents", "i64"),
+    makeField("category", "string"),
+  ]);
   const [includeJob, setIncludeJob] = useState(true);
   const [includeSearch, setIncludeSearch] = useState(true);
+  const [includeWorkflow, setIncludeWorkflow] = useState(false);
+  const [showRawYaml, setShowRawYaml] = useState(false);
   const [copied, setCopied] = useState(false);
 
   // Live control plane state
   const [studioOnline, setStudioOnline] = useState<boolean | null>(null);
   const [studioStatus, setStudioStatus] = useState<StudioStatus | null>(null);
+  const [doctor, setDoctor] = useState<StudioDoctorDto | null>(null);
   const [blueprints, setBlueprints] = useState<BlueprintDto[]>([]);
   const [timeMachine, setTimeMachine] = useState<TimeMachineDto | null>(null);
   const [incidents, setIncidents] = useState<IncidentsResponse | null>(null);
@@ -69,6 +128,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
   const [draftPrompt, setDraftPrompt] = useState("");
   const [draftMeta, setDraftMeta] = useState<SpecDraftResponse | null>(null);
   const [preview, setPreview] = useState<SpecPreviewResponse | null>(null);
+  const [confirmApplyOpen, setConfirmApplyOpen] = useState(false);
   const [applyResult, setApplyResult] = useState<SpecApplyResponse | null>(null);
   const [healResult, setHealResult] = useState<SelfHealResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -85,45 +145,74 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
   );
 
   const generatedYaml = useMemo(() => {
-    const parsedFields = fields
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((pair) => {
-        const [nameRaw, typeRaw] = pair.split(":");
-        const name = (nameRaw ?? "title").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_") || "field";
-        const type = (typeRaw ?? "string").trim().toLowerCase();
-        return `  - name: ${name}\n    type: ${type}`;
-      });
+    const fieldLines = builderFields
+      .map((f) => {
+        const cleanName =
+          f.name
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_]+/g, "_") || "field";
+        const lines = [`  - name: ${cleanName}`, `    type: ${f.type}`];
+        if (f.nullable) lines.push("    nullable: true");
+        if (f.indexed) lines.push("    indexed: true");
+        if (f.unique) lines.push("    unique: true");
+        if (f.type === "enum") {
+          const vals = f.enumValues
+            .split(",")
+            .map((v) => v.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_"))
+            .filter(Boolean);
+          lines.push(`    values: [${(vals.length > 0 ? vals : ["open", "closed"]).join(", ")}]`);
+        }
+        return lines.join("\n");
+      })
+      .join("\n");
+
+    const workflowBlock = includeWorkflow
+      ? [
+          "workflow:",
+          "  initial: draft",
+          "  states: [draft, active, archived]",
+          "  transitions:",
+          "    - from: draft",
+          "      to: active",
+          "      action: activate",
+          "    - from: active",
+          "      to: archived",
+          "      action: archive",
+        ]
+      : [];
+
     const jobBlock = includeJob
       ? [
-          `jobs:`,
+          "jobs:",
           `  - name: nightly_${safeSlug}_summary`,
-          `    schedule: cron`,
-          `    cron_expr: "0 0 8 * * *"`,
+          "    schedule: cron",
+          '    cron_expr: "0 0 8 * * *"',
           `    description: Nightly summary for ${safeSlug}.`,
         ]
       : [];
+
     return [
-      `---`,
-      `version: 1`,
+      "---",
+      "version: 1",
       `entity: ${safeSlug}`,
       `description: Personal ${safeSlug} tracker.`,
-      `fields:`,
-      ...(parsedFields.length > 0 ? parsedFields : [`  - name: title\n    type: string`]),
+      "fields:",
+      fieldLines || "  - name: title\n    type: string",
       `searchable: ${includeSearch}`,
-      `embeddable: false`,
-      `api:`,
-      `  enabled: true`,
-      `  cached: true`,
-      `  publish_events: true`,
-      `  routes: [list, get, create, update, delete]`,
+      "embeddable: false",
+      ...workflowBlock,
+      "api:",
+      "  enabled: true",
+      "  cached: true",
+      "  publish_events: true",
+      "  routes: [list, get, create, update, delete]",
       ...jobBlock,
-      `ui:`,
-      `  enabled: true`,
+      "ui:",
+      "  enabled: true",
       `  title: ${safeSlug.charAt(0).toUpperCase()}${safeSlug.slice(1)}s`,
     ].join("\n");
-  }, [safeSlug, fields, includeJob, includeSearch]);
+  }, [safeSlug, builderFields, includeJob, includeSearch, includeWorkflow]);
 
   const cliSnippet = useMemo(
     () =>
@@ -143,12 +232,14 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
       setStudioStatus(status);
       setStudioOnline(true);
 
-      const [bpRes, tmRes, incRes, intRes] = await Promise.allSettled([
+      const [docRes, bpRes, tmRes, incRes, intRes] = await Promise.allSettled([
+        api.studioDoctor(),
         api.studioBlueprints(),
         api.studioTimeMachine(),
         api.studioIncidents(),
         api.studioIntegrations(),
       ]);
+      if (docRes.status === "fulfilled") setDoctor(docRes.value);
       if (bpRes.status === "fulfilled") {
         setBlueprints(bpRes.value);
         setSpecYaml((prev) => prev || bpRes.value[0]?.yaml || "");
@@ -159,6 +250,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     } catch {
       setStudioOnline(false);
       setStudioStatus(null);
+      setDoctor(null);
     } finally {
       setRefreshing(false);
     }
@@ -170,6 +262,18 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
 
   const activeYaml = specYaml || generatedYaml;
   const degraded = (health?.checks ?? []).filter((c) => !c.ok);
+
+  const updateField = (id: string, patch: Partial<BuilderField>) => {
+    setBuilderFields((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  };
+
+  const addField = () => {
+    setBuilderFields((prev) => [...prev, makeField(`field_${prev.length + 1}`, "string")]);
+  };
+
+  const removeField = (id: string) => {
+    setBuilderFields((prev) => (prev.length > 1 ? prev.filter((f) => f.id !== id) : prev));
+  };
 
   const handleCopyCli = async () => {
     await navigator.clipboard.writeText(cliSnippet);
@@ -190,6 +294,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
       const drafted = await api.studioDraftSpec(draftPrompt.trim());
       setDraftMeta(drafted);
       setSpecYaml(drafted.yaml);
+      setShowRawYaml(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Draft spec failed");
     } finally {
@@ -197,12 +302,12 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     }
   };
 
-  const handlePreview = async () => {
+  const handlePreview = async (yamlOverride?: string) => {
     setBusy(true);
     setActionError(null);
     setApplyResult(null);
     try {
-      setPreview(await api.studioPreviewSpec(activeYaml));
+      setPreview(await api.studioPreviewSpec(yamlOverride ?? activeYaml));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Preview failed");
     } finally {
@@ -210,7 +315,15 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     }
   };
 
+  const handleRequestApply = async () => {
+    if (!preview || !preview.valid) {
+      await handlePreview();
+    }
+    setConfirmApplyOpen(true);
+  };
+
   const handleApply = async () => {
+    setConfirmApplyOpen(false);
     setBusy(true);
     setActionError(null);
     try {
@@ -224,11 +337,11 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     }
   };
 
-  const handleSelfHeal = async (action: string, targetId?: string) => {
+  const handleSelfHeal = async (action: string, targetId?: string | null) => {
     setBusy(true);
     setActionError(null);
     try {
-      setHealResult(await api.studioSelfHeal(action, targetId));
+      setHealResult(await api.studioSelfHeal(action, targetId ?? undefined));
       await loadStudio();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Self-heal action failed");
@@ -254,7 +367,13 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
             </Badge>
           )}
         </div>
-        <Button size="sm" variant="outline" onClick={() => void loadStudio()} disabled={refreshing}>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-label="Refresh Studio"
+          onClick={() => void loadStudio()}
+          disabled={refreshing}
+        >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
           Refresh Studio
         </Button>
@@ -265,8 +384,8 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
           <AlertTitle>Control Plane Offline</AlertTitle>
           <AlertDescription>
             Start the opt-in localhost-only sidecar with <code>make up-studio</code> to enable live
-            Blueprint Preview, Time Machine, Self-Heal actions, and Integrations status. It is
-            automatically excluded from production.
+            Doctor checks, Blueprint Preview, Time Machine, Self-Heal actions, and Integrations
+            status. It is automatically excluded from production.
           </AlertDescription>
         </Alert>
       )}
@@ -278,7 +397,64 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
         </Alert>
       )}
 
-      {/* 1. Plain-English Health & Self-Heal Center */}
+      {/* 1. Plain-English Doctor & Onboarding Checklist */}
+      {doctor && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Stethoscope className="h-5 w-5" />
+                  Plain-English Doctor Checklist
+                </CardTitle>
+                <CardDescription>
+                  Automated readiness checks across config sync, services, contracts, and backups.
+                </CardDescription>
+              </div>
+              <Badge
+                variant={
+                  doctor.error_count > 0
+                    ? "destructive"
+                    : doctor.warning_count > 0
+                      ? "warning"
+                      : "success"
+                }
+              >
+                {doctor.error_count > 0
+                  ? `${doctor.error_count} error(s)`
+                  : doctor.warning_count > 0
+                    ? `${doctor.warning_count} tip(s)`
+                    : "All Green"}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="grid gap-2 md:grid-cols-2">
+            {doctor.checks.map((chk) => (
+              <div
+                key={chk.id}
+                className="flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-medium">{chk.label}</p>
+                  <p className="text-muted-foreground">{chk.detail}</p>
+                  {chk.action_hint && (
+                    <p className="font-mono text-[11px] text-primary">{chk.action_hint}</p>
+                  )}
+                </div>
+                {chk.status === "ok" ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                ) : chk.status === "warn" ? (
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                ) : (
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-destructive" />
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 2. Plain-English Health & One-Click Self-Heal Center */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -309,11 +485,28 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                   key={`${inc.component}-${idx}`}
                   variant={inc.severity === "critical" ? "destructive" : "default"}
                 >
-                  <AlertTitle className="flex items-center gap-2">
-                    <ShieldAlert className="h-4 w-4" />
-                    {inc.title}
-                  </AlertTitle>
-                  <AlertDescription>{inc.plain_explanation}</AlertDescription>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <AlertTitle className="flex items-center gap-2">
+                        <ShieldAlert className="h-4 w-4" />
+                        {inc.title}
+                      </AlertTitle>
+                      <AlertDescription>{inc.plain_explanation}</AlertDescription>
+                    </div>
+                    {studioOnline && inc.suggested_action && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleSelfHeal(inc.suggested_action ?? "", inc.target_id)
+                        }
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        {inc.suggested_action === "retry_job" ? "Retry Job" : "Fix Now"}
+                      </Button>
+                    )}
+                  </div>
                 </Alert>
               ))}
               {!incidents && degraded.length > 0 && (
@@ -369,7 +562,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
         </CardContent>
       </Card>
 
-      {/* 2. Blueprint Gallery */}
+      {/* 3. Blueprint Gallery */}
       {blueprints.length > 0 && (
         <Card>
           <CardHeader>
@@ -378,7 +571,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
               Blueprint Gallery
             </CardTitle>
             <CardDescription>
-              Click any starter blueprint to load its full-stack YAML specification into the wizard.
+              Click any starter blueprint to load its full-stack specification into the previewer.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-2">
@@ -388,6 +581,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                 type="button"
                 onClick={() => {
                   setSpecYaml(bp.yaml);
+                  setShowRawYaml(true);
                   setPreview(null);
                   setApplyResult(null);
                 }}
@@ -411,28 +605,31 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
         </Card>
       )}
 
-      {/* 3. Spec Wizard & Live Preview / Apply */}
+      {/* 4. Zero-CLI Visual Feature Builder & Live Preview / Apply */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-2">
                 <Wand2 className="h-5 w-5" />
-                Spec Wizard &amp; Live Blueprint Preview
+                Visual Feature Builder &amp; Live Preview
               </CardTitle>
               <CardDescription>
-                Generate a <code>FeatureSpec</code> YAML, validate &amp; preview every file before
-                writing, or copy the deterministic CLI commands.
+                Design a new entity visually (no YAML required), preview every generated file, and
+                confirm before writing to disk.
               </CardDescription>
             </div>
-            <Badge variant="secondary">Deterministic Compiler</Badge>
+            <Badge variant="secondary">Zero-CLI Compiler</Badge>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
           {studioOnline && (
             <div className="space-y-2 rounded-lg border bg-muted/40 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="studio-draft-prompt" className="flex items-center gap-1.5 font-medium">
+                <Label
+                  htmlFor="studio-draft-prompt"
+                  className="flex items-center gap-1.5 font-medium"
+                >
                   <Sparkles className="h-3.5 w-3.5" />
                   Plain-English AI Spec Drafter
                 </Label>
@@ -466,7 +663,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
 
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="studio-entity">Entity name (singular)</Label>
+              <Label htmlFor="studio-entity">Entity Name (singular snake_case)</Label>
               <Input
                 id="studio-entity"
                 value={featureName}
@@ -474,47 +671,154 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                 placeholder="expense"
               />
             </div>
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="flex items-center gap-2">
+                <Switch id="studio-job" checked={includeJob} onCheckedChange={setIncludeJob} />
+                <Label htmlFor="studio-job">Nightly job</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="studio-search"
+                  checked={includeSearch}
+                  onCheckedChange={setIncludeSearch}
+                />
+                <Label htmlFor="studio-search">Full-text search</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="studio-wf"
+                  checked={includeWorkflow}
+                  onCheckedChange={setIncludeWorkflow}
+                />
+                <Label htmlFor="studio-wf">Workflow states</Label>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-lg border p-3">
+            <div className="flex items-center justify-between">
+              <Label className="font-medium">Visual Field Builder</Label>
+              <Button size="sm" variant="outline" onClick={addField}>
+                <Plus className="h-3.5 w-3.5" /> Add Field
+              </Button>
+            </div>
+            <div className="space-y-2">
+              {builderFields.map((field) => (
+                <div
+                  key={field.id}
+                  className="grid gap-2 rounded border bg-muted/20 p-2 md:grid-cols-12 md:items-center"
+                >
+                  <div className="md:col-span-3">
+                    <Input
+                      aria-label="Field name"
+                      value={field.name}
+                      onChange={(e) => updateField(field.id, { name: e.target.value })}
+                      placeholder="field_name"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <Select
+                      aria-label={`Field type for ${field.name}`}
+                      value={field.type}
+                      onChange={(e) =>
+                        updateField(field.id, { type: e.target.value as FieldTypeOption })
+                      }
+                    >
+                      {FIELD_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs md:col-span-4">
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={field.nullable}
+                        onChange={(e) => updateField(field.id, { nullable: e.target.checked })}
+                      />
+                      nullable
+                    </label>
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={field.indexed}
+                        onChange={(e) => updateField(field.id, { indexed: e.target.checked })}
+                      />
+                      indexed
+                    </label>
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={field.unique}
+                        onChange={(e) => updateField(field.id, { unique: e.target.checked })}
+                      />
+                      unique
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 md:col-span-3">
+                    {field.type === "enum" && (
+                      <Input
+                        aria-label={`Enum values for ${field.name}`}
+                        value={field.enumValues}
+                        onChange={(e) => updateField(field.id, { enumValues: e.target.value })}
+                        placeholder="open,closed"
+                      />
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={builderFields.length <= 1}
+                      aria-label={`Remove field ${field.name}`}
+                      onClick={() => removeField(field.id)}
+                    >
+                      <Trash2 className="h-4 w-4 text-destructive" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setSpecYaml(generatedYaml);
+                  setPreview(null);
+                  if (studioOnline) {
+                    void handlePreview(generatedYaml);
+                  }
+                }}
+              >
+                Sync Visual Builder → Spec
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowRawYaml((s) => !s)}
+              >
+                {showRawYaml ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+                {showRawYaml ? "Hide Advanced YAML" : "Show Advanced YAML"}
+              </Button>
+            </div>
+          </div>
+
+          {showRawYaml && (
             <div className="space-y-1.5">
-              <Label htmlFor="studio-fields">Fields (name:type)</Label>
-              <Input
-                id="studio-fields"
-                value={fields}
-                onChange={(e) => setFields(e.target.value)}
-                placeholder="title:string,amount_cents:i64"
+              <Label htmlFor="studio-yaml">Advanced FeatureSpec YAML</Label>
+              <Textarea
+                id="studio-yaml"
+                value={activeYaml}
+                onChange={(e) => setSpecYaml(e.target.value)}
+                className="min-h-56 font-mono text-xs"
               />
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-6">
-            <div className="flex items-center gap-2">
-              <Switch id="studio-job" checked={includeJob} onCheckedChange={setIncludeJob} />
-              <Label htmlFor="studio-job">Include nightly job</Label>
-            </div>
-            <div className="flex items-center gap-2">
-              <Switch id="studio-search" checked={includeSearch} onCheckedChange={setIncludeSearch} />
-              <Label htmlFor="studio-search">Full-text search (tsvector)</Label>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setSpecYaml(generatedYaml);
-                setPreview(null);
-              }}
-            >
-              Load Form into YAML
-            </Button>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="studio-yaml">FeatureSpec YAML</Label>
-            <Textarea
-              id="studio-yaml"
-              value={activeYaml}
-              onChange={(e) => setSpecYaml(e.target.value)}
-              className="min-h-56 font-mono text-xs"
-            />
-          </div>
+          )}
 
           <div className="flex flex-wrap gap-2">
             {studioOnline && (
@@ -528,10 +832,10 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                   disabled={busy || !studioStatus?.allow_write}
                   title={
                     studioStatus?.allow_write
-                      ? "Compile spec into mounted workspace"
+                      ? "Preview and confirm before writing generated files"
                       : "Set FACTORY_ALLOW_WRITE=true in .env to enable workspace writes"
                   }
-                  onClick={() => void handleApply()}
+                  onClick={() => void handleRequestApply()}
                 >
                   <Play className="h-3.5 w-3.5" /> Apply to Workspace
                 </Button>
@@ -546,10 +850,10 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
             <Alert variant={preview.valid ? "success" : "destructive"}>
               <AlertTitle>
                 {preview.valid
-                  ? `Valid spec for '${preview.entity ?? ""}' (${preview.planned_files.length} planned actions)`
+                  ? `Valid spec for '${preview.entity ?? ""}' (${preview.file_previews.length} planned action(s))`
                   : "Spec validation failed"}
               </AlertTitle>
-              <AlertDescription>
+              <AlertDescription className="space-y-2">
                 {preview.errors.length > 0 && (
                   <ul className="list-disc pl-4">
                     {preview.errors.map((e, i) => (
@@ -557,10 +861,23 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                     ))}
                   </ul>
                 )}
-                {preview.planned_files.length > 0 && (
-                  <pre className="mt-2 max-h-48 overflow-auto rounded border bg-muted p-2 font-mono text-xs">
-                    {preview.planned_files.join("\n")}
-                  </pre>
+                {preview.file_previews.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {preview.file_previews.map((fp, idx) => (
+                      <div
+                        key={`${fp.path}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border bg-background/80 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Badge variant={fp.action === "write" ? "default" : "outline"}>
+                            {fp.action === "write" ? "CREATE" : "PATCH"}
+                          </Badge>
+                          <span className="font-mono">{fp.path}</span>
+                        </div>
+                        <span className="text-muted-foreground">{fp.summary}</span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </AlertDescription>
             </Alert>
@@ -578,7 +895,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
         </CardContent>
       </Card>
 
-      {/* 4. Time Machine & 5. Vault/Integrations */}
+      {/* 5. Time Machine & 6. Vault/Integrations */}
       {studioOnline && (
         <div className="grid gap-6 md:grid-cols-2">
           <Card>
@@ -733,6 +1050,39 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
           </Card>
         </div>
       )}
+
+      <Dialog open={confirmApplyOpen} onOpenChange={setConfirmApplyOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Workspace Generation</DialogTitle>
+            <DialogDescription>
+              This writes generated files and patches anchors inside the mounted workspace. Review
+              the planned actions before proceeding.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-60 space-y-1.5 overflow-auto py-2">
+            {(preview?.file_previews ?? []).map((fp, idx) => (
+              <div
+                key={`${fp.path}-${idx}`}
+                className="flex items-center justify-between gap-2 rounded border px-2 py-1 text-xs"
+              >
+                <span className="truncate font-mono">{fp.path}</span>
+                <Badge variant={fp.action === "write" ? "default" : "outline"}>
+                  {fp.action === "write" ? "CREATE" : "PATCH"}
+                </Badge>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmApplyOpen(false)}>
+              Cancel
+            </Button>
+            <Button disabled={!preview?.valid || busy} onClick={() => void handleApply()}>
+              Write Files to Workspace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
