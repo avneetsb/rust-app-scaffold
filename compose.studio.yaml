@@ -1,0 +1,53 @@
+# Opt-in localhost-only Factory Studio control plane (--profile studio).
+# Strictly disabled when APP_ENV=production. Never mounts the Docker daemon socket or host root.
+services:
+  factory-control:
+    profiles: ["studio"]
+    image: ${PROJECT_NAME:-rust-app-scaffold}/${FACTORY_CONTROL_NAME:-factory-control}:local
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-${FACTORY_CONTROL_NAME:-factory-control}
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.rust
+      args:
+        BIN_NAME: factory-control
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${STUDIO_PORT:-3099}:3099"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PROJECT_NAME: ${PROJECT_NAME:-rust-app-scaffold}
+      SERVICE_NAME: ${FACTORY_CONTROL_NAME:-factory-control}
+      APP_ENV: development
+      FACTORY_WORKSPACE_DIR: /workspace
+      FACTORY_ALLOW_WRITE: ${FACTORY_ALLOW_WRITE:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - .:/workspace
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      openbao:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3099/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - internal

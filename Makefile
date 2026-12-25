@@ -3,7 +3,7 @@ COMPOSE := docker compose
 TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run --rm tools
 FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
-.PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev up-prod-tailnet up-prod-public down logs ps build \
+.PHONY: help bootstrap install-hooks init-project up up-obs up-llm up-dev up-studio up-prod-tailnet up-prod-public down logs ps build \
         fmt clippy test test-integration load-smoke deny check arch docs bench export-db backup restore restore-drill deploy-solo \
         env-sync verify doctor snapshot undo contracts refresh-context visual-qa \
         validate-spec generate mcp tx-status \
@@ -18,6 +18,7 @@ help:
 	@echo "  make up-obs           Start stack + Prometheus/Grafana/Tempo/Alertmanager (--profile obs)"
 	@echo "  make up-llm           Start stack + optional local Ollama LLM (--profile llm)"
 	@echo "  make up-dev           Start stack with localhost inspection ports overlay"
+	@echo "  make up-studio        Start opt-in localhost Factory Studio control plane (--profile studio)"
 	@echo "  make up-prod-tailnet  Start hardened prod stack with private Tailscale HTTPS (--profile tailnet)"
 	@echo "  make up-prod-public   Start hardened prod stack with public Let's Encrypt TLS (--profile public)"
 	@echo "  make down             Stop stack (keeps persistent volumes)"
@@ -82,6 +83,9 @@ up-llm:
 
 up-dev:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up -d --build
+
+up-studio:
+	$(COMPOSE) -f compose.yaml -f compose.studio.yaml --profile studio up -d --build
 
 up-prod-tailnet:
 	$(COMPOSE) -f compose.yaml -f compose.prod.yaml --profile tailnet up -d --build

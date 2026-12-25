@@ -1,0 +1,43 @@
+---
+version: 1
+entity: habit
+table: habits
+description: Personal habit tracker with streak counts and daily reminder job.
+fields:
+  - name: title
+    type: string
+    max_len: 160
+    indexed: true
+  - name: cadence
+    type: enum
+    values: [daily, weekdays, weekly]
+    indexed: true
+  - name: target_count
+    type: i64
+    default: "1"
+  - name: streak_days
+    type: i64
+    default: "0"
+  - name: active
+    type: bool
+    default: "true"
+  - name: notes
+    type: text
+    nullable: true
+searchable: true
+embeddable: false
+api:
+  enabled: true
+  cached: true
+  publish_events: true
+  routes: [list, get, create, update, delete]
+jobs:
+  - name: daily_habit_reminder
+    schedule: cron
+    cron_expr: "0 0 9 * * *"
+    description: Sends a daily reminder summary for active habits.
+ui:
+  enabled: true
+  title: Habits
+  icon: CheckSquare
+  columns: [title, cadence, streak_days, active]

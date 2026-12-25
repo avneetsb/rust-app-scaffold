@@ -164,7 +164,7 @@ impl HttpClientPool {
         if let Some(proxy_url) = config.egress_proxy_url.as_deref()
             && !proxy_url.trim().is_empty()
         {
-            let internal_hosts = "openbao,api-gateway,ml-service,scaffold-demo,event-worker,tempo,prometheus,alertmanager,ui,db,redis,nats,ollama,localhost,127.0.0.1";
+            let internal_hosts = "openbao,api-gateway,ml-service,scaffold-demo,event-worker,factory-control,tempo,prometheus,alertmanager,ui,db,redis,nats,ollama,localhost,127.0.0.1";
             let proxy = reqwest::Proxy::all(proxy_url)
                 .map_err(|e| AppError::Config(format!("invalid egress proxy url: {e}")))?
                 .no_proxy(reqwest::NoProxy::from_string(internal_hosts));

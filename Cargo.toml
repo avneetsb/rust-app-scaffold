@@ -26,6 +26,7 @@ members = [
     "services/ml-service",
     "services/migrator",
     "services/scaffold-demo",
+    "services/factory-control",
     # FACTORY_ANCHOR:workspace_members
 ]
 
@@ -137,6 +138,7 @@ app-storage = { path = "crates/app-storage" }
 app-notify = { path = "crates/app-notify" }
 app-llm = { path = "crates/app-llm" }
 app-resilience = { path = "crates/app-resilience" }
+xtask = { path = "crates/xtask" }
 
 [profile.release]
 lto = "thin"

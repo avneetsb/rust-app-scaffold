@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Added (Phase 3 — Interactive Factory Studio & Self-Healing Control Plane)
+- **Shared Compiler Library (`crates/xtask/src/lib.rs`):** Exported `anchors`, `compiler`, and `spec` (with `parse_spec_yaml`) so CLI and control plane share one deterministic engine.
+- **`services/factory-control` (`--profile studio`):** Added opt-in localhost-only (`127.0.0.1:3099`) authenticated OpenAPI 3.1 control plane (strictly refused when `APP_ENV=production`, zero `docker.sock`) providing status, Blueprint Gallery, spec dry-run preview/apply (`FACTORY_ALLOW_WRITE` gated), pure-Rust Time Machine scanner, plain-English incidents, safe self-heal actions (`recover_stale_jobs`, `cancel_job`, `test_notification`, `test_llm`), and redacted integrations overview.
+- **Blueprints & Interactive UI:** Added `specs/examples/habit.yaml` and `specs/examples/inventory.yaml`, generated `contracts/openapi/factory-control.json` + `ui/src/generated/factory-control.d.ts`, wired typed `api.studio*` helpers in `ui/src/lib/api.ts`, and upgraded `FactoryStudioView.tsx` with graceful offline fallback.
+- **Infra, CI, `arch-tests` & Docs:** Added `compose.studio.yaml`, dev-only `/studio-api/*` Caddy route, Prometheus scrape target, `make up-studio`, CI matrix/validate/yamllint entries, 2 new `arch-tests` (24 total), and [docs/FACTORY_STUDIO.md](docs/FACTORY_STUDIO.md).
+
 ### Added (Phase 4 — Production Single-Owner Operations)
 - **Production Overlay & Dual Access Profiles:** Added `compose.prod.yaml` (`APP_ENV=production`, `restart: always`, CPU/memory `limits`, `read_only` + `tmpfs`), opt-in `--profile tailnet` (`infra/prod/tailscale-serve.json`), and opt-in `--profile public` (`infra/ingress/Caddyfile.prod` with Let's Encrypt TLS + HSTS + `forward_auth`).
 - **Hexagonal LLM Port (`crates/app-llm`):** Added `LlmClient` trait with `OllamaLlmClient`, `OpenAiCompatibleLlmClient`, `AnthropicLlmClient`, `ResilientLlmClient` (`RateLimiter` + `CircuitBreaker`), and `InMemoryLlmClient` strictly over `HttpClientPool` (`ollama` added to `no_proxy`).

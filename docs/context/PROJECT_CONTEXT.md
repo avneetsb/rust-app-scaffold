@@ -24,7 +24,7 @@
 | `app-notify` | Personal notifications | `Notifier`, `NtfyNotifier`, `WebhookNotifier` (HMAC), `RecordingNotifier`, `build_notifier` |
 | `app-llm` | Hexagonal LLM port | `LlmClient`, `OllamaLlmClient`, `OpenAiCompatibleLlmClient`, `AnthropicLlmClient`, `ResilientLlmClient`, `InMemoryLlmClient`, `build_llm_client` |
 | `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
-| `xtask` (`factory`) | Deterministic Software Factory CLI | `verify` (`--repair-hints`), `context` (AST v2), `tx`, `mcp`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
+| `xtask` (`factory`) | Deterministic Software Factory CLI & lib | `anchors`, `compiler`, `spec` lib exports + `verify`, `context`, `tx`, `mcp`, `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
 | `arch-tests` | Executable fitness tests | Hexagonal DAG + SQL/observability/purity + `env_example_covers_all_app_config_fields` |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 
@@ -35,6 +35,7 @@
 - `ml-service` (`:3001`) — Authenticated `/api/v1/models`, `/api/v1/embed`, `/api/v1/similarity`, `/openapi.json`
 - `migrator` — One-shot SeaORM migration runner
 - `scaffold-demo` (`:3002`, **throwaway**) — 7-step E2E runner (incl. `local-blob-storage`), background/cron job demo (graceful scheduler shutdown), demo alert toggle; remove via `./scripts/remove-demo.sh --apply`
+- `factory-control` (`:3099`, opt-in `--profile studio`) — Localhost-only interactive Factory Studio control plane (disabled in production): Blueprint Gallery, spec preview/apply, Time Machine scanner, plain-English incidents, self-heal actions, redacted integrations status
 - `ui` (`:8080`) — React 19 + Vite + Tailwind v4 + `shadcn/ui` + `allshadcn.com` + Owner Sign-In + Factory Studio + typed API client (`ui/src/generated/*.d.ts`)
 <!-- FACTORY_ANCHOR:context_services -->
 
@@ -43,6 +44,7 @@
 - **Lean default:** `ingress` (Caddy 2) · `egress` (Envoy 1.40) · `db` (PostgreSQL 17 + `pgvector`) · `redis` (Valkey 8) · `nats` (JetStream 2.15) · `openbao` (MPL-2.0)
 - **Opt-in `--profile obs` (`make up-obs`):** `prometheus` · `alertmanager` · `tempo` · `grafana`
 - **Opt-in `--profile llm` (`make up-llm`):** `ollama` (`compose.llm.yaml`)
+- **Opt-in `--profile studio` (`make up-studio`):** `factory-control` (`compose.studio.yaml`, `127.0.0.1:3099`, disabled in production)
 - **Production overlay (`compose.prod.yaml`):** resource limits, `read_only`, `APP_ENV=production`, opt-in `--profile tailnet` (`tailscale`) & `--profile public` (`ingress-public` + `Caddyfile.prod`)
 - **Tooling `--profile tools`:** `tools` (`compose.tools.yaml`)
 

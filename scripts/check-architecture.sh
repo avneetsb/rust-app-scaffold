@@ -21,7 +21,7 @@ grep -q 'shadcn-ui/ui' ui/components.json || fail "ui/components.json must refer
 grep -q 'allshadcn.com' ui/components.json || fail "ui/components.json must reference allshadcn.com"
 
 # 2b. Enforce automatic API observability & Prometheus scrape registration for HTTP microservices
-for svc in services/api-gateway services/ml-service services/scaffold-demo; do
+for svc in services/api-gateway services/ml-service services/scaffold-demo services/factory-control; do
   if [[ -d "${svc}" ]]; then
     svc_name="$(basename "${svc}")"
     grep -q 'observe_router' "${svc}/src/main.rs" || fail "${svc} must wrap its router with app_http::observe_router"

@@ -1,0 +1,42 @@
+---
+version: 1
+entity: inventory_item
+table: inventory_items
+description: Home inventory tracker with warranty dates, locations, and replacement values.
+fields:
+  - name: name
+    type: string
+    max_len: 200
+    indexed: true
+  - name: category
+    type: enum
+    values: [electronics, furniture, tools, documents, other]
+    indexed: true
+  - name: location
+    type: string
+    max_len: 120
+    indexed: true
+  - name: purchase_date
+    type: date
+    indexed: true
+  - name: warranty_until
+    type: date
+    nullable: true
+  - name: value_cents
+    type: i64
+  - name: serial_number
+    type: string
+    max_len: 120
+    nullable: true
+searchable: true
+embeddable: false
+api:
+  enabled: true
+  cached: true
+  publish_events: true
+  routes: [list, get, create, update, delete]
+ui:
+  enabled: true
+  title: Inventory
+  icon: Package
+  columns: [name, category, location, value_cents]

@@ -1,0 +1,861 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Factory Studio Control Plane",
+    "description": "Opt-in localhost-only OpenAPI 3.1 contract for interactive Factory Studio.",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/studio/blueprints": {
+      "get": {
+        "operationId": "list_blueprints",
+        "responses": {
+          "200": {
+            "description": "Pre-built FeatureSpec blueprints",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BlueprintDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/health/incidents": {
+      "get": {
+        "operationId": "get_incidents",
+        "responses": {
+          "200": {
+            "description": "Plain-English health and job incident report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/integrations": {
+      "get": {
+        "operationId": "get_integrations",
+        "responses": {
+          "200": {
+            "description": "Redacted vault and integrations status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationsDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/self-heal": {
+      "post": {
+        "operationId": "run_self_heal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelfHealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Self-heal action executed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfHealResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported action or missing target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/specs/apply": {
+      "post": {
+        "operationId": "apply_spec",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpecApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "FeatureSpec compiled into workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecApplyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid spec",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Workspace writes disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/specs/preview": {
+      "post": {
+        "operationId": "preview_spec",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpecPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Validation and dry-run compilation preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecPreviewResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/status": {
+      "get": {
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "Control plane status and health summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioStatusDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studio/timemachine": {
+      "get": {
+        "operationId": "get_timemachine",
+        "responses": {
+          "200": {
+            "description": "Snapshots, backups, and worktree transactions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeMachineDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BackupArchiveDto": {
+        "type": "object",
+        "description": "Backup archive discovered in `backups/`.",
+        "required": [
+          "filename",
+          "size_bytes",
+          "encrypted",
+          "has_checksum"
+        ],
+        "properties": {
+          "encrypted": {
+            "type": "boolean",
+            "description": "Whether the archive is encrypted (`.enc`)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Archive filename."
+          },
+          "has_checksum": {
+            "type": "boolean",
+            "description": "Whether a companion `.sha256` checksum exists."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "File size in bytes.",
+            "minimum": 0
+          }
+        }
+      },
+      "BlueprintDto": {
+        "type": "object",
+        "description": "One pre-built personal-app blueprint discovered under `specs/examples/`.",
+        "required": [
+          "slug",
+          "entity",
+          "title",
+          "description",
+          "file_path",
+          "field_count",
+          "has_workflow",
+          "has_jobs",
+          "searchable",
+          "embeddable",
+          "yaml"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "Short description."
+          },
+          "embeddable": {
+            "type": "boolean",
+            "description": "Whether `pgvector` embeddings are enabled."
+          },
+          "entity": {
+            "type": "string",
+            "description": "Singular entity name."
+          },
+          "field_count": {
+            "type": "integer",
+            "description": "Number of declared entity fields.",
+            "minimum": 0
+          },
+          "file_path": {
+            "type": "string",
+            "description": "Workspace-relative file path."
+          },
+          "has_jobs": {
+            "type": "boolean",
+            "description": "Whether scheduled/background jobs are defined."
+          },
+          "has_workflow": {
+            "type": "boolean",
+            "description": "Whether a workflow state machine is defined."
+          },
+          "searchable": {
+            "type": "boolean",
+            "description": "Whether full-text `tsvector` search is enabled."
+          },
+          "slug": {
+            "type": "string",
+            "description": "File stem identifier."
+          },
+          "title": {
+            "type": "string",
+            "description": "Friendly display title."
+          },
+          "yaml": {
+            "type": "string",
+            "description": "Raw YAML specification text."
+          }
+        }
+      },
+      "DependencyStatus": {
+        "type": "object",
+        "description": "Per-dependency readiness result.",
+        "required": [
+          "name",
+          "ok"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional redacted error summary."
+          },
+          "name": {
+            "type": "string",
+            "description": "Dependency name (e.g. `db`, `redis`, `nats`, `openbao`)."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when dependency passed readiness check."
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "Standard API error payload returned across all HTTP microservices.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable error code."
+          },
+          "correlation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional correlation ID for tracing logs."
+          },
+          "message": {
+            "type": "string",
+            "description": "Redacted human-readable message."
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "object",
+        "description": "Health endpoint payload.",
+        "required": [
+          "service",
+          "status",
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyStatus"
+            },
+            "description": "Individual dependency readiness details."
+          },
+          "service": {
+            "type": "string",
+            "description": "Service name."
+          },
+          "status": {
+            "type": "string",
+            "description": "Liveness/readiness status (`ok` or `degraded`)."
+          }
+        }
+      },
+      "IncidentDto": {
+        "type": "object",
+        "description": "One plain-English health or job incident entry.",
+        "required": [
+          "component",
+          "severity",
+          "title",
+          "plain_explanation"
+        ],
+        "properties": {
+          "component": {
+            "type": "string",
+            "description": "Component or job name."
+          },
+          "plain_explanation": {
+            "type": "string",
+            "description": "Plain-English explanation of impact and cause."
+          },
+          "severity": {
+            "type": "string",
+            "description": "Severity (`warning` or `critical`)."
+          },
+          "suggested_action": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional self-heal action identifier."
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target entity UUID (e.g. job ID)."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short human-readable title."
+          }
+        }
+      },
+      "IncidentsResponse": {
+        "type": "object",
+        "description": "Plain-English incident report summarizing dependencies and background jobs.",
+        "required": [
+          "healthy",
+          "summary",
+          "incidents",
+          "failed_jobs",
+          "running_jobs"
+        ],
+        "properties": {
+          "failed_jobs": {
+            "type": "integer",
+            "description": "Count of failed background jobs.",
+            "minimum": 0
+          },
+          "healthy": {
+            "type": "boolean",
+            "description": "True when no degraded dependencies or failed jobs are present."
+          },
+          "incidents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IncidentDto"
+            },
+            "description": "Individual incidents ordered by severity."
+          },
+          "running_jobs": {
+            "type": "integer",
+            "description": "Count of currently running background jobs.",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "description": "Human-readable one-line summary."
+          }
+        }
+      },
+      "IntegrationsDto": {
+        "type": "object",
+        "description": "Redacted integration and vault status overview (zero secret values exposed).",
+        "required": [
+          "openbao_addr",
+          "openbao_healthy",
+          "openbao_hydrate",
+          "llm_provider",
+          "llm_base_url",
+          "llm_model",
+          "llm_api_key_configured",
+          "llm_rate_limit_rpm",
+          "notify_ntfy_configured",
+          "notify_webhook_configured",
+          "notify_webhook_secret_configured",
+          "storage_local_dir"
+        ],
+        "properties": {
+          "llm_api_key_configured": {
+            "type": "boolean",
+            "description": "Whether `LLM_API_KEY` is configured (boolean only)."
+          },
+          "llm_base_url": {
+            "type": "string",
+            "description": "Configured LLM endpoint URL."
+          },
+          "llm_model": {
+            "type": "string",
+            "description": "Configured LLM model name."
+          },
+          "llm_provider": {
+            "type": "string",
+            "description": "Configured LLM provider identifier."
+          },
+          "llm_rate_limit_rpm": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Configured LLM requests-per-minute limit.",
+            "minimum": 0
+          },
+          "notify_ntfy_configured": {
+            "type": "boolean",
+            "description": "Whether `NOTIFY_NTFY_URL` is configured."
+          },
+          "notify_webhook_configured": {
+            "type": "boolean",
+            "description": "Whether `NOTIFY_WEBHOOK_URL` is configured."
+          },
+          "notify_webhook_secret_configured": {
+            "type": "boolean",
+            "description": "Whether `NOTIFY_WEBHOOK_SECRET` is configured."
+          },
+          "openbao_addr": {
+            "type": "string",
+            "description": "Configured OpenBao address."
+          },
+          "openbao_healthy": {
+            "type": "boolean",
+            "description": "Whether OpenBao health check passed."
+          },
+          "openbao_hydrate": {
+            "type": "boolean",
+            "description": "Whether startup OpenBao secret hydration is enabled."
+          },
+          "storage_local_dir": {
+            "type": "string",
+            "description": "Configured local blob storage directory."
+          }
+        }
+      },
+      "SelfHealRequest": {
+        "type": "object",
+        "description": "Request to trigger one safe self-healing action.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Supported actions: `recover_stale_jobs`, `cancel_job`, `test_notification`, `test_llm`."
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target ID (required for `cancel_job`)."
+          }
+        }
+      },
+      "SelfHealResponse": {
+        "type": "object",
+        "description": "Result of a self-healing action.",
+        "required": [
+          "ok",
+          "action",
+          "message"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Echoed action name."
+          },
+          "message": {
+            "type": "string",
+            "description": "Plain-English result message."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the action succeeded."
+          }
+        }
+      },
+      "SnapshotTagDto": {
+        "type": "object",
+        "description": "Reversible Git snapshot tag discovered in `.git/`.",
+        "required": [
+          "tag",
+          "commit"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "Target commit SHA (shortened to 12 chars when available)."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Git tag name (e.g. `factory-snap-...`)."
+          }
+        }
+      },
+      "SpecApplyRequest": {
+        "type": "object",
+        "description": "Request body to apply a validated `FeatureSpec` directly to the workspace.",
+        "required": [
+          "yaml"
+        ],
+        "properties": {
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional layer filter (`migration`, `db`, `api`, `job`, `ui`)."
+          },
+          "save_spec_file": {
+            "type": "boolean",
+            "description": "Whether to save `specs/<entity>.yaml` alongside generated files."
+          },
+          "yaml": {
+            "type": "string",
+            "description": "Raw YAML `FeatureSpec` document."
+          }
+        }
+      },
+      "SpecApplyResponse": {
+        "type": "object",
+        "description": "Result of applying a `FeatureSpec` to the mounted workspace.",
+        "required": [
+          "applied",
+          "entity",
+          "written_files",
+          "next_steps"
+        ],
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "Whether files were written."
+          },
+          "entity": {
+            "type": "string",
+            "description": "Compiled entity name."
+          },
+          "next_steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Suggested next verification commands."
+          },
+          "spec_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Relative path where the spec YAML was saved, if requested."
+          },
+          "written_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files written or patched."
+          }
+        }
+      },
+      "SpecPreviewRequest": {
+        "type": "object",
+        "description": "Request body to validate and dry-run compile a `FeatureSpec` YAML document.",
+        "required": [
+          "yaml"
+        ],
+        "properties": {
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional layer filter (`migration`, `db`, `api`, `job`, `ui`)."
+          },
+          "yaml": {
+            "type": "string",
+            "description": "Raw YAML `FeatureSpec` document."
+          }
+        }
+      },
+      "SpecPreviewResponse": {
+        "type": "object",
+        "description": "Result of validating and dry-run compiling a `FeatureSpec`.",
+        "required": [
+          "valid",
+          "warnings",
+          "planned_files",
+          "errors"
+        ],
+        "properties": {
+          "entity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved singular entity name when valid."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Validation or parse errors."
+          },
+          "planned_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Planned generated file actions (`[DRY-RUN] write ...`)."
+          },
+          "table": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved table name when valid."
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "Whether the spec parsed and passed validation."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Non-fatal compiler warnings."
+          }
+        }
+      },
+      "StudioStatusDto": {
+        "type": "object",
+        "description": "Overall control plane status summary.",
+        "required": [
+          "project_name",
+          "service_name",
+          "environment",
+          "workspace_dir",
+          "allow_write",
+          "llm_provider",
+          "llm_model",
+          "notify_channel",
+          "dependencies",
+          "plain_summary"
+        ],
+        "properties": {
+          "allow_write": {
+            "type": "boolean",
+            "description": "Whether `POST /api/v1/studio/specs/apply` is permitted to write files."
+          },
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyStatus"
+            },
+            "description": "Dependency readiness probes."
+          },
+          "environment": {
+            "type": "string",
+            "description": "Runtime environment (`development` / `staging`)."
+          },
+          "llm_model": {
+            "type": "string",
+            "description": "Configured `app-llm` model identifier."
+          },
+          "llm_provider": {
+            "type": "string",
+            "description": "Configured `app-llm` provider name."
+          },
+          "notify_channel": {
+            "type": "string",
+            "description": "Active notification channel (`ntfy`, `webhook`, or `log`)."
+          },
+          "plain_summary": {
+            "type": "string",
+            "description": "Plain-English single-sentence stack summary."
+          },
+          "project_name": {
+            "type": "string",
+            "description": "Logical monorepo name."
+          },
+          "service_name": {
+            "type": "string",
+            "description": "Control plane service name."
+          },
+          "workspace_dir": {
+            "type": "string",
+            "description": "Mounted workspace path inside the container."
+          }
+        }
+      },
+      "TimeMachineDto": {
+        "type": "object",
+        "description": "Combined Time Machine snapshot, backup, and transaction listing.",
+        "required": [
+          "snapshot_tags",
+          "backups",
+          "transactions"
+        ],
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupArchiveDto"
+            },
+            "description": "Backup archives under `backups/`."
+          },
+          "snapshot_tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotTagDto"
+            },
+            "description": "Git snapshot tags (`factory-snap-*`)."
+          },
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorktreeTxDto"
+            },
+            "description": "Active worktree transactions under `.factory-tx/`."
+          }
+        }
+      },
+      "WorktreeTxDto": {
+        "type": "object",
+        "description": "Open Git worktree transaction discovered in `.factory-tx/`.",
+        "required": [
+          "name",
+          "branch",
+          "worktree_path",
+          "created_at",
+          "worktree_exists"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "description": "Dedicated Git branch."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "Creation timestamp (RFC 3339)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Transaction slug."
+          },
+          "worktree_exists": {
+            "type": "boolean",
+            "description": "Whether the worktree directory still exists on disk."
+          },
+          "worktree_path": {
+            "type": "string",
+            "description": "Relative worktree path."
+          }
+        }
+      }
+    }
+  }
+}

@@ -88,7 +88,12 @@ mod tests {
     #[test]
     fn http_services_wire_observe_router_and_dump_openapi() {
         let root = workspace_root();
-        for svc in ["api-gateway", "ml-service", "scaffold-demo"] {
+        for svc in [
+            "api-gateway",
+            "ml-service",
+            "scaffold-demo",
+            "factory-control",
+        ] {
             let main_rs = root.join("services").join(svc).join("src/main.rs");
             if !main_rs.exists() {
                 continue;
@@ -688,6 +693,48 @@ mod tests {
         assert!(
             !src.contains("/demo/"),
             "Caddyfile.prod must not expose throwaway /demo/ routes"
+        );
+    }
+
+    #[test]
+    fn studio_compose_binds_localhost_only_and_excluded_from_prod() {
+        let root = workspace_root();
+        let studio =
+            fs::read_to_string(root.join("compose.studio.yaml")).expect("read compose.studio.yaml");
+        assert!(
+            studio.contains("profiles: [\"studio\"]"),
+            "compose.studio.yaml must be opt-in under --profile studio"
+        );
+        assert!(
+            studio.contains("127.0.0.1:"),
+            "compose.studio.yaml must bind strictly to 127.0.0.1"
+        );
+        assert!(
+            !studio.contains("docker.sock"),
+            "compose.studio.yaml must never mount docker.sock"
+        );
+        let prod =
+            fs::read_to_string(root.join("compose.prod.yaml")).expect("read compose.prod.yaml");
+        let prod_caddy = fs::read_to_string(root.join("infra/ingress/Caddyfile.prod"))
+            .expect("read Caddyfile.prod");
+        assert!(
+            !prod.contains("factory-control"),
+            "compose.prod.yaml must exclude factory-control"
+        );
+        assert!(
+            !prod_caddy.contains("factory-control") && !prod_caddy.contains("/studio-api/"),
+            "Caddyfile.prod must exclude factory-control and /studio-api/"
+        );
+    }
+
+    #[test]
+    fn factory_control_refuses_production_env() {
+        let root = workspace_root();
+        let src = fs::read_to_string(root.join("services/factory-control/src/main.rs"))
+            .expect("read factory-control main.rs");
+        assert!(
+            src.contains("app_env == \"production\""),
+            "factory-control must explicitly refuse APP_ENV=production"
         );
     }
 

@@ -237,6 +237,18 @@ pub fn validate_snake_ident(raw: &str, label: &str) -> Result<String> {
 }
 
 /// Parse a `.yaml`, `.yml`, or `.json` spec file into a [`FeatureSpec`].
+/// Parse a YAML `FeatureSpec` document from an in-memory string.
+pub fn parse_spec_yaml(raw: &str) -> Result<FeatureSpec> {
+    let docs = YamlLoader::load_from_str(raw).context("invalid YAML in FeatureSpec")?;
+    let first = docs
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("empty YAML document in FeatureSpec"))?;
+    let json_val = yaml_to_json(first)?;
+    serde_json::from_value(json_val).context("FeatureSpec schema mismatch")
+}
+
+/// Parse a `FeatureSpec` from a `.yaml`, `.yml`, or `.json` file on disk.
 pub fn parse_spec_file(path: &Path) -> Result<FeatureSpec> {
     let raw =
         fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
@@ -246,23 +258,18 @@ pub fn parse_spec_file(path: &Path) -> Result<FeatureSpec> {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
 
-    let json_val: Value = match ext.as_str() {
-        "json" => serde_json::from_str(&raw)
-            .with_context(|| format!("invalid JSON in {}", path.display()))?,
+    match ext.as_str() {
+        "json" => {
+            let json_val: Value = serde_json::from_str(&raw)
+                .with_context(|| format!("invalid JSON in {}", path.display()))?;
+            serde_json::from_value(json_val)
+                .with_context(|| format!("spec schema mismatch in {}", path.display()))
+        }
         "yaml" | "yml" => {
-            let docs = YamlLoader::load_from_str(&raw)
-                .with_context(|| format!("invalid YAML in {}", path.display()))?;
-            let first = docs
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("empty YAML document in {}", path.display()))?;
-            yaml_to_json(first)?
+            parse_spec_yaml(&raw).with_context(|| format!("failed to parse {}", path.display()))
         }
         other => anyhow::bail!("unsupported spec extension '.{other}' (expected .yaml/.yml/.json)"),
-    };
-
-    serde_json::from_value(json_val)
-        .with_context(|| format!("spec schema mismatch in {}", path.display()))
+    }
 }
 
 fn yaml_to_json(node: Yaml) -> Result<Value> {

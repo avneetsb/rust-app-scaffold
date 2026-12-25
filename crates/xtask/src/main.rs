@@ -3,13 +3,12 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-mod anchors;
-mod compiler;
 mod context;
 mod mcp;
-mod spec;
 mod tx;
 mod verify;
+
+use xtask::{compiler, spec};
 
 use anyhow::{Context, Result};
 use chrono::Utc;

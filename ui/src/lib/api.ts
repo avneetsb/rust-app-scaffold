@@ -1,5 +1,6 @@
 import type { components as ApiComponents } from "@/generated/api-gateway";
 import type { components as MlComponents } from "@/generated/ml-service";
+import type { components as StudioComponents } from "@/generated/factory-control";
 // DEMO_BEGIN
 import type { components as DemoComponents } from "@/generated/scaffold-demo";
 // DEMO_END
@@ -14,6 +15,14 @@ export type AuthStatus = ApiComponents["schemas"]["AuthStatusDto"];
 export type EmbedResponse = MlComponents["schemas"]["EmbedResponse"];
 export type SimilarityResponse = MlComponents["schemas"]["SimilarityResponse"];
 export type ModelsResponse = MlComponents["schemas"]["ModelsResponse"];
+export type StudioStatus = StudioComponents["schemas"]["StudioStatusDto"];
+export type BlueprintDto = StudioComponents["schemas"]["BlueprintDto"];
+export type SpecPreviewResponse = StudioComponents["schemas"]["SpecPreviewResponse"];
+export type SpecApplyResponse = StudioComponents["schemas"]["SpecApplyResponse"];
+export type TimeMachineDto = StudioComponents["schemas"]["TimeMachineDto"];
+export type IncidentsResponse = StudioComponents["schemas"]["IncidentsResponse"];
+export type SelfHealResponse = StudioComponents["schemas"]["SelfHealResponse"];
+export type IntegrationsDto = StudioComponents["schemas"]["IntegrationsDto"];
 
 // DEMO_BEGIN
 export type DemoStepResult = DemoComponents["schemas"]["DemoStepResult"];
@@ -113,5 +122,27 @@ export const api = {
       body: JSON.stringify({ active }),
     }),
   // DEMO_END
+  studioStatus: () => requestJson<StudioStatus>("/studio-api/api/v1/studio/status"),
+  studioBlueprints: () => requestJson<BlueprintDto[]>("/studio-api/api/v1/studio/blueprints"),
+  studioPreviewSpec: (yaml: string, layers: string[] = []) =>
+    requestJson<SpecPreviewResponse>("/studio-api/api/v1/studio/specs/preview", {
+      method: "POST",
+      body: JSON.stringify({ yaml, layers }),
+    }),
+  studioApplySpec: (yaml: string, saveSpecFile = true, layers: string[] = []) =>
+    requestJson<SpecApplyResponse>("/studio-api/api/v1/studio/specs/apply", {
+      method: "POST",
+      body: JSON.stringify({ yaml, save_spec_file: saveSpecFile, layers }),
+    }),
+  studioTimeMachine: () => requestJson<TimeMachineDto>("/studio-api/api/v1/studio/timemachine"),
+  studioIncidents: () =>
+    requestJson<IncidentsResponse>("/studio-api/api/v1/studio/health/incidents"),
+  studioSelfHeal: (action: string, targetId?: string) =>
+    requestJson<SelfHealResponse>("/studio-api/api/v1/studio/self-heal", {
+      method: "POST",
+      body: JSON.stringify({ action, target_id: targetId }),
+    }),
+  studioIntegrations: () =>
+    requestJson<IntegrationsDto>("/studio-api/api/v1/studio/integrations"),
   // FACTORY_ANCHOR:api_methods
 };

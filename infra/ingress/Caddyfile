@@ -26,6 +26,16 @@
 	}
 	# DEMO_END
 
+	handle /studio-api/* {
+		uri strip_prefix /studio-api
+		reverse_proxy factory-control:3099
+	}
+
+	handle /openapi/studio.json {
+		rewrite * /openapi.json
+		reverse_proxy factory-control:3099
+	}
+
 	# FACTORY_ANCHOR:caddy_routes
 
 	handle /grafana* {

@@ -29,6 +29,7 @@
 - [Extending](EXTENDING.md)
 - [Adding New Features](ADDING_NEW_FEATURES.md)
 - [Declarative Spec Compiler](SPEC_COMPILER.md)
+- [Interactive Factory Studio](FACTORY_STUDIO.md)
 - [Small-Model Cognitive Engine](COGNITIVE_ENGINE.md)
 - [Tools and Tech Stack](TOOLS_AND_TECH_STACK.md)
 - [CI/CD Setup](CI_CD_SETUP.md)

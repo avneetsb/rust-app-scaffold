@@ -53,4 +53,11 @@ scrape_configs:
           tier: demo
   # DEMO_END
 
+  - job_name: factory-control
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["factory-control:3099"]
+        labels:
+          tier: studio
+
   # FACTORY_ANCHOR:prometheus_scrape

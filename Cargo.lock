@@ -3473,6 +3473,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory-control"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "app-auth",
+ "app-cache",
+ "app-config",
+ "app-core",
+ "app-events",
+ "app-http",
+ "app-jobs",
+ "app-llm",
+ "app-notify",
+ "app-pools",
+ "app-secrets",
+ "app-telemetry",
+ "axum",
+ "chrono",
+ "metrics-exporter-prometheus",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+ "xtask",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

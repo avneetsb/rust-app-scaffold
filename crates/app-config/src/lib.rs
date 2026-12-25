@@ -158,6 +158,15 @@ pub struct AppConfig {
     pub llm_api_key: Option<SecretString>,
     /// Maximum LLM requests allowed per minute by the client-side rate limiter.
     pub llm_rate_limit_rpm: u32,
+
+    /// Configured name for the opt-in Factory Studio control plane microservice.
+    pub factory_control_name: String,
+    /// HTTP bind address for `factory-control`.
+    pub factory_control_bind: String,
+    /// Workspace root path mounted inside `factory-control`.
+    pub factory_workspace_dir: String,
+    /// Whether `factory-control` is allowed to write compiled spec files to the workspace.
+    pub factory_allow_write: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -230,6 +239,10 @@ struct DefaultConfig<'a> {
     llm_model: &'a str,
     llm_api_key: Option<&'a str>,
     llm_rate_limit_rpm: u32,
+    factory_control_name: &'a str,
+    factory_control_bind: &'a str,
+    factory_workspace_dir: &'a str,
+    factory_allow_write: bool,
 }
 
 impl Default for DefaultConfig<'static> {
@@ -303,6 +316,10 @@ impl Default for DefaultConfig<'static> {
             llm_model: "qwen3:30b-a3b",
             llm_api_key: None,
             llm_rate_limit_rpm: 60,
+            factory_control_name: "factory-control",
+            factory_control_bind: "0.0.0.0:3099",
+            factory_workspace_dir: "/workspace",
+            factory_allow_write: false,
         }
     }
 }
