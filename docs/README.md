@@ -48,7 +48,7 @@
 
 ## Templates
 - [PR Template](templates/PR_TEMPLATE.md) | [Issue Template](templates/ISSUE_TEMPLATE.md) | [Bead Template](templates/BEAD_TEMPLATE.md)
-- [ADR Template](templates/ADR_TEMPLATE.md) | [RFC Template](templates/RFC_TEMPLATE.md) | [Wiki Template](templates/WIKI_TEMPLATE.md) | [General Template](templates/GENERAL_TEMPLATE.md)
+- [ADR Template](templates/ADR_TEMPLATE.md) | [RFC Template](templates/RFC_TEMPLATE.md) | [Wiki Template](templates/WIKI_TEMPLATE.md) | [Release Notes Template](templates/RELEASE_NOTES_TEMPLATE.md) | [General Template](templates/GENERAL_TEMPLATE.md)
 
 ## Root Project Documents
 - [README](../README.md) | [CONTRIBUTING](../CONTRIBUTING.md) | [CHANGELOG](../CHANGELOG.md)

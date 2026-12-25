@@ -1,0 +1,114 @@
+name: PR Auto-Merge
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, labeled, unlabeled, synchronize, edited]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: pr-automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  automerge:
+    name: Enforce PR Auto-Merge Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Evaluate policy from infra/github/automerge-policy.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_ACTOR: ${{ github.event.pull_request.user.login }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [[ "${HEAD_REPO}" != "${BASE_REPO}" ]]; then
+            echo "[AUTO-MERGE SKIP] Fork PRs never auto-merge."
+            exit 0
+          fi
+
+          if [[ "${PR_DRAFT}" == "true" ]]; then
+            echo "[AUTO-MERGE OFF] Draft PR detected; disabling auto-merge if set."
+            gh pr merge "${PR_NUM}" --disable-auto >/dev/null 2>&1 || true
+            exit 0
+          fi
+
+          HAS_BLOCK="$(python3 - "${LABELS_JSON}" <<'PY'
+          import json, sys
+          policy = json.load(open("infra/github/automerge-policy.json", encoding="utf-8"))
+          labels = set(json.loads(sys.argv[1]))
+          blocked = sorted(labels.intersection(policy.get("blocking_labels", [])))
+          print(",".join(blocked))
+          PY
+          )"
+          if [[ -n "${HAS_BLOCK}" ]]; then
+            echo "[AUTO-MERGE OFF] Blocking label(s) present (${HAS_BLOCK}); disabling auto-merge."
+            gh pr merge "${PR_NUM}" --disable-auto >/dev/null 2>&1 || true
+            exit 0
+          fi
+
+          ELIGIBLE="$(python3 - "${LABELS_JSON}" "${PR_ACTOR}" "${REPO_OWNER}" "${PR_TITLE}" <<'PY'
+          import json, re, sys
+          policy = json.load(open("infra/github/automerge-policy.json", encoding="utf-8"))
+          labels = set(json.loads(sys.argv[1]))
+          actor, owner, title = sys.argv[2], sys.argv[3], sys.argv[4]
+          trusted = set(policy.get("trusted_bots", []))
+          opt_in = set(policy.get("opt_in_labels", []))
+          if actor in trusted:
+              print("bot" if not re.search(r"major", title, re.I) else "no")
+          elif actor == owner and labels.intersection(opt_in):
+              print("owner")
+          else:
+              print("no")
+          PY
+          )"
+
+          if [[ "${ELIGIBLE}" == "no" ]]; then
+            echo "[AUTO-MERGE OFF] PR #${PR_NUM} not opted in (add 'auto-merge' label as repo owner)."
+            gh pr merge "${PR_NUM}" --disable-auto >/dev/null 2>&1 || true
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}")"
+          GUARDRAIL_HIT=0
+          while IFS= read -r f; do
+            [[ -z "${f}" ]] && continue
+            case "${f}" in
+              deny.toml|scripts/check-architecture.sh|scripts/policy-proxy.sh|\
+              .githooks/*|crates/arch-tests/src/lib.rs|.github/workflows/*|infra/github/*)
+                GUARDRAIL_HIT=1
+                ;;
+            esac
+          done <<< "${CHANGED}"
+
+          if [[ "${GUARDRAIL_HIT}" -eq 1 && "${ELIGIBLE}" != "bot" ]]; then
+            HAS_ALLOW="$(python3 - "${LABELS_JSON}" <<'PY'
+          import json, sys
+          print("true" if "allow-guardrail-change" in json.loads(sys.argv[1]) else "false")
+          PY
+          )"
+            if [[ "${HAS_ALLOW}" != "true" && "${PR_BODY}" != *"Guardrail-Change:"* ]]; then
+              echo "[AUTO-MERGE OFF] Guardrail file changed without authorization."
+              gh pr merge "${PR_NUM}" --disable-auto >/dev/null 2>&1 || true
+              exit 0
+            fi
+          fi
+
+          echo "[AUTO-MERGE ON] Enabling squash auto-merge on PR #${PR_NUM} (reason=${ELIGIBLE})..."
+          gh pr merge "${PR_NUM}" --auto --squash --delete-branch

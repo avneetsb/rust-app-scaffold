@@ -17,7 +17,8 @@ RUN --mount=type=cache,id=cargo-reg,target=/usr/local/cargo/registry \
     && cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
 
 FROM debian:bookworm-slim AS runtime
-LABEL org.opencontainers.image.source="https://github.com/avneetsb/rust-app-scaffold" \
+ARG OCI_SOURCE="https://github.com/avneetsb/rust-app-scaffold"
+LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
       org.opencontainers.image.description="Pure-Rust containerized microservice (Solo Autonomous Software Factory)" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \

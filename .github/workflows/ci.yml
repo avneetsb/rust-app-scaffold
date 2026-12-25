@@ -148,7 +148,7 @@ jobs:
           npm run build
 
       - name: Build UI Container Image
-        run: docker build -t rust-app-scaffold/ui:ci ./ui
+        run: docker build -t "${{ github.event.repository.name }}/ui:ci" ./ui
 
   docker-build:
     name: Container Build Verification
@@ -173,7 +173,7 @@ jobs:
           load: false
           build-args: |
             BIN_NAME=${{ matrix.service }}
-          tags: rust-app-scaffold/${{ matrix.service }}:ci
+          tags: ${{ github.event.repository.name }}/${{ matrix.service }}:ci
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
