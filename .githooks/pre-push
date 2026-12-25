@@ -43,5 +43,9 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
 done
 
 if [[ "${RUN_POLICY}" -eq 1 ]]; then
-  ./scripts/policy-proxy.sh
+  if git rev-parse --verify origin/main >/dev/null 2>&1; then
+    ./scripts/policy-proxy.sh --base origin/main
+  else
+    ./scripts/policy-proxy.sh
+  fi
 fi

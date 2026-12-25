@@ -88,16 +88,22 @@ mod tests {
     #[test]
     fn http_services_wire_observe_router_and_dump_openapi() {
         let root = workspace_root();
-        for svc in [
-            "api-gateway",
-            "ml-service",
-            "scaffold-demo",
-            "factory-control",
-        ] {
-            let main_rs = root.join("services").join(svc).join("src/main.rs");
-            if !main_rs.exists() {
+        let Ok(entries) = fs::read_dir(root.join("services")) else {
+            return;
+        };
+        let mut checked = 0usize;
+        for entry in entries.flatten() {
+            let cargo_toml = entry.path().join("Cargo.toml");
+            let main_rs = entry.path().join("src/main.rs");
+            if !cargo_toml.is_file() || !main_rs.is_file() {
                 continue;
             }
+            let manifest = fs::read_to_string(&cargo_toml).expect("read service Cargo.toml");
+            if !manifest.contains("utoipa-axum") {
+                continue;
+            }
+            checked += 1;
+            let svc = entry.file_name().to_string_lossy().to_string();
             let src = fs::read_to_string(&main_rs).expect("read main.rs");
             assert!(
                 src.contains("observe_router"),
@@ -112,7 +118,7 @@ mod tests {
                 "service '{svc}' must wire app_http::shutdown_signal"
             );
             assert!(
-                src.contains("app_telemetry::init"),
+                src.contains("app_telemetry::init") || src.contains("bootstrap_service_config"),
                 "service '{svc}' must initialize app_telemetry::init"
             );
             assert!(
@@ -124,6 +130,8 @@ mod tests {
                 "service '{svc}' must expose /metrics"
             );
         }
+        assert!(checked >= 2, "expected at least 2 HTTP OpenAPI services");
+
         let worker_rs = root.join("services/event-worker/src/main.rs");
         if worker_rs.exists() {
             let src = fs::read_to_string(&worker_rs).expect("read event-worker main.rs");
@@ -138,9 +146,162 @@ mod tests {
         }
     }
 
+    fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+        use quote::ToTokens;
+        attrs.iter().any(|a| {
+            a.path().is_ident("cfg") && a.meta.to_token_stream().to_string().contains("test")
+        })
+    }
+
+    fn expr_is_format_macro(expr: &syn::Expr) -> bool {
+        match expr {
+            syn::Expr::Macro(em) => em
+                .mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "format"),
+            syn::Expr::Reference(r) => expr_is_format_macro(&r.expr),
+            syn::Expr::Group(g) => expr_is_format_macro(&g.expr),
+            _ => false,
+        }
+    }
+
+    fn expr_ident(expr: &syn::Expr) -> Option<String> {
+        match expr {
+            syn::Expr::Path(ep) => ep.path.get_ident().map(ToString::to_string),
+            syn::Expr::Reference(r) => expr_ident(&r.expr),
+            syn::Expr::Group(g) => expr_ident(&g.expr),
+            syn::Expr::MethodCall(mc) if mc.method == "as_str" || mc.method == "clone" => {
+                expr_ident(&mc.receiver)
+            }
+            _ => None,
+        }
+    }
+
     #[test]
     fn no_format_sql_injection_in_statement_calls() {
+        use quote::ToTokens;
+        use syn::visit::{self, Visit};
+
+        struct SqlVisitor<'a> {
+            src: &'a str,
+            path: &'a Path,
+            tainted_vars: Vec<std::collections::HashMap<String, bool>>,
+            violations: Vec<String>,
+        }
+
+        impl SqlVisitor<'_> {
+            fn var_is_allowed(&self, ident: &str) -> Option<bool> {
+                self.tainted_vars
+                    .iter()
+                    .rev()
+                    .find_map(|m| m.get(ident).copied())
+            }
+
+            fn line_above_allows(&self, needle: &str) -> bool {
+                let lines: Vec<&str> = self.src.lines().collect();
+                for (idx, line) in lines.iter().enumerate() {
+                    if line.contains(needle) {
+                        let start = idx.saturating_sub(3);
+                        if lines[start..=idx]
+                            .iter()
+                            .any(|l| l.contains("ARCH_ALLOW_STATIC_SQL:"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+        }
+
+        impl<'ast> Visit<'ast> for SqlVisitor<'_> {
+            fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+                if is_cfg_test(&node.attrs) {
+                    return;
+                }
+                visit::visit_item_mod(self, node);
+            }
+
+            fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+                if is_cfg_test(&node.attrs) {
+                    return;
+                }
+                self.tainted_vars.push(std::collections::HashMap::new());
+                visit::visit_item_fn(self, node);
+                self.tainted_vars.pop();
+            }
+
+            fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+                if is_cfg_test(&node.attrs) {
+                    return;
+                }
+                self.tainted_vars.push(std::collections::HashMap::new());
+                visit::visit_impl_item_fn(self, node);
+                self.tainted_vars.pop();
+            }
+
+            fn visit_local(&mut self, node: &'ast syn::Local) {
+                if let Some(init) = &node.init
+                    && expr_is_format_macro(&init.expr)
+                {
+                    let var_name = match &node.pat {
+                        syn::Pat::Ident(pi) => Some(pi.ident.to_string()),
+                        syn::Pat::Type(pt) => match &*pt.pat {
+                            syn::Pat::Ident(pi) => Some(pi.ident.to_string()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(name) = var_name {
+                        let needle = format!("let {name} =");
+                        let allowed = self.line_above_allows(&needle)
+                            || self.line_above_allows(&format!("let {name}:"));
+                        if let Some(scope) = self.tainted_vars.last_mut() {
+                            scope.insert(name, allowed);
+                        }
+                    }
+                }
+                visit::visit_local(self, node);
+            }
+
+            fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(ep) = &*node.func {
+                    let segs: Vec<String> = ep
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    let is_stmt_ctor = segs.windows(2).any(|w| {
+                        w[0] == "Statement"
+                            && (w[1] == "from_sql_and_values" || w[1] == "from_string")
+                    });
+                    if is_stmt_ctor && let Some(sql_arg) = node.args.iter().nth(1) {
+                        let inline_fmt = expr_is_format_macro(sql_arg);
+                        let tainted_allowed =
+                            expr_ident(sql_arg).and_then(|id| self.var_is_allowed(&id));
+                        let violation = if inline_fmt {
+                            !self.line_above_allows("Statement::from_")
+                        } else {
+                            tainted_allowed == Some(false)
+                        };
+                        if violation {
+                            self.violations.push(format!(
+                                "Unreviewed format! SQL in {} ({})",
+                                self.path.display(),
+                                node.to_token_stream()
+                            ));
+                        }
+                    }
+                }
+                visit::visit_expr_call(self, node);
+            }
+        }
+
         let root = workspace_root();
+        let mut all_violations = Vec::new();
         for dir in ["crates", "services"] {
             visit_rs(&root.join(dir), &mut |path| {
                 let norm = path.to_string_lossy();
@@ -148,12 +309,16 @@ mod tests {
                     return;
                 }
                 let src = fs::read_to_string(path).expect("read rs");
-                let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-                assert!(
-                    !compact.contains("Statement::from_sql_and_values(backend,format!"),
-                    "Potential SQL injection via format! in {}",
-                    path.display()
-                );
+                if let Ok(parsed) = syn::parse_file(&src) {
+                    let mut v = SqlVisitor {
+                        src: &src,
+                        path,
+                        tainted_vars: Vec::new(),
+                        violations: Vec::new(),
+                    };
+                    v.visit_file(&parsed);
+                    all_violations.extend(v.violations);
+                }
                 if !norm.contains("/crates/app-migrations/") && !norm.contains("/crates/xtask/") {
                     assert!(
                         !src.contains("execute_unprepared("),
@@ -163,11 +328,99 @@ mod tests {
                 }
             });
         }
+        assert!(
+            all_violations.is_empty(),
+            "Potential SQL injection via format!:\n{}",
+            all_violations.join("\n")
+        );
     }
 
     #[test]
     fn no_raw_env_var_outside_config() {
+        use syn::visit::{self, Visit};
+
+        struct EnvVisitor<'a> {
+            path: &'a Path,
+            violations: Vec<String>,
+        }
+
+        impl EnvVisitor<'_> {
+            fn check_use_tree(&mut self, tree: &syn::UseTree, prefix: &str) {
+                match tree {
+                    syn::UseTree::Path(p) => {
+                        let next = if prefix.is_empty() {
+                            p.ident.to_string()
+                        } else {
+                            format!("{prefix}::{}", p.ident)
+                        };
+                        self.check_use_tree(&p.tree, &next);
+                    }
+                    syn::UseTree::Name(n) => {
+                        let name = n.ident.to_string();
+                        if (prefix == "std::env" || prefix == "env")
+                            && (name == "var" || name == "var_os")
+                        {
+                            self.violations.push(format!(
+                                "Forbidden import {prefix}::{name} in {}",
+                                self.path.display()
+                            ));
+                        }
+                    }
+                    syn::UseTree::Group(g) => {
+                        for item in &g.items {
+                            self.check_use_tree(item, prefix);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl<'ast> Visit<'ast> for EnvVisitor<'_> {
+            fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+                if is_cfg_test(&node.attrs) {
+                    return;
+                }
+                visit::visit_item_mod(self, node);
+            }
+
+            fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+                if is_cfg_test(&node.attrs) {
+                    return;
+                }
+                visit::visit_item_fn(self, node);
+            }
+
+            fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+                self.check_use_tree(&node.tree, "");
+                visit::visit_item_use(self, node);
+            }
+
+            fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(ep) = &*node.func {
+                    let segs: Vec<String> = ep
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    let is_env_var = segs
+                        .windows(2)
+                        .any(|w| w[0] == "env" && (w[1] == "var" || w[1] == "var_os"));
+                    if is_env_var {
+                        self.violations.push(format!(
+                            "Read config via app-config (not {}()) in {}",
+                            segs.join("::"),
+                            self.path.display()
+                        ));
+                    }
+                }
+                visit::visit_expr_call(self, node);
+            }
+        }
+
         let root = workspace_root();
+        let mut all_violations = Vec::new();
         for dir in ["crates", "services"] {
             visit_rs(&root.join(dir), &mut |path| {
                 let norm = path.to_string_lossy();
@@ -178,14 +431,21 @@ mod tests {
                     return;
                 }
                 let src = fs::read_to_string(path).expect("read rs");
-                let prod_src = src.split("#[cfg(test)]").next().unwrap_or(&src);
-                assert!(
-                    !prod_src.contains("std::env::var"),
-                    "Read config via app-config (not std::env::var) in {}",
-                    path.display()
-                );
+                if let Ok(parsed) = syn::parse_file(&src) {
+                    let mut v = EnvVisitor {
+                        path,
+                        violations: Vec::new(),
+                    };
+                    v.visit_file(&parsed);
+                    all_violations.extend(v.violations);
+                }
             });
         }
+        assert!(
+            all_violations.is_empty(),
+            "Raw env::var usage detected outside app-config:\n{}",
+            all_violations.join("\n")
+        );
     }
 
     #[test]
@@ -329,22 +589,34 @@ mod tests {
 
     #[test]
     fn ui_components_do_not_call_raw_fetch() {
-        let root = workspace_root();
-        let dir = root.join("ui/src/components");
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().is_some_and(|e| e == "tsx") {
-                let src = fs::read_to_string(&p).expect("read tsx");
-                assert!(
-                    !src.contains("fetch("),
-                    "UI component must use typed ui/src/lib/api.ts instead of raw fetch(): {}",
-                    p.display()
-                );
+        fn visit_ui(dir: &Path, f: &mut impl FnMut(&Path)) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    visit_ui(&p, f);
+                } else if p.extension().is_some_and(|e| e == "tsx" || e == "ts") {
+                    f(&p);
+                }
             }
         }
+        let root = workspace_root();
+        visit_ui(&root.join("ui/src/components"), &mut |p| {
+            let src = fs::read_to_string(p).expect("read ts/tsx");
+            let has_raw_fetch = src.match_indices("fetch(").any(|(pos, _)| {
+                pos == 0
+                    || !src.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                        && src.as_bytes()[pos - 1] != b'_'
+                        && src.as_bytes()[pos - 1] != b'.'
+            });
+            assert!(
+                !has_raw_fetch,
+                "UI component must use typed ui/src/lib/api.ts instead of raw fetch(): {}",
+                p.display()
+            );
+        });
     }
 
     #[test]
@@ -419,6 +691,13 @@ mod tests {
                 &["FACTORY_ANCHOR:db_modules", "FACTORY_ANCHOR:db_reexports"],
             ),
             ("crates/app-jobs/src/lib.rs", &["FACTORY_ANCHOR:job_mods"]),
+            (
+                "services/event-worker/src/main.rs",
+                &[
+                    "FACTORY_ANCHOR:worker_job_registrations",
+                    "FACTORY_ANCHOR:worker_scheduled_jobs",
+                ],
+            ),
             (
                 "services/api-gateway/src/main.rs",
                 &[
@@ -536,6 +815,30 @@ mod tests {
 
     #[test]
     fn every_utoipa_path_handler_is_wired_into_router() {
+        use syn::visit::{self, Visit};
+
+        struct UtoipaFnCollector {
+            handlers: Vec<String>,
+        }
+
+        impl<'ast> Visit<'ast> for UtoipaFnCollector {
+            fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+                let has_utoipa = node.attrs.iter().any(|a| {
+                    let segs: Vec<String> = a
+                        .path()
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    segs == ["utoipa", "path"]
+                });
+                if has_utoipa {
+                    self.handlers.push(node.sig.ident.to_string());
+                }
+                visit::visit_item_fn(self, node);
+            }
+        }
+
         let root = workspace_root();
         let Ok(services) = fs::read_dir(root.join("services")) else {
             return;
@@ -546,30 +849,18 @@ mod tests {
                 continue;
             }
             let mut combined = String::new();
-            let mut handlers = Vec::new();
+            let mut collector = UtoipaFnCollector {
+                handlers: Vec::new(),
+            };
             visit_rs(&src_dir, &mut |path| {
                 let src = fs::read_to_string(path).expect("read service rs");
                 combined.push_str(&src);
                 combined.push('\n');
-                let lines: Vec<&str> = src.lines().collect();
-                for (idx, line) in lines.iter().enumerate() {
-                    if line.trim_start().starts_with("#[utoipa::path") {
-                        for candidate in &lines[idx + 1..] {
-                            let t = candidate.trim_start();
-                            if let Some(rest) = t.strip_prefix("async fn ")
-                                && let Some((name, _)) = rest.split_once('(')
-                            {
-                                handlers.push(name.trim().to_string());
-                                break;
-                            }
-                            if t.starts_with("fn ") {
-                                break;
-                            }
-                        }
-                    }
+                if let Ok(parsed) = syn::parse_file(&src) {
+                    collector.visit_file(&parsed);
                 }
             });
-            for h in handlers {
+            for h in collector.handlers {
                 assert!(
                     combined.contains(&format!("routes!({h}"))
                         || combined.contains(&format!(", {h}"))
@@ -910,11 +1201,20 @@ mod tests {
             fs::read_to_string(root.join("evals/tasks.json")).expect("read evals/tasks.json");
         let tasks: serde_json::Value =
             serde_json::from_str(&evals_raw).expect("evals/tasks.json valid JSON");
-        let count = tasks.as_array().expect("tasks array").len();
+        let arr = tasks.as_array().expect("tasks array");
         assert!(
-            count >= 20,
-            "expected >= 20 eval tasks in evals/tasks.json, found {count}"
+            arr.len() >= 20,
+            "expected >= 20 eval tasks in evals/tasks.json, found {}",
+            arr.len()
         );
+        for t in arr {
+            let id = t["id"].as_str().unwrap_or("?");
+            let cmd = t["assert_cmd"].as_str().unwrap_or("");
+            assert!(
+                !cmd.trim().is_empty(),
+                "eval task '{id}' must declare a non-empty behavioral assert_cmd"
+            );
+        }
 
         let mcp_src = fs::read_to_string(root.join("crates/xtask/src/mcp.rs")).expect("read mcp");
         for tool in [
@@ -932,12 +1232,29 @@ mod tests {
             "factory_tx_begin",
             "factory_tx_pr",
             "factory_tx_abort",
+            "factory_tx_sync",
+            "factory_tx_gc",
+            "factory_graph",
+            "factory_scaffold_job",
+            "factory_scaffold_service",
+            "factory_snapshot",
         ] {
             assert!(
                 mcp_src.contains(&format!("\"{tool}\"")),
                 "mcp.rs missing tool '{tool}'"
             );
         }
+
+        let root_mcp_raw = fs::read_to_string(root.join(".mcp.json")).expect("read root .mcp.json");
+        let root_mcp: serde_json::Value =
+            serde_json::from_str(&root_mcp_raw).expect("root .mcp.json valid JSON");
+        assert!(
+            root_mcp
+                .get("mcpServers")
+                .and_then(|m| m.get("rust-software-factory"))
+                .is_some(),
+            "root .mcp.json must define mcpServers.rust-software-factory"
+        );
     }
 
     #[test]

@@ -58,58 +58,61 @@ build:
     docker compose build
 
 env-sync:
-    command -v cargo >/dev/null && cargo factory env-sync || {{tools}} cargo factory env-sync
+    if command -v cargo >/dev/null 2>&1; then cargo factory env-sync; else {{tools}} cargo factory env-sync; fi
 
 verify:
-    command -v cargo >/dev/null && cargo factory verify || {{tools}} cargo factory verify
+    if command -v cargo >/dev/null 2>&1; then cargo factory verify; else {{tools}} cargo factory verify; fi
+
+graph *args:
+    if command -v cargo >/dev/null 2>&1; then cargo factory graph {{args}}; else {{tools}} cargo factory graph {{args}}; fi
 
 doctor:
-    command -v cargo >/dev/null && cargo factory doctor || {{tools}} cargo factory doctor
+    if command -v cargo >/dev/null 2>&1; then cargo factory doctor; else {{tools}} cargo factory doctor; fi
 
 snapshot label="manual":
-    command -v cargo >/dev/null && cargo factory snapshot --label "{{label}}" || {{tools}} cargo factory snapshot --label "{{label}}"
+    if command -v cargo >/dev/null 2>&1; then cargo factory snapshot --label "{{label}}"; else {{tools}} cargo factory snapshot --label "{{label}}"; fi
 
 undo tag="" apply="false":
     if [[ "{{apply}}" == "true" ]]; then \
-      command -v cargo >/dev/null && cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }} --apply || {{tools}} cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }} --apply; \
+      if command -v cargo >/dev/null 2>&1; then cargo factory undo {{ if tag != "" { "--tag '" + tag + "'" } else { "" } }} --apply; else {{tools}} cargo factory undo {{ if tag != "" { "--tag '" + tag + "'" } else { "" } }} --apply; fi; \
     else \
-      command -v cargo >/dev/null && cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }} || {{tools}} cargo factory undo {{ if tag != "" { "--tag " + tag } else { "" } }}; \
+      if command -v cargo >/dev/null 2>&1; then cargo factory undo {{ if tag != "" { "--tag '" + tag + "'" } else { "" } }}; else {{tools}} cargo factory undo {{ if tag != "" { "--tag '" + tag + "'" } else { "" } }}; fi; \
     fi
 
 contracts:
-    command -v cargo >/dev/null && (cargo factory openapi-export && cargo factory codegen-ts) || {{tools}} sh -c "cargo factory openapi-export && cargo factory codegen-ts"
+    if command -v cargo >/dev/null 2>&1; then cargo factory openapi-export && cargo factory codegen-ts; else {{tools}} bash -c "cargo factory openapi-export && cargo factory codegen-ts"; fi
 
 validate-spec:
-    command -v cargo >/dev/null && cargo factory validate-spec --all || {{tools}} cargo factory validate-spec --all
+    if command -v cargo >/dev/null 2>&1; then cargo factory validate-spec --all; else {{tools}} cargo factory validate-spec --all; fi
 
 generate spec apply="false":
     if [[ "{{apply}}" == "true" ]]; then \
-      command -v cargo >/dev/null && cargo factory generate --spec "{{spec}}" --apply || {{tools}} cargo factory generate --spec "{{spec}}" --apply; \
+      if command -v cargo >/dev/null 2>&1; then cargo factory generate --spec "{{spec}}" --apply; else {{tools}} cargo factory generate --spec "{{spec}}" --apply; fi; \
     else \
-      command -v cargo >/dev/null && cargo factory generate --spec "{{spec}}" || {{tools}} cargo factory generate --spec "{{spec}}"; \
+      if command -v cargo >/dev/null 2>&1; then cargo factory generate --spec "{{spec}}"; else {{tools}} cargo factory generate --spec "{{spec}}"; fi; \
     fi
 
 mcp:
-    command -v cargo >/dev/null && cargo factory mcp || {{tools}} cargo factory mcp
+    ./scripts/mcp-stdio.sh
 
 tx-status:
-    command -v cargo >/dev/null && cargo factory tx status || {{tools}} cargo factory tx status
+    if command -v cargo >/dev/null 2>&1; then cargo factory tx status; else {{tools}} cargo factory tx status; fi
 
 tx-pr name title auto_merge="false":
     if [[ "{{auto_merge}}" == "true" ]]; then \
-      command -v cargo >/dev/null && cargo factory tx pr "{{name}}" --title "{{title}}" --auto-merge || {{tools}} cargo factory tx pr "{{name}}" --title "{{title}}" --auto-merge; \
+      if command -v cargo >/dev/null 2>&1; then cargo factory tx pr "{{name}}" --title "{{title}}" --auto-merge; else {{tools}} cargo factory tx pr "{{name}}" --title "{{title}}" --auto-merge; fi; \
     else \
-      command -v cargo >/dev/null && cargo factory tx pr "{{name}}" --title "{{title}}" || {{tools}} cargo factory tx pr "{{name}}" --title "{{title}}"; \
+      if command -v cargo >/dev/null 2>&1; then cargo factory tx pr "{{name}}" --title "{{title}}"; else {{tools}} cargo factory tx pr "{{name}}" --title "{{title}}"; fi; \
     fi
 
 tx-sync name:
-    command -v cargo >/dev/null && cargo factory tx sync "{{name}}" || {{tools}} cargo factory tx sync "{{name}}"
+    if command -v cargo >/dev/null 2>&1; then cargo factory tx sync "{{name}}"; else {{tools}} cargo factory tx sync "{{name}}"; fi
 
 tx-gc:
-    command -v cargo >/dev/null && cargo factory tx gc || {{tools}} cargo factory tx gc
+    if command -v cargo >/dev/null 2>&1; then cargo factory tx gc; else {{tools}} cargo factory tx gc; fi
 
 check-migrations:
-    command -v cargo >/dev/null && cargo factory check-migrations || {{tools}} cargo factory check-migrations
+    if command -v cargo >/dev/null 2>&1; then cargo factory check-migrations; else {{tools}} cargo factory check-migrations; fi
 
 new-app-instance *args:
     ./scripts/new-app-instance.sh {{args}}

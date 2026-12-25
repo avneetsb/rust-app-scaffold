@@ -4,6 +4,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod context;
+mod graph;
 mod mcp;
 mod migrations_lint;
 mod tx;
@@ -56,12 +57,12 @@ enum Commands {
         #[arg(long)]
         password: String,
     },
-    /// Assemble a token-budgeted AST v2 Context Pack (<4k tokens) for small/local LLMs.
+    /// Assemble a token-budgeted AST v4 Context Pack (<4k tokens) for small/local LLMs.
     Context {
         /// Plain-English task description or Bead ID.
         #[arg(long)]
         task: String,
-        /// Optional crate or service focus (e.g. `app-jobs`, `api-gateway`).
+        /// Optional crate, service, or `ui` focus (e.g. `app-jobs`, `api-gateway`, `ui`).
         #[arg(long)]
         focus: Option<String>,
         /// Approximate token budget (4 chars ~= 1 token).
@@ -74,12 +75,24 @@ enum Commands {
         #[arg(long)]
         no_exemplars: bool,
     },
+    /// Pure-Rust workspace dependency and symbol impact analyzer.
+    Graph {
+        /// Symbol identifier to scan for definitions and references.
+        #[arg(long)]
+        symbol: Option<String>,
+        /// Package/crate name to inspect dependencies and transitive dependents.
+        #[arg(long = "crate")]
+        package: Option<String>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Atomic Git worktree transaction manager for safe autonomous agent edits.
     Tx {
         #[command(subcommand)]
         action: TxAction,
     },
-    /// Run zero-dependency stdio MCP (JSON-RPC 2.0) server exposing 7 factory tools.
+    /// Run zero-dependency stdio MCP v2 (JSON-RPC 2.0) server exposing 20 factory tools.
     Mcp,
     /// Analyze SeaORM migrations (`up()`) for destructive SQL operations.
     CheckMigrations {
@@ -283,7 +296,8 @@ enum TxAction {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let root = repo_root()?;
+    let root = work_root()?;
+    let primary_root = tx_root().unwrap_or_else(|_| root.clone());
 
     match cli.command {
         Commands::Verify {
@@ -321,14 +335,19 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::Graph {
+            symbol,
+            package,
+            json,
+        } => cmd_graph(&root, symbol.as_deref(), package.as_deref(), json),
         Commands::Tx { action } => match action {
             TxAction::Begin { name, from_origin } => {
-                let rec = tx::tx_begin_with_origin(&root, &name, from_origin)?;
+                let rec = tx::tx_begin_with_origin(&primary_root, &name, from_origin)?;
                 println!("{}", serde_json::to_string_pretty(&rec)?);
                 Ok(())
             }
             TxAction::Status => {
-                let list = tx::tx_status(&root)?;
+                let list = tx::tx_status(&primary_root)?;
                 println!("{}", serde_json::to_string_pretty(&list)?);
                 Ok(())
             }
@@ -338,7 +357,13 @@ fn main() -> Result<()> {
                 skip_verify,
                 allow_local_main,
             } => {
-                let sha = tx::tx_commit(&root, &name, &message, skip_verify, allow_local_main)?;
+                let sha = tx::tx_commit(
+                    &primary_root,
+                    &name,
+                    &message,
+                    skip_verify,
+                    allow_local_main,
+                )?;
                 println!("[TX COMMIT OK] Merged '{name}' ({sha})");
                 Ok(())
             }
@@ -351,7 +376,7 @@ fn main() -> Result<()> {
                 skip_verify,
             } => {
                 let url = tx::tx_pr(
-                    &root,
+                    &primary_root,
                     &name,
                     &tx::TxPrOptions {
                         title: &title,
@@ -365,22 +390,22 @@ fn main() -> Result<()> {
                 Ok(())
             }
             TxAction::Sync { name } => {
-                let sha = tx::tx_sync(&root, &name)?;
+                let sha = tx::tx_sync(&primary_root, &name)?;
                 println!("[TX SYNC OK] Rebased '{name}' onto origin/main ({sha})");
                 Ok(())
             }
             TxAction::Gc => {
-                let cleaned = tx::tx_gc(&root)?;
+                let cleaned = tx::tx_gc(&primary_root)?;
                 println!("{}", serde_json::to_string_pretty(&cleaned)?);
                 Ok(())
             }
             TxAction::Abort { name } => {
-                tx::tx_abort(&root, &name)?;
+                tx::tx_abort(&primary_root, &name)?;
                 println!("[TX ABORT OK] Removed '{name}'");
                 Ok(())
             }
         },
-        Commands::Mcp => mcp::run_stdio_server(&root),
+        Commands::Mcp => mcp::run_stdio_server(&primary_root),
         Commands::CheckMigrations { json, strict } => {
             let report = migrations_lint::lint_migrations(&root)?;
             if json {
@@ -391,10 +416,11 @@ fn main() -> Result<()> {
                     report.files_scanned, report.error_count, report.warning_count
                 );
                 for f in &report.findings {
-                    println!(
-                        "  [{:?}] {}:{} ({}) — {}",
-                        f.severity, f.file, f.line, f.rule, f.message
-                    );
+                    let tag = match f.severity {
+                        migrations_lint::MigrationSeverity::Error => "[MIGRATION ERROR]",
+                        migrations_lint::MigrationSeverity::Warning => "[MIGRATION WARN]",
+                    };
+                    println!("  {tag} {}:{} ({}) — {}", f.file, f.line, f.rule, f.message);
                 }
             }
             if report.error_count > 0 || (strict && report.warning_count > 0) {
@@ -458,7 +484,7 @@ fn main() -> Result<()> {
     }
 }
 
-fn repo_root() -> Result<PathBuf> {
+fn work_root() -> Result<PathBuf> {
     let mut cur = std::env::current_dir()?;
     loop {
         if cur.join("Cargo.toml").exists() && cur.join("AGENTS.md").exists() {
@@ -468,6 +494,87 @@ fn repo_root() -> Result<PathBuf> {
             anyhow::bail!("Could not locate workspace root (Cargo.toml + AGENTS.md)");
         }
     }
+}
+
+/// Resolve the primary repository root (parent of `--git-common-dir`) so `cargo factory tx`
+/// commands work identically whether executed from the main checkout or inside `.factory-tx/<slug>`.
+fn tx_root() -> Result<PathBuf> {
+    if let Ok(out) = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        && out.status.success()
+    {
+        let common_dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if let Some(parent) = common_dir.parent()
+            && parent.join("Cargo.toml").exists()
+        {
+            return Ok(parent.to_path_buf());
+        }
+    }
+    work_root()
+}
+
+fn cmd_graph(
+    root: &Path,
+    symbol: Option<&str>,
+    package: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
+    if let Some(sym) = symbol {
+        let report = graph::symbol_impact(root, sym)?;
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!(
+                "=== Symbol Impact: `{}` ===\nDefinitions: {}\nReferences : {}\nDirect pkgs: {}\nTransitive : {}",
+                report.query,
+                report.definitions.len(),
+                report.references.len(),
+                report.direct_packages.join(", "),
+                report.transitive_dependents.join(", ")
+            );
+            for d in &report.definitions {
+                println!("  DEF {}:{}  {}", d.file, d.line, d.snippet);
+            }
+            for r in report.references.iter().take(25) {
+                println!("  REF {}:{}  {}", r.file, r.line, r.snippet);
+            }
+        }
+        return Ok(());
+    }
+    let g = graph::build_workspace_graph(root)?;
+    if let Some(pkg) = package {
+        let deps = g.dependencies.get(pkg).cloned().unwrap_or_default();
+        let rev = g.dependents.get(pkg).cloned().unwrap_or_default();
+        let trans = graph::transitive_dependents(&g, &[pkg.to_string()]);
+        if json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "package": pkg,
+                    "dependencies": deps,
+                    "direct_dependents": rev,
+                    "transitive_dependents": trans,
+                }))?
+            );
+        } else {
+            println!(
+                "=== Package Graph: `{pkg}` ===\nDependencies         : {}\nDirect dependents    : {}\nTransitive dependents: {}",
+                deps.join(", "),
+                rev.join(", "),
+                trans.join(", ")
+            );
+        }
+        return Ok(());
+    }
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&g)?);
+    } else {
+        for (pkg, deps) in &g.dependencies {
+            println!("{pkg:20} -> [{}]", deps.join(", "));
+        }
+    }
+    Ok(())
 }
 
 fn cmd_verify(
@@ -567,7 +674,7 @@ fn cmd_snapshot(root: &Path, label: Option<&str>) -> Result<()> {
 
 fn cmd_undo(root: &Path, tag: Option<&str>, apply: bool) -> Result<()> {
     let target_tag = match tag {
-        Some(t) => t.to_string(),
+        Some(t) => validate_snapshot_tag(t)?,
         None => {
             let out = Command::new("git")
                 .args(["tag", "-l", "factory-snap-*", "--sort=-creatordate"])
@@ -582,7 +689,7 @@ fn cmd_undo(root: &Path, tag: Option<&str>, apply: bool) -> Result<()> {
             if first.is_empty() {
                 anyhow::bail!("No factory-snap-* tags found. Run `cargo factory snapshot` first.");
             }
-            first
+            validate_snapshot_tag(&first)?
         }
     };
 
@@ -624,10 +731,12 @@ fn cmd_undo(root: &Path, tag: Option<&str>, apply: bool) -> Result<()> {
         }
         let restore_status = child.wait()?;
         if !restore_status.success() {
-            eprintln!("[UNDO WARN] DB restore exited with {restore_status}");
-        } else {
-            println!("[UNDO OK] Restored DB from `{}`.", dump_path.display());
+            anyhow::bail!(
+                "DB restore from '{}' failed (exit {restore_status}); git working tree was reset to '{target_tag}'",
+                dump_path.display()
+            );
         }
+        println!("[UNDO OK] Restored DB from `{}`.", dump_path.display());
     }
     println!("[UNDO OK] Restored git working tree to `{target_tag}`.");
     Ok(())
@@ -697,15 +806,53 @@ fn cmd_doctor(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cmd_pitfall(root: &Path, symptom: &str, cause: &str, fix: &str) -> Result<()> {
+fn escape_markdown_cell(raw: &str) -> String {
+    raw.replace(['\r', '\n'], " ").replace('|', "\\|")
+}
+
+/// Safely append an escaped pitfall entry to `docs/context/PITFALLS_LEDGER.md`.
+pub(crate) fn append_pitfall(
+    root: &Path,
+    symptom: &str,
+    cause: &str,
+    fix: &str,
+) -> Result<PathBuf> {
     let path = root.join("docs/context/PITFALLS_LEDGER.md");
     let mut existing = fs::read_to_string(&path).unwrap_or_default();
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        existing.push('\n');
+    }
     let date = Utc::now().format("%Y-%m-%d");
-    let row = format!("| {date} | {symptom} | {cause} | {fix} |\n");
+    let row = format!(
+        "| {date} | {} | {} | {} |\n",
+        escape_markdown_cell(symptom.trim()),
+        escape_markdown_cell(cause.trim()),
+        escape_markdown_cell(fix.trim()),
+    );
     existing.push_str(&row);
     fs::write(&path, existing)?;
+    Ok(path)
+}
+
+fn cmd_pitfall(root: &Path, symptom: &str, cause: &str, fix: &str) -> Result<()> {
+    let path = append_pitfall(root, symptom, cause, fix)?;
     println!("[PITFALL RECORDED] Added entry to {}", path.display());
     Ok(())
+}
+
+fn validate_snapshot_tag(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    if !s.starts_with("factory-snap-")
+        || s.len() > 80
+        || !s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.'
+        })
+    {
+        anyhow::bail!(
+            "invalid snapshot tag '{s}': must start with 'factory-snap-' and contain only [a-z0-9._-]"
+        );
+    }
+    Ok(s.to_string())
 }
 
 fn sanitize_label(raw: &str) -> String {
@@ -934,11 +1081,17 @@ fn cmd_codegen_ts(root: &Path) -> Result<()> {
     let mount = format!("{}:/work", root.display());
     let script = r#"
 set -e
+BIN="/work/ui/node_modules/.bin/openapi-typescript"
 for spec in /work/contracts/openapi/*.json; do
   base=$(basename "$spec" .json)
   out="/work/ui/src/generated/${base}.d.ts"
   echo "// @generated — DO NOT EDIT. Regenerate via \`cargo factory codegen-ts\`." > "$out"
-  npx --yes openapi-typescript@7 "$spec" >> "$out"
+  if [ -x "$BIN" ]; then
+    "$BIN" "$spec" >> "$out"
+  else
+    npx --yes openapi-typescript@7.6.1 "$spec" >> "$out"
+  fi
+  chmod 0644 "$out"
 done
 "#;
     let status = Command::new("docker")
@@ -1186,6 +1339,20 @@ fn compute_missing_env_entries(
     let env = fs::read_to_string(env_path)
         .with_context(|| format!("failed to read {}", env_path.display()))?;
     Ok(find_missing_env_entries(&example, &env))
+}
+
+/// In-process `.env` drift check reused by `verify::run_verify` and `mcp::factory_doctor`.
+pub(crate) fn check_env_sync_in_process(root: &Path) -> Result<Vec<String>> {
+    let example_path = root.join(".env.example");
+    let env_path = root.join(".env");
+    if !example_path.exists() {
+        anyhow::bail!("Missing {}", example_path.display());
+    }
+    if !env_path.exists() {
+        return Ok(Vec::new());
+    }
+    let missing = compute_missing_env_entries(&example_path, &env_path)?;
+    Ok(missing.into_iter().map(|(k, _)| k).collect())
 }
 
 fn cmd_env_sync(root: &Path, check_only: bool, require_env: bool) -> Result<()> {

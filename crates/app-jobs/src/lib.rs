@@ -1000,6 +1000,7 @@ impl JobStore for SeaOrmJobStore {
             placeholders.push(format!("${}", idx + 3));
             values.push(kind.clone().into());
         }
+        // ARCH_ALLOW_STATIC_SQL: dynamic positional placeholders ($3..$N) only; all kind values are bound via SeaORM parameters
         let sql = format!(
             "UPDATE background_jobs \
              SET status = 'running', last_run_at = $1, updated_at = $1, progress_pct = 0, progress_message = 'started' \

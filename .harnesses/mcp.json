@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "rust-software-factory": {
-      "command": "cargo",
-      "args": ["factory", "mcp"],
-      "description": "Zero-dependency stdio MCP server exposing 14 tools: factory_context, factory_verify, factory_validate_spec, factory_generate, factory_doctor, factory_pitfall_record, factory_tx_status, factory_check_migrations, factory_env_sync, factory_openapi_export, factory_policy_check, factory_tx_begin, factory_tx_pr, and factory_tx_abort."
+      "command": "./scripts/mcp-stdio.sh",
+      "args": [],
+      "description": "Zero-dependency stdio MCP v2 server exposing 20 tools (context, verify, validate_spec, generate, doctor, pitfall_record, tx_status, check_migrations, env_sync, openapi_export, policy_check, tx_begin, tx_pr, tx_abort, tx_sync, tx_gc, graph, scaffold_job, scaffold_service, snapshot), resources, and prompts."
     }
   }
 }

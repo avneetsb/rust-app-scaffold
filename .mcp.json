@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "rust-software-factory": {
+      "command": "./scripts/mcp-stdio.sh",
+      "args": [],
+      "description": "Zero-dependency stdio MCP v2 server (20 tools + resources + prompts) for Software Factory v4."
+    }
+  }
+}

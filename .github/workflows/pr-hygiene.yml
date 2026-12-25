@@ -57,13 +57,27 @@ jobs:
           GUARDRAIL_TOUCHED=()
           while IFS= read -r f; do
             [[ -z "${f}" ]] && continue
-            case "${f}" in
-              .env|.env.local|*.pem|*.key|id_rsa|id_ed25519)
+            base_name="$(basename "${f}")"
+            case "${base_name}" in
+              .env|*.pem|*.key|*.p12|*.pfx|id_rsa|id_ed25519|id_ecdsa|unseal-keys.json)
                 echo "[PR-HYGIENE ERROR] Refusing secret/env file in PR: ${f}" >&2
                 exit 1
                 ;;
-              deny.toml|scripts/check-architecture.sh|scripts/policy-proxy.sh|\
-              .githooks/*|crates/arch-tests/src/lib.rs|.github/workflows/*|infra/github/*)
+              .env.*)
+                if [[ "${base_name}" != ".env.example" ]]; then
+                  echo "[PR-HYGIENE ERROR] Refusing secret/env file in PR: ${f}" >&2
+                  exit 1
+                fi
+                ;;
+            esac
+            case "${f}" in
+              deny.toml|clippy.toml|rust-toolchain.toml|\
+              scripts/check-architecture.sh|scripts/policy-proxy.sh|\
+              scripts/check-docs.sh|scripts/check-docs-freshness.sh|\
+              scripts/check-lifecycle.sh|scripts/check-all.sh|\
+              .githooks/*|crates/arch-tests/Cargo.toml|crates/arch-tests/src/lib.rs|\
+              crates/xtask/src/verify.rs|crates/xtask/src/migrations_lint.rs|\
+              .github/workflows/*|infra/github/*)
                 GUARDRAIL_TOUCHED+=("${f}")
                 ;;
             esac

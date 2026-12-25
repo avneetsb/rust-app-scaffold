@@ -1,0 +1,15 @@
+---
+description: Canonical Solo Software Factory v4 rules for Cursor agents
+alwaysApply: true
+---
+
+# Solo Software Factory v4 Rules
+
+- Canonical source of truth: `AGENTS.md`.
+- Bootstrap with `./scripts/mcp-stdio.sh` (20-tool MCP v2 server) or `cargo factory context --task "<goal>" --focus <crate|service|ui> --budget 4000`.
+- Check blast radius via `cargo factory graph --symbol <name>` before modifying shared APIs.
+- Container-first only (no host `cargo` assumed): use `docker compose -f compose.yaml -f compose.tools.yaml --profile tools run --rm -e CARGO_BUILD_JOBS=2 tools bash -c '...'`.
+- Reuse `crates/app-pools`, `app-auth`, `app-jobs`, `app-storage`, `app-notify`, `app-resilience`, `app-llm`, `app-io`, `app-audit`, `app-webhooks`.
+- Zero `unwrap`, `expect`, `panic`, `unsafe` in production Rust.
+- `main` is strictly PR-only with zero bypass. Use `cargo factory tx begin <slug> --from-origin` -> `cargo factory tx pr <slug> --title "feat(scope): ..."`.
+- Verify with `./scripts/policy-proxy.sh --base origin/main && cargo factory verify --fast --json --repair-hints`.

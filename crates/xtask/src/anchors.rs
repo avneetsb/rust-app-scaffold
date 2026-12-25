@@ -50,10 +50,11 @@ pub fn upsert_anchored_block(
     let end = style.end_marker(marker_id);
     let trimmed_block = block.trim_end_matches('\n');
 
-    // If marked region already exists, replace it in place.
-    if let Some(begin_pos) = content.find(&begin)
-        && let Some(end_rel) = content[begin_pos..].find(&end)
-    {
+    // If marked region already exists, replace it in place; bail if begin marker is unclosed.
+    if let Some(begin_pos) = content.find(&begin) {
+        let Some(end_rel) = content[begin_pos..].find(&end) else {
+            anyhow::bail!("corrupted/unclosed marker '{begin}' without matching '{end}'");
+        };
         let line_start = content[..begin_pos].rfind('\n').map_or(0, |p| p + 1);
         let indent = &content[line_start..begin_pos];
         let end_after = begin_pos + end_rel + end.len();
@@ -99,6 +100,14 @@ pub fn preserve_fill_slots(existing: &str, generated: &str) -> String {
             (
                 format!("{{/* FACTORY_FILL_BEGIN({slot}) */}}"),
                 format!("{{/* FACTORY_FILL_END({slot}) */}}"),
+            ),
+            (
+                format!("# FACTORY_FILL_BEGIN({slot})"),
+                format!("# FACTORY_FILL_END({slot})"),
+            ),
+            (
+                format!("<!-- FACTORY_FILL_BEGIN({slot}) -->"),
+                format!("<!-- FACTORY_FILL_END({slot}) -->"),
             ),
         ] {
             if let Some(bpos) = result.find(&begin)
@@ -241,5 +250,30 @@ const el = (
         assert!(!merged.contains("// default stub"));
         assert!(merged.contains("<span>Custom Badge</span>"));
         assert!(!merged.contains("{/* empty */}"));
+    }
+
+    #[test]
+    fn upsert_rejects_unclosed_begin_marker() {
+        let corrupted = "// FACTORY_GEN_BEGIN(foo)\nold();\n// FACTORY_ANCHOR:routes\n";
+        let err = upsert_anchored_block(
+            corrupted,
+            "// FACTORY_ANCHOR:routes",
+            "foo",
+            CommentStyle::Slash,
+            "new();",
+        )
+        .expect_err("unclosed marker must fail");
+        assert!(err.to_string().contains("corrupted/unclosed"));
+    }
+
+    #[test]
+    fn preserve_fill_slots_supports_hash_and_html_comments() {
+        let existing = "# FACTORY_FILL_BEGIN(cfg)\nCUSTOM_KEY=1\n# FACTORY_FILL_END(cfg)\n<!-- FACTORY_FILL_BEGIN(doc) -->\nCustom note\n<!-- FACTORY_FILL_END(doc) -->\n";
+        let fresh = "# FACTORY_FILL_BEGIN(cfg)\nDEFAULT_KEY=0\n# FACTORY_FILL_END(cfg)\n<!-- FACTORY_FILL_BEGIN(doc) -->\nPlaceholder\n<!-- FACTORY_FILL_END(doc) -->\n";
+        let merged = preserve_fill_slots(existing, fresh);
+        assert!(merged.contains("CUSTOM_KEY=1"));
+        assert!(!merged.contains("DEFAULT_KEY=0"));
+        assert!(merged.contains("Custom note"));
+        assert!(!merged.contains("Placeholder"));
     }
 }

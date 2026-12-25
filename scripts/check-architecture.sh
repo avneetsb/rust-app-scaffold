@@ -20,9 +20,10 @@ done
 grep -q 'shadcn-ui/ui' ui/components.json || fail "ui/components.json must reference shadcn-ui/ui"
 grep -q 'allshadcn.com' ui/components.json || fail "ui/components.json must reference allshadcn.com"
 
-# 2b. Enforce automatic API observability & Prometheus scrape registration for HTTP microservices
-for svc in services/api-gateway services/ml-service services/scaffold-demo services/factory-control; do
-  if [[ -d "${svc}" ]]; then
+# 2b. Auto-discover HTTP OpenAPI microservices and enforce observability & Prometheus scrape jobs
+for svc in services/*; do
+  [[ -d "${svc}" && -f "${svc}/Cargo.toml" && -f "${svc}/src/main.rs" ]] || continue
+  if grep -q 'utoipa-axum' "${svc}/Cargo.toml"; then
     svc_name="$(basename "${svc}")"
     grep -q 'observe_router' "${svc}/src/main.rs" || fail "${svc} must wrap its router with app_http::observe_router"
     grep -q '/metrics' "${svc}/src/main.rs" || fail "${svc} must expose /metrics"
@@ -65,9 +66,9 @@ scan_forbidden 'redis::Client::open\(' 'Direct redis::Client::open() forbidden; 
 scan_forbidden 'deadpool_redis::Config::from_url\(' 'Direct deadpool_redis pool forbidden; use app_pools::RedisPool'
 scan_forbidden 'sqlx::PgPool::connect' 'Direct PgPool::connect forbidden; use app_pools::DbPool'
 
-# 3b. Ensure UI components use typed api.* client instead of raw fetch()
-if grep -rnE 'fetch\(' ui/src/components/*.tsx 2>/dev/null; then
-  fail "Raw fetch() forbidden in ui/src/components/*.tsx; use typed helpers in ui/src/lib/api.ts"
+# 3b. Ensure UI components (recursively) use typed api.* client instead of raw fetch()
+if grep -rnE --include='*.tsx' --include='*.ts' '\bfetch\s*\(' ui/src/components/ 2>/dev/null; then
+  fail "Raw fetch() forbidden in ui/src/components/; use typed helpers in ui/src/lib/api.ts"
 fi
 
 # 4. Ensure services only depend on crates/* (never cross-import another service)

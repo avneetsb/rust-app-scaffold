@@ -17,8 +17,9 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --range)
+      [[ $# -ge 2 ]] || { echo "Error: --range requires <base>..<head>" >&2; exit 1; }
       MODE="range"
-      RANGE="${2:-}"
+      RANGE="$2"
       shift 2
       ;;
     *)
@@ -39,7 +40,7 @@ CTX="docs/context/PROJECT_CONTEXT.md"
 for dir in crates/*; do
   [[ -d "${dir}" ]] || continue
   name="$(basename "${dir}")"
-  if ! grep -q "${name}" "${CTX}"; then
+  if ! grep -Fq "\`${name}\`" "${CTX}" && ! grep -Fw "${name}" "${CTX}"; then
     fail "Crate '${name}' is not documented in ${CTX}"
   fi
 done
@@ -50,7 +51,7 @@ for dir in services/*; do
   if [[ "${name}" == "scaffold-demo" && ! -d "services/scaffold-demo" ]]; then
     continue
   fi
-  if ! grep -q "${name}" "${CTX}"; then
+  if ! grep -Fq "\`${name}\`" "${CTX}" && ! grep -Fw "${name}" "${CTX}"; then
     fail "Service '${name}' is not documented in ${CTX}"
   fi
 done
@@ -60,7 +61,7 @@ for mig in crates/app-migrations/src/m*.rs; do
   [[ -f "${mig}" ]] || continue
   base="$(basename "${mig}")"
   prefix="${base%%_*}"
-  if ! grep -q "${prefix}" "${MIG_DOC}"; then
+  if ! grep -Fw "${prefix}" "${MIG_DOC}"; then
     fail "Migration '${base}' (${prefix}) is not documented in ${MIG_DOC}"
   fi
 done
@@ -70,7 +71,7 @@ for doc in docs/*.md; do
   [[ -f "${doc}" ]] || continue
   base="$(basename "${doc}")"
   [[ "${base}" == "README.md" ]] && continue
-  if ! grep -q "${base}" "${DOCS_INDEX}"; then
+  if ! grep -Fq "${base}" "${DOCS_INDEX}"; then
     fail "Top-level guide 'docs/${base}' is not linked in ${DOCS_INDEX}"
   fi
 done
@@ -85,11 +86,13 @@ check_change_coupling() {
     return 0
   fi
 
-  local last_msg
-  last_msg="$(git log -1 --pretty=%s 2>/dev/null || true)"
-  if [[ "${last_msg}" == *"[skip-docs]"* ]]; then
-    echo "[DOCS-FRESHNESS INFO] Exempted via [skip-docs] commit marker."
-    return 0
+  if [[ "${MODE}" == "range" && -n "${RANGE}" ]]; then
+    local range_msgs
+    range_msgs="$(git log --format=%s "${RANGE}" 2>/dev/null || true)"
+    if [[ "${range_msgs}" == *"[skip-docs]"* ]]; then
+      echo "[DOCS-FRESHNESS INFO] Exempted via [skip-docs] commit marker in range."
+      return 0
+    fi
   fi
 
   local code_changed=""
