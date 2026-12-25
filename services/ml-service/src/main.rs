@@ -4,7 +4,8 @@ use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
 use app_config::AppConfig;
 use app_http::{ApiError, ErrorBody, HealthStatus, render_metrics};
 use app_ml::{MlFlowRequest, ModelRegistry, cosine_similarity};
-use app_pools::AsyncTaskPool;
+use app_pools::{AsyncTaskPool, HttpClientPool};
+use app_secrets::{OpenBaoClient, hydrate_config_secrets};
 use axum::{Json, Router, extract::State, middleware, response::IntoResponse, routing::get};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
@@ -83,13 +84,22 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&api)?);
         return Ok(());
     }
-    let config = Arc::new(AppConfig::from_env()?);
+    let mut config = AppConfig::from_env()?;
     let service_name = if config.service_name == "app" {
         config.ml_service_name.clone()
     } else {
         config.service_name.clone()
     };
     let _log_guard = app_telemetry::init(&service_name, &config)?;
+
+    if config.openbao_hydrate {
+        let http = HttpClientPool::build(&config)?;
+        let secrets = OpenBaoClient::new(&config, http);
+        if let Err(err) = hydrate_config_secrets(&mut config, &secrets).await {
+            tracing::warn!(error = %err, "openbao secret hydration failed in ml-service; continuing with env config");
+        }
+    }
+    let config = Arc::new(config);
 
     let registry = Arc::new(ModelRegistry::with_baseline(
         config.ml_model_default.clone(),

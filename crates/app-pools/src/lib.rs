@@ -379,12 +379,26 @@ impl<T: Send + 'static> WritePool<T> {
         Self { tx, worker }
     }
 
+    /// Submit one item to the bounded writer pool, returning ownership on backpressure or close.
+    pub async fn submit_or_return(&self, item: T, timeout: Duration) -> Result<(), (T, AppError)> {
+        match tokio::time::timeout(timeout, self.tx.reserve()).await {
+            Ok(Ok(permit)) => {
+                permit.send(item);
+                Ok(())
+            }
+            Ok(Err(_)) => Err((item, AppError::Unavailable("write pool closed".to_string()))),
+            Err(_) => Err((
+                item,
+                AppError::Unavailable("write pool backpressure timeout".to_string()),
+            )),
+        }
+    }
+
     /// Submit one item to the bounded writer pool with backpressure timeout.
     pub async fn submit(&self, item: T, timeout: Duration) -> AppResult<()> {
-        tokio::time::timeout(timeout, self.tx.send(item))
+        self.submit_or_return(item, timeout)
             .await
-            .map_err(|_| AppError::Unavailable("write pool backpressure timeout".to_string()))?
-            .map_err(|_| AppError::Unavailable("write pool closed".to_string()))
+            .map_err(|(_, err)| err)
     }
 
     /// Close the channel and wait until all queued items have been flushed.
@@ -431,6 +445,37 @@ mod tests {
         assert!(pool.shutdown().await.is_ok());
         let values = flushed.lock().map(|g| g.clone()).unwrap_or_default();
         assert_eq!(values, vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn write_pool_submit_or_return_returns_item_on_timeout() {
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        let pool = WritePool::spawn(1, 1, Duration::from_secs(60), move |_batch| {
+            let mut rx = release_rx.clone();
+            async move {
+                let _ = rx.wait_for(|v| *v).await;
+                Ok(())
+            }
+        });
+        assert!(
+            pool.submit_or_return(10_u32, Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
+        // Wait briefly so worker pulls item 10 and blocks, then fill channel capacity=1.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            pool.submit_or_return(20_u32, Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
+        let err = pool
+            .submit_or_return(30_u32, Duration::from_millis(30))
+            .await
+            .expect_err("full pool should time out");
+        assert_eq!(err.0, 30_u32);
+        let _ = release_tx.send(true);
+        assert!(pool.shutdown().await.is_ok());
     }
 
     #[test]

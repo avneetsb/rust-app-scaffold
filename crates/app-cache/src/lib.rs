@@ -99,14 +99,10 @@ where
 {
     match get_json::<T>(cache, key).await {
         Ok(Some(hit)) => {
-            metrics::counter!("cache_ops_total", "op" => "get", "result" => "hit").increment(1);
             return Ok(hit);
         }
-        Ok(None) => {
-            metrics::counter!("cache_ops_total", "op" => "get", "result" => "miss").increment(1);
-        }
+        Ok(None) => {}
         Err(err) => {
-            metrics::counter!("cache_ops_total", "op" => "get", "result" => "error").increment(1);
             tracing::warn!(error = %err, key, "cache read failed; falling back to source loader");
         }
     }
@@ -344,5 +340,21 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn in_memory_cache_and_get_or_load_json_handle_corrupt_json_gracefully() {
+        let cache = InMemoryCache::default();
+        assert!(cache.set_raw("corrupt:1", "{not-json", 60).await.is_ok());
+        let recovered: Sample = get_or_load_json(&cache, "corrupt:1", 60, || async {
+            Ok(Sample {
+                id: 7,
+                label: "recovered".to_string(),
+            })
+        })
+        .await
+        .expect("corrupt cache falls back to loader");
+        assert_eq!(recovered.id, 7);
+        assert_eq!(recovered.label, "recovered");
     }
 }

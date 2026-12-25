@@ -772,6 +772,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn docker_and_toolchain_versions_match() {
+        let root = workspace_root();
+        let tc = fs::read_to_string(root.join("rust-toolchain.toml")).expect("read toolchain");
+        let channel_line = tc
+            .lines()
+            .find(|l| l.trim_start().starts_with("channel"))
+            .expect("channel line present");
+        let version = channel_line
+            .split('"')
+            .nth(1)
+            .expect("quoted version in rust-toolchain.toml");
+        let mut parts = version.split('.');
+        let major = parts.next().expect("major");
+        let minor = parts.next().expect("minor");
+        let expected_rust_df = format!("FROM rust:{major}.{minor}-slim-bookworm");
+        let expected_tools_df = format!("FROM rust:{major}.{minor}-bookworm");
+        let rust_df = fs::read_to_string(root.join("infra/docker/Dockerfile.rust"))
+            .expect("read Dockerfile.rust");
+        let tools_df = fs::read_to_string(root.join("infra/docker/Dockerfile.tools"))
+            .expect("read Dockerfile.tools");
+        assert!(
+            rust_df.contains(&expected_rust_df),
+            "Dockerfile.rust must contain '{expected_rust_df}' matching rust-toolchain.toml ({version})"
+        );
+        assert!(
+            tools_df.contains(&expected_tools_df),
+            "Dockerfile.tools must contain '{expected_tools_df}' matching rust-toolchain.toml ({version})"
+        );
+    }
+
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

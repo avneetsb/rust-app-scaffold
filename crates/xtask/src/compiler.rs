@@ -255,7 +255,7 @@ fn sample_rust_value(f: &FieldSpec, variant: usize) -> String {
         }
         FieldType::I64 => format!("{}", (variant + 1) * 100),
         FieldType::F64 => format!("{}.5", variant + 1),
-        FieldType::Bool => (variant % 2 == 0).to_string(),
+        FieldType::Bool => variant.is_multiple_of(2).to_string(),
         FieldType::Uuid => "Uuid::nil()".to_string(),
         FieldType::Date => {
             "chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap_or_default()".to_string()

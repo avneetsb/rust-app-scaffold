@@ -1,6 +1,7 @@
 //! `event-worker`: NATS JetStream consumer with post-commit batched [`WritePool`] persistence,
 //! DLQ routing with owner alerts, and the production [`JobEngine`] background/cron scheduler.
 
+use app_audit::{AuditStore, SeaOrmAuditStore};
 use app_config::AppConfig;
 use app_core::{AppError, AppResult};
 use app_db::{TelemetryRow, insert_telemetry_batch};
@@ -11,9 +12,10 @@ use app_jobs::{
 };
 use app_notify::{Notification, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, WritePool};
+use app_secrets::{OpenBaoClient, hydrate_config_secrets};
 use async_trait::async_trait;
 use axum::{Router, routing::get};
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use futures::StreamExt;
 use sea_orm::{ConnectionTrait, Statement};
 use std::sync::Arc;
@@ -25,9 +27,40 @@ struct PendingEvent {
     msg: app_pools::async_nats::jetstream::Message,
 }
 
-/// Ensures current + next 2 monthly partitions exist for `telemetry_events`.
+fn parse_partition_year_month(name: &str) -> Option<(i32, u32)> {
+    let suffix = name.strip_prefix("telemetry_events_")?;
+    let (y_str, m_str) = suffix.split_once('_')?;
+    if y_str.len() != 4 || m_str.len() != 2 {
+        return None;
+    }
+    let year: i32 = y_str.parse().ok()?;
+    let month: u32 = m_str.parse().ok()?;
+    (1..=12).contains(&month).then_some((year, month))
+}
+
+fn expired_partition_names(names: &[String], today: NaiveDate, retention_days: u32) -> Vec<String> {
+    let cutoff = today - ChronoDuration::days(i64::from(retention_days.max(30)));
+    let mut expired = Vec::new();
+    for name in names {
+        let Some((year, month)) = parse_partition_year_month(name) else {
+            continue;
+        };
+        let next_total = (year * 12) + (month as i32 - 1) + 1;
+        let next_year = next_total.div_euclid(12);
+        let next_month = (next_total.rem_euclid(12) + 1) as u32;
+        if let Some(month_end_exclusive) = NaiveDate::from_ymd_opt(next_year, next_month, 1)
+            && month_end_exclusive <= cutoff
+        {
+            expired.push(format!("telemetry_events_{year:04}_{month:02}"));
+        }
+    }
+    expired
+}
+
+/// Ensures current + next 2 monthly partitions exist and prunes expired partitions.
 struct EnsurePartitionsHandler {
     db: DbPool,
+    retention_days: u32,
 }
 
 #[async_trait]
@@ -69,9 +102,65 @@ impl JobHandler for EnsurePartitionsHandler {
                 .map_err(|e| AppError::Database(format!("partition {part_name} failed: {e}")))?;
             ensured.push(part_name);
         }
-        ctx.report_progress(100, "monthly partitions ensured")
+
+        let mut pruned = Vec::new();
+        if let Ok(rows) = self
+            .db
+            .conn()
+            .query_all_raw(Statement::from_string(
+                backend,
+                "SELECT c.relname FROM pg_inherits i \
+                 JOIN pg_class c ON c.oid = i.inhrelid \
+                 JOIN pg_class p ON p.oid = i.inhparent \
+                 WHERE p.relname = 'telemetry_events'"
+                    .to_string(),
+            ))
+            .await
+        {
+            let existing: Vec<String> = rows
+                .iter()
+                .filter_map(|r| r.try_get::<String>("", "relname").ok())
+                .collect();
+            for part_name in expired_partition_names(&existing, now, self.retention_days) {
+                let drop_sql = format!("DROP TABLE IF EXISTS public.{part_name}");
+                if self
+                    .db
+                    .conn()
+                    .execute_raw(Statement::from_string(backend, drop_sql))
+                    .await
+                    .is_ok()
+                {
+                    pruned.push(part_name);
+                }
+            }
+        }
+
+        ctx.report_progress(100, "monthly partitions ensured and pruned")
             .await?;
-        Ok(serde_json::json!({ "partitions": ensured }))
+        Ok(serde_json::json!({ "partitions": ensured, "pruned": pruned }))
+    }
+}
+
+/// Daily cleanup job removing expired un-restored rows from `trash_bin`.
+struct PurgeExpiredTrashHandler {
+    db: DbPool,
+}
+
+#[async_trait]
+impl JobHandler for PurgeExpiredTrashHandler {
+    fn kind(&self) -> &str {
+        "sys.purge_expired_trash"
+    }
+
+    async fn execute(
+        &self,
+        ctx: JobContext,
+        _payload: serde_json::Value,
+    ) -> AppResult<serde_json::Value> {
+        let store = SeaOrmAuditStore::new(self.db.clone());
+        let purged = store.purge_expired_trash().await?;
+        ctx.report_progress(100, "expired trash purged").await?;
+        Ok(serde_json::json!({ "purged": purged }))
     }
 }
 
@@ -133,6 +222,13 @@ async fn ensure_system_jobs(jobs: &JobEngine) {
             payload: serde_json::json!({}),
             max_attempts: 3,
         },
+        JobSpec {
+            name: "sys-purge-expired-trash".to_string(),
+            kind: "sys.purge_expired_trash".to_string(),
+            schedule: JobSchedule::Interval { seconds: 86_400 },
+            payload: serde_json::json!({}),
+            max_attempts: 3,
+        },
     ];
     for spec in specs {
         if !existing.iter().any(|j| j.name == spec.name)
@@ -145,7 +241,7 @@ async fn ensure_system_jobs(jobs: &JobEngine) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let config = Arc::new(AppConfig::from_env()?);
+    let mut config = AppConfig::from_env()?;
     let service_name = if config.service_name == "app" {
         config.event_worker_name.clone()
     } else {
@@ -155,6 +251,13 @@ async fn main() -> anyhow::Result<()> {
 
     let db = DbPool::connect(&config).await?;
     let http = HttpClientPool::build(&config)?;
+    if config.openbao_hydrate {
+        let secrets = OpenBaoClient::new(&config, http.clone());
+        if let Err(err) = hydrate_config_secrets(&mut config, &secrets).await {
+            tracing::warn!(error = %err, "openbao secret hydration failed in event-worker; continuing with env config");
+        }
+    }
+    let config = Arc::new(config);
     let notifier = build_notifier(&config, http);
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
@@ -170,8 +273,12 @@ async fn main() -> anyhow::Result<()> {
     // Production JobEngine scheduler runs inside event-worker (survives removing scaffold-demo).
     let async_pool = AsyncTaskPool::new(config.async_pool_max_concurrency);
     let mut job_registry = JobRegistry::new();
-    job_registry.register(Arc::new(EnsurePartitionsHandler { db: db.clone() }));
+    job_registry.register(Arc::new(EnsurePartitionsHandler {
+        db: db.clone(),
+        retention_days: config.telemetry_retention_days,
+    }));
     job_registry.register(Arc::new(RefreshOlapViewsHandler { db: db.clone() }));
+    job_registry.register(Arc::new(PurgeExpiredTrashHandler { db: db.clone() }));
     let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
     let jobs = JobEngine::new(job_store, Arc::new(job_registry), async_pool);
     ensure_system_jobs(&jobs).await;
@@ -180,7 +287,7 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(5),
         8,
         Duration::from_secs(300),
-        sched_rx,
+        sched_rx.clone(),
     );
 
     // Post-commit ACK WritePool: JetStream messages are ACKed ONLY after PostgreSQL commits.
@@ -220,7 +327,8 @@ async fn main() -> anyhow::Result<()> {
 
     let metrics_handle = _log_guard.metrics.clone();
     let metrics_addr = config.event_worker_metrics_bind.clone();
-    tokio::spawn(async move {
+    let mut metrics_shutdown_rx = sched_rx.clone();
+    let metrics_server_handle = tokio::spawn(async move {
         let app = Router::new()
             .route("/healthz", get(|| async { "ok" }))
             .route(
@@ -231,7 +339,15 @@ async fn main() -> anyhow::Result<()> {
                 }),
             );
         if let Ok(listener) = TcpListener::bind(&metrics_addr).await {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    while !*metrics_shutdown_rx.borrow() {
+                        if metrics_shutdown_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
         }
     });
 
@@ -292,8 +408,18 @@ async fn main() -> anyhow::Result<()> {
                             }
                         };
 
-                        if let Err(err) = writer.submit(PendingEvent { row, msg }, Duration::from_secs(2)).await {
-                            tracing::error!(error = %err, "write pool submit failed (backpressure)");
+                        if let Err((pending, err)) = writer
+                            .submit_or_return(PendingEvent { row, msg }, Duration::from_secs(2))
+                            .await
+                        {
+                            metrics::counter!("event_worker_backpressure_naks_total").increment(1);
+                            tracing::error!(error = %err, "write pool submit failed (backpressure); nacking message");
+                            let _ = pending
+                                .msg
+                                .ack_with(app_pools::async_nats::jetstream::AckKind::Nak(Some(
+                                    Duration::from_secs(5),
+                                )))
+                                .await;
                         }
                     }
                     Some(Err(err)) => {
@@ -307,6 +433,31 @@ async fn main() -> anyhow::Result<()> {
 
     let _ = sched_tx.send(true);
     let _ = scheduler_handle.await;
+    let _ = metrics_server_handle.await;
     writer.shutdown().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_partition_names_prunes_only_old_months() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 25).expect("valid date");
+        let names = vec![
+            "telemetry_events_2026_06".to_string(),
+            "telemetry_events_2026_08".to_string(),
+            "telemetry_events_2026_11".to_string(),
+            "telemetry_events_2026_12".to_string(),
+            "telemetry_events_default".to_string(),
+            "not_a_partition".to_string(),
+        ];
+        // 90 days before 2026-12-25 is 2026-09-26; months ending <= 2026-09-26 are 2026_06 and 2026_08.
+        let pruned = expired_partition_names(&names, today, 90);
+        assert_eq!(
+            pruned,
+            vec!["telemetry_events_2026_06", "telemetry_events_2026_08"]
+        );
+    }
 }

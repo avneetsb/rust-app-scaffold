@@ -1184,19 +1184,42 @@ async fn export_items(
     State(state): State<AppState>,
     Query(q): Query<ExportQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let fmt = TabularFormat::parse(q.format.as_deref().unwrap_or("json"))?;
-    let page = state
-        .async_pool
-        .run_bounded(state.items.list(PageRequest {
-            page: 1,
-            per_page: 100,
-        }))
-        .await??;
-    let dtos: Vec<ItemDto> = page.items.into_iter().map(ItemDto::from).collect();
-    let body = export_records(fmt, &dtos)?;
+    let raw_fmt = q.format.as_deref().unwrap_or("json");
+    let fmt = TabularFormat::parse(raw_fmt)?;
+    let mut all_dtos: Vec<ItemDto> = Vec::new();
+    for page_num in 1..=100_u64 {
+        let page = state
+            .async_pool
+            .run_bounded(state.items.list(PageRequest {
+                page: page_num,
+                per_page: 100,
+            }))
+            .await??;
+        let total = page.total;
+        if page.items.is_empty() {
+            break;
+        }
+        all_dtos.extend(page.items.into_iter().map(ItemDto::from));
+        if (all_dtos.len() as u64) >= total {
+            break;
+        }
+    }
+    let exported_count = all_dtos.len();
+    let body = export_records(fmt, &all_dtos)?;
+    let ext = match fmt {
+        TabularFormat::Csv => "csv",
+        TabularFormat::Json => "json",
+        TabularFormat::Ndjson => "ndjson",
+    };
     let mut headers = HeaderMap::new();
     if let Ok(val) = HeaderValue::from_str(fmt.content_type()) {
         headers.insert(axum::http::header::CONTENT_TYPE, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&exported_count.to_string()) {
+        headers.insert("x-exported-rows", val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"items.{ext}\"")) {
+        headers.insert(axum::http::header::CONTENT_DISPOSITION, val);
     }
     Ok((headers, body))
 }
@@ -1305,11 +1328,18 @@ async fn verify_inbound_webhook(
     State(state): State<AppState>,
     Json(req): Json<WebhookVerifyRequest>,
 ) -> Json<WebhookVerifyDto> {
-    let secret = state
+    let Some(secret) = state
         .config
-        .notify_webhook_secret
+        .webhook_signing_secret
         .as_ref()
-        .unwrap_or(&state.config.owner_api_key);
+        .or(state.config.notify_webhook_secret.as_ref())
+    else {
+        return Json(WebhookVerifyDto {
+            valid: false,
+            detail: "webhook signing secret is not configured (set WEBHOOK_SIGNING_SECRET)"
+                .to_string(),
+        });
+    };
     match verify_webhook_signature(
         secret,
         req.timestamp_secs,

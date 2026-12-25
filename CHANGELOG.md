@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Fixed (Phase A — Codebase Bugfixes & Runtime Hardening)
+- **Cache Metrics:** Removed duplicate `cache_ops_total{op="get"}` increments in `app_cache::get_or_load_json` (recorded solely inside `CacheStore` adapters).
+- **Retention, Trash Purge & Backpressure NAK (`event-worker` + `app-pools`):** Added `WritePool::submit_or_return` so backpressure timeouts cleanly NAK JetStream messages with delay; extended `sys.ensure_partitions` to drop partitions older than `TELEMETRY_RETENTION_DAYS`; scheduled daily `sys.purge_expired_trash`; wired graceful shutdown into `event-worker`'s `/healthz` + `/metrics` listener.
+- **Export Pagination & Secret Isolation (`api-gateway`):** Paginated `GET /api/v1/items/export` (up to 10,000 rows) with `X-Exported-Rows` and `Content-Disposition`; added dedicated `WEBHOOK_SIGNING_SECRET` so webhook verification never falls back to `OWNER_API_KEY`.
+- **OpenBao Hydration & Alert Hygiene:** Wired `hydrate_config_secrets` into `ml-service`, `event-worker`, and `factory-control`; moved `ProvisionalDemoHeartbeat` inside `# DEMO_BEGIN..# DEMO_END` in `infra/observability/prometheus/alerts.yml`.
+- **Toolchain Pin Sync:** Pinned `rust-toolchain.toml` (`1.100.0`), `infra/docker/Dockerfile.rust` (`rust:1.100-slim-bookworm`), and `infra/docker/Dockerfile.tools` (`rust:1.100-bookworm`) together with CI (`dtolnay/rust-toolchain@master`), eliminating runtime toolchain downloads; enforced by `arch-tests::docker_and_toolchain_versions_match` (27 total).
+
 ### Added (Phase 6 — Solo Power-User Polish)
 - **Migration Safety Analyzer:** Added `cargo factory check-migrations` (`crates/xtask/src/migrations_lint.rs`) and CI gate flagging destructive SQL in `up()` while permitting reversible `DROP TABLE` in `down()`.
 - **Portable Data Bridge (`crates/app-io`):** Added RFC 4180 CSV, JSON, and NDJSON import/export helpers, Parquet/DuckDB column schema inference, and `GET /api/v1/items/export`.

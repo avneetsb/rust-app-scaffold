@@ -15,7 +15,7 @@ use app_jobs::{JobEngine, JobRegistry, SeaOrmJobStore};
 use app_llm::build_llm_client;
 use app_notify::{Notification, Notifier, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
-use app_secrets::OpenBaoClient;
+use app_secrets::{OpenBaoClient, hydrate_config_secrets};
 use axum::{Json, Router, extract::State, middleware, response::IntoResponse, routing::get};
 use metrics_exporter_prometheus::PrometheusHandle;
 use std::path::PathBuf;
@@ -157,7 +157,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let config = Arc::new(AppConfig::from_env()?);
+    let mut config = AppConfig::from_env()?;
     if config.app_env == "production" {
         anyhow::bail!("factory-control is disabled when APP_ENV=production");
     }
@@ -169,6 +169,12 @@ async fn main() -> anyhow::Result<()> {
     let redis = RedisPool::connect(&config)?;
     let http = HttpClientPool::build(&config)?;
     let secrets = OpenBaoClient::new(&config, http.clone());
+    if config.openbao_hydrate
+        && let Err(err) = hydrate_config_secrets(&mut config, &secrets).await
+    {
+        tracing::warn!(error = %err, "openbao secret hydration failed in factory-control; continuing with env config");
+    }
+    let config = Arc::new(config);
     let queue = QueuePool::connect(&config).await?;
     let publisher = JetStreamPublisher::new(queue);
     let notifier = build_notifier(&config, http.clone());

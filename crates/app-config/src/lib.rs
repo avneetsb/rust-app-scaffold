@@ -147,6 +147,8 @@ pub struct AppConfig {
     pub notify_webhook_url: Option<String>,
     /// Optional HMAC secret for signing outbound webhooks.
     pub notify_webhook_secret: Option<SecretString>,
+    /// Optional dedicated HMAC secret for verifying inbound webhooks (`WEBHOOK_SIGNING_SECRET`).
+    pub webhook_signing_secret: Option<SecretString>,
 
     /// Default LLM provider (`ollama`, `openai`, `openai_compatible`, `anthropic`, `memory`).
     pub llm_provider: String,
@@ -234,6 +236,7 @@ struct DefaultConfig<'a> {
     notify_ntfy_url: Option<&'a str>,
     notify_webhook_url: Option<&'a str>,
     notify_webhook_secret: Option<&'a str>,
+    webhook_signing_secret: Option<&'a str>,
     llm_provider: &'a str,
     llm_base_url: &'a str,
     llm_model: &'a str,
@@ -311,6 +314,7 @@ impl Default for DefaultConfig<'static> {
             notify_ntfy_url: None,
             notify_webhook_url: None,
             notify_webhook_secret: None,
+            webhook_signing_secret: None,
             llm_provider: "ollama",
             llm_base_url: "http://ollama:11434",
             llm_model: "qwen3:30b-a3b",

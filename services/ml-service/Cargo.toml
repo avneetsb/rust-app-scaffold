@@ -13,6 +13,7 @@ app-config.workspace = true
 app-http.workspace = true
 app-ml.workspace = true
 app-pools.workspace = true
+app-secrets.workspace = true
 app-telemetry.workspace = true
 axum.workspace = true
 metrics-exporter-prometheus.workspace = true

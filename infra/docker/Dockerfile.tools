@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Containerized developer & agentic toolchain: Rust, clippy, rustfmt, cargo-deny, CodeGraph, Beads, linters.
-FROM rust:1.95-bookworm
+FROM rust:1.100-bookworm
 WORKDIR /workspace
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
