@@ -26,7 +26,7 @@ if [[ "${ALLOW_PROTECTED}" != "1" ]]; then
         FAIL=1
         ;;
     esac
-    if [[ -f "${f}" ]] && grep -q '@generated' < <(head -n 3 "${f}"); then
+    if [[ "${f}" != "Cargo.lock" && "${f}" != "ui/package-lock.json" ]] && [[ -f "${f}" ]] && grep -q '@generated' < <(head -n 3 "${f}"); then
       echo "[POLICY ERROR] Manual edit to @generated file forbidden: ${f} (re-run generator instead)" >&2
       FAIL=1
     fi

@@ -37,7 +37,11 @@ jobs:
           ./scripts/check-architecture.sh
           ./scripts/check-docs.sh
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            ./scripts/check-docs-freshness.sh --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            if [ "${{ github.actor }}" = "dependabot[bot]" ]; then
+              DOCS_EXEMPT_REASON="Automated Dependabot dependency bump" ./scripts/check-docs-freshness.sh --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            else
+              ./scripts/check-docs-freshness.sh --range "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            fi
           else
             ./scripts/check-docs-freshness.sh
           fi
