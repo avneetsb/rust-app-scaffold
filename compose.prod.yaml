@@ -80,12 +80,12 @@ services:
       - /tmp
     cap_drop:
       - ALL
-    security_opt:
-      - no-new-privileges:true
     command: ["server", "-config=/openbao/prod-config.hcl"]
     environment:
       BAO_ADDR: https://127.0.0.1:8200
       BAO_CACERT: /openbao/ca/ca.crt
+      BAO_DEV_LISTEN_ADDRESS: ""
+      BAO_DEV_ROOT_TOKEN_ID: ""
     volumes:
       - openbao_data:/openbao/data
       - ./infra/openbao/prod-config.hcl:/openbao/prod-config.hcl:ro
