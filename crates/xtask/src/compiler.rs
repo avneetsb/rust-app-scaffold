@@ -254,6 +254,17 @@ fn sql_type(f: &FieldSpec) -> String {
             .join(", ");
         let _ = write!(clause, " CHECK ({} IN ({vals}))", f.name);
     }
+    if let Some(ref_target) = &f.references {
+        let (ref_table, ref_col) = match ref_target.split_once('.') {
+            Some((t, c)) => (t, c),
+            None => (ref_target.as_str(), "id"),
+        };
+        let on_delete = if f.nullable { "SET NULL" } else { "RESTRICT" };
+        let _ = write!(
+            clause,
+            " REFERENCES {ref_table}({ref_col}) ON DELETE {on_delete}"
+        );
+    }
     clause
 }
 
@@ -379,7 +390,7 @@ fn emit_migration(ctx: &mut EmitCtx<'_>) -> Result<()> {
     let mut indexes = String::new();
     for f in &spec.fields {
         let _ = writeln!(cols, "                    {} {},", f.name, sql_type(f));
-        if f.indexed {
+        if f.indexed || f.references.is_some() {
             let _ = writeln!(
                 indexes,
                 "                CREATE INDEX IF NOT EXISTS idx_{table}_{col} ON {table} ({col});",
@@ -1834,9 +1845,81 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
         | "Calendar" | "Tag" => Some(raw.trim()),
         _ => None,
     });
-    let lucide_icons = match safe_icon {
-        Some(ic) => format!("{ic}, Plus, RefreshCw, Trash2"),
-        None => "Plus, RefreshCw, Trash2".to_string(),
+    let mut icon_list = Vec::new();
+    if let Some(ic) = safe_icon {
+        icon_list.push(ic);
+    }
+    if spec.ui.csv_export {
+        icon_list.push("Download");
+    }
+    icon_list.extend(["Plus", "RefreshCw", "Trash2"]);
+    let lucide_icons = icon_list.join(", ");
+
+    let kpi_section = if spec.ui.kpis.is_empty() {
+        String::new()
+    } else {
+        let mut cards = String::new();
+        for kpi in &spec.ui.kpis {
+            let label = kpi.label.replace('"', "'");
+            let value_expr = match (kpi.agg.as_str(), kpi.field.as_deref()) {
+                ("count", _) => "rows.length".to_string(),
+                ("sum", Some(col)) => {
+                    format!("rows.reduce((acc, r) => acc + (Number(r.{col}) || 0), 0)")
+                }
+                ("avg", Some(col)) => {
+                    format!(
+                        "(rows.length === 0 ? 0 : (rows.reduce((acc, r) => acc + (Number(r.{col}) || 0), 0) / rows.length).toFixed(2))"
+                    )
+                }
+                _ => "rows.length".to_string(),
+            };
+            let _ = writeln!(
+                cards,
+                "          <Card>\n            <CardHeader className=\"pb-2\"><CardDescription>{label}</CardDescription></CardHeader>\n            <CardContent><div className=\"text-2xl font-bold\">{{{value_expr}}}</div></CardContent>\n          </Card>"
+            );
+        }
+        format!(
+            "      <div className=\"grid gap-4 sm:grid-cols-2 lg:grid-cols-4\">\n{cards}      </div>\n"
+        )
+    };
+
+    let (csv_handler, csv_button) = if spec.ui.csv_export {
+        let csv_cols = display_cols
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let csv_row_vals = display_cols
+            .iter()
+            .map(|c| format!("safeCsvCell(row.{c})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (
+            format!(
+                r#"  const safeCsvCell = (raw: unknown): string => {{
+    const s = String(raw ?? "");
+    const safe = /^[=+\-@\t\r]/.test(s) ? `'${{s}}` : s;
+    return /[",\n\r]/.test(safe) ? `"${{safe.replace(/"/g, "\"\"")}}"` : safe;
+  }};
+
+  const handleExportCsv = () => {{
+    const header = [{csv_cols}].join(",");
+    const body = rows.map((row) => [{csv_row_vals}].join(",")).join("\n");
+    const blob = new Blob([`${{header}}\n${{body}}\n`], {{ type: "text/csv;charset=utf-8" }});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "{table}.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }};
+
+"#
+            ),
+            "\n              <Button size=\"sm\" variant=\"outline\" onClick={handleExportCsv}>\n                <Download className=\"h-3.5 w-3.5\" /> Export CSV\n              </Button>".to_string(),
+        )
+    } else {
+        (String::new(), String::new())
     };
     let card_title_inner = match safe_icon {
         Some(ic) => {
@@ -1907,7 +1990,7 @@ export function {pascal}View() {{
     }}
   }};
 
-{wf_handler}  return (
+{wf_handler}{csv_handler}  return (
     <div className="space-y-6">
       {{error && (
         <Alert variant="destructive">
@@ -1915,7 +1998,7 @@ export function {pascal}View() {{
           <AlertDescription>{{error}}</AlertDescription>
         </Alert>
       )}}
-      <Card>
+{kpi_section}      <Card>
         <CardHeader>
           <CardTitle>Create {pascal}</CardTitle>
           <CardDescription>Persists via typed OpenAPI client into PostgreSQL.</CardDescription>
@@ -1934,9 +2017,11 @@ export function {pascal}View() {{
         <CardHeader>
           <div className="flex items-center justify-between">
             <CardTitle>{card_title_inner}</CardTitle>
-            <Button size="sm" variant="outline" onClick={{() => void load()}}>
-              <RefreshCw className="h-3.5 w-3.5" /> Refresh
-            </Button>
+            <div className="flex items-center gap-2">{csv_button}
+              <Button size="sm" variant="outline" onClick={{() => void load()}}>
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent>
@@ -2652,7 +2737,7 @@ fn collect_specs(dir: &Path, out: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{ApiSpec, UiSpec, WorkflowSpec, WorkflowTransition};
+    use crate::spec::{ApiSpec, KpiSpec, UiSpec, WorkflowSpec, WorkflowTransition};
 
     #[test]
     fn format_sql_default_quotes_and_normalizes_safely() {
@@ -2664,6 +2749,7 @@ mod tests {
             indexed: false,
             default: Some("it's ok".into()),
             max_len: None,
+            references: None,
             values: Vec::new(),
         };
         assert_eq!(format_sql_default(&str_f, "it's ok"), "'it''s ok'");
@@ -2676,6 +2762,7 @@ mod tests {
             indexed: false,
             default: Some("true".into()),
             max_len: None,
+            references: None,
             values: Vec::new(),
         };
         assert_eq!(format_sql_default(&bool_f, "true"), "TRUE");
@@ -2740,16 +2827,52 @@ mod tests {
             entity: "ticket".into(),
             table: None,
             description: "Test ticket".into(),
-            fields: vec![FieldSpec {
-                name: "title".into(),
-                field_type: FieldType::String,
-                nullable: false,
-                unique: false,
-                indexed: false,
-                default: Some("open".into()),
-                max_len: None,
-                values: Vec::new(),
-            }],
+            fields: vec![
+                FieldSpec {
+                    name: "title".into(),
+                    field_type: FieldType::String,
+                    nullable: false,
+                    unique: false,
+                    indexed: false,
+                    default: Some("open".into()),
+                    max_len: None,
+                    references: None,
+                    values: Vec::new(),
+                },
+                FieldSpec {
+                    name: "item_id".into(),
+                    field_type: FieldType::Uuid,
+                    nullable: false,
+                    unique: false,
+                    indexed: false,
+                    default: None,
+                    max_len: None,
+                    references: Some("items".into()),
+                    values: Vec::new(),
+                },
+                FieldSpec {
+                    name: "parent_id".into(),
+                    field_type: FieldType::Uuid,
+                    nullable: true,
+                    unique: false,
+                    indexed: false,
+                    default: None,
+                    max_len: None,
+                    references: Some("items.id".into()),
+                    values: Vec::new(),
+                },
+                FieldSpec {
+                    name: "points".into(),
+                    field_type: FieldType::I64,
+                    nullable: false,
+                    unique: false,
+                    indexed: false,
+                    default: Some("1".into()),
+                    max_len: None,
+                    references: None,
+                    values: Vec::new(),
+                },
+            ],
             searchable: false,
             embeddable: false,
             workflow: Some(WorkflowSpec {
@@ -2786,6 +2909,19 @@ mod tests {
                 title: Some("Tickets".into()),
                 icon: Some("Tag".into()),
                 columns: vec!["title".into(), "status".into()],
+                csv_export: true,
+                kpis: vec![
+                    KpiSpec {
+                        label: "Total Tickets".into(),
+                        field: None,
+                        agg: "count".into(),
+                    },
+                    KpiSpec {
+                        label: "Total Points".into(),
+                        field: Some("points".into()),
+                        agg: "sum".into(),
+                    },
+                ],
             },
         };
 
@@ -2814,6 +2950,18 @@ mod tests {
             .expect("read view");
         assert!(view.contains("aria-label={`Delete ticket ${row.id}`}"));
         assert!(view.contains("<Tag className=\"h-4 w-4\" />"));
+        assert!(view.contains("Total Tickets"));
+        assert!(view.contains("Total Points"));
+        assert!(view.contains("handleExportCsv"));
+        assert!(view.contains("safeCsvCell"));
+
+        let mig =
+            fs::read_to_string(root.join("crates/app-migrations/src/m0001_create_tickets.rs"))
+                .expect("read migration");
+        assert!(mig.contains("REFERENCES items(id) ON DELETE RESTRICT"));
+        assert!(mig.contains("REFERENCES items(id) ON DELETE SET NULL"));
+        assert!(mig.contains("CREATE INDEX IF NOT EXISTS idx_tickets_item_id"));
+        assert!(mig.contains("CREATE INDEX IF NOT EXISTS idx_tickets_parent_id"));
 
         let _ = fs::remove_dir_all(&root);
     }

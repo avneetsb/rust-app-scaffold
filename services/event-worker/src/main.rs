@@ -9,7 +9,7 @@ use app_http::{hydrate_and_validate_config, render_metrics};
 use app_jobs::{
     JobContext, JobEngine, JobHandler, JobRegistry, JobSchedule, JobSpec, SeaOrmJobStore,
 };
-use app_notify::{Notification, NotifySeverity, build_notifier};
+use app_notify::{Notification, Notifier, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, WritePool};
 use async_trait::async_trait;
 use axum::{Router, http::StatusCode, routing::get};
@@ -237,6 +237,126 @@ impl JobHandler for PurgeExpiredTrashHandler {
     }
 }
 
+/// Aggregate counts included in the weekly owner health digest notification.
+#[derive(Debug, Clone, Default)]
+struct WeeklyDigestStats {
+    items_total: i64,
+    jobs_succeeded_7d: i64,
+    jobs_failed_7d: i64,
+    active_trash: i64,
+    audit_events_7d: i64,
+    telemetry_partitions: i64,
+}
+
+fn format_weekly_digest(stats: &WeeklyDigestStats) -> (String, NotifySeverity) {
+    let severity = if stats.jobs_failed_7d > 0 {
+        NotifySeverity::Warning
+    } else {
+        NotifySeverity::Info
+    };
+    let msg = format!(
+        "items={}, jobs_succeeded_7d={}, jobs_failed_7d={}, active_trash={}, audit_events_7d={}, telemetry_partitions={}",
+        stats.items_total,
+        stats.jobs_succeeded_7d,
+        stats.jobs_failed_7d,
+        stats.active_trash,
+        stats.audit_events_7d,
+        stats.telemetry_partitions,
+    );
+    (msg, severity)
+}
+
+/// Sends a weekly maintenance & health summary digest via [`Notifier`].
+struct WeeklyMaintenanceHandler {
+    db: DbPool,
+    notifier: Arc<dyn Notifier>,
+}
+
+impl WeeklyMaintenanceHandler {
+    async fn query_count(&self, sql: &str) -> i64 {
+        let backend = self.db.conn().get_database_backend();
+        match self
+            .db
+            .conn()
+            .query_one_raw(Statement::from_string(backend, sql.to_string()))
+            .await
+        {
+            Ok(Some(row)) => row.try_get::<i64>("", "cnt").unwrap_or(0),
+            _ => 0,
+        }
+    }
+}
+
+#[async_trait]
+impl JobHandler for WeeklyMaintenanceHandler {
+    fn kind(&self) -> &str {
+        "sys.weekly_maintenance"
+    }
+
+    async fn execute(
+        &self,
+        ctx: JobContext,
+        _payload: serde_json::Value,
+    ) -> AppResult<serde_json::Value> {
+        let stats = WeeklyDigestStats {
+            items_total: self
+                .query_count("SELECT count(*)::bigint AS cnt FROM public.items")
+                .await,
+            jobs_succeeded_7d: self
+                .query_count(
+                    "SELECT count(*)::bigint AS cnt FROM public.job_runs \
+                     WHERE status = 'succeeded' AND started_at >= NOW() - INTERVAL '7 days'",
+                )
+                .await,
+            jobs_failed_7d: self
+                .query_count(
+                    "SELECT count(*)::bigint AS cnt FROM public.job_runs \
+                     WHERE status = 'failed' AND started_at >= NOW() - INTERVAL '7 days'",
+                )
+                .await,
+            active_trash: self
+                .query_count(
+                    "SELECT count(*)::bigint AS cnt FROM public.trash_bin WHERE restored_at IS NULL",
+                )
+                .await,
+            audit_events_7d: self
+                .query_count(
+                    "SELECT count(*)::bigint AS cnt FROM public.audit_logs \
+                     WHERE created_at >= NOW() - INTERVAL '7 days'",
+                )
+                .await,
+            telemetry_partitions: self
+                .query_count(
+                    "SELECT count(*)::bigint AS cnt FROM pg_inherits i \
+                     JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'telemetry_events'",
+                )
+                .await,
+        };
+        let (message, severity) = format_weekly_digest(&stats);
+        if let Err(err) = self
+            .notifier
+            .send(&Notification {
+                title: "Weekly Platform Health Digest".to_string(),
+                message,
+                severity,
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "failed to send weekly maintenance digest");
+        }
+        ctx.report_progress(100, "weekly health digest sent")
+            .await?;
+        Ok(serde_json::json!({
+            "items_total": stats.items_total,
+            "jobs_succeeded_7d": stats.jobs_succeeded_7d,
+            "jobs_failed_7d": stats.jobs_failed_7d,
+            "active_trash": stats.active_trash,
+            "audit_events_7d": stats.audit_events_7d,
+            "telemetry_partitions": stats.telemetry_partitions,
+        }))
+    }
+}
+
 /// Refreshes the hourly OLAP materialized view (`telemetry_hourly_summary`).
 struct RefreshOlapViewsHandler {
     db: DbPool,
@@ -299,6 +419,13 @@ async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
             name: "sys-purge-expired-trash".to_string(),
             kind: "sys.purge_expired_trash".to_string(),
             schedule: JobSchedule::Interval { seconds: 86_400 },
+            payload: serde_json::json!({}),
+            max_attempts: 3,
+        },
+        JobSpec {
+            name: "sys-weekly-maintenance-digest".to_string(),
+            kind: "sys.weekly_maintenance".to_string(),
+            schedule: JobSchedule::Interval { seconds: 604_800 },
             payload: serde_json::json!({}),
             max_attempts: 3,
         },
@@ -387,6 +514,10 @@ async fn main() -> anyhow::Result<()> {
     }));
     job_registry.register(Arc::new(RefreshOlapViewsHandler { db: db.clone() }));
     job_registry.register(Arc::new(PurgeExpiredTrashHandler { db: db.clone() }));
+    job_registry.register(Arc::new(WeeklyMaintenanceHandler {
+        db: db.clone(),
+        notifier: Arc::clone(&notifier),
+    }));
     // FACTORY_ANCHOR:worker_job_registrations
     let job_store = Arc::new(SeaOrmJobStore::new(db.clone()));
     let jobs = JobEngine::new(job_store, Arc::new(job_registry), async_pool);
@@ -683,5 +814,31 @@ mod tests {
             expired_partition_names(&names, jan_2027, 0),
             vec!["telemetry_events_2026_09", "telemetry_events_2026_10"]
         );
+    }
+
+    #[test]
+    fn format_weekly_digest_sets_severity_and_includes_all_counts() {
+        let healthy = WeeklyDigestStats {
+            items_total: 12,
+            jobs_succeeded_7d: 48,
+            jobs_failed_7d: 0,
+            active_trash: 1,
+            audit_events_7d: 9,
+            telemetry_partitions: 4,
+        };
+        let (msg, sev) = format_weekly_digest(&healthy);
+        assert_eq!(sev, NotifySeverity::Info);
+        assert!(msg.contains("items=12"));
+        assert!(msg.contains("jobs_succeeded_7d=48"));
+        assert!(msg.contains("jobs_failed_7d=0"));
+        assert!(msg.contains("telemetry_partitions=4"));
+
+        let degraded = WeeklyDigestStats {
+            jobs_failed_7d: 3,
+            ..healthy
+        };
+        let (warn_msg, warn_sev) = format_weekly_digest(&degraded);
+        assert_eq!(warn_sev, NotifySeverity::Warning);
+        assert!(warn_msg.contains("jobs_failed_7d=3"));
     }
 }

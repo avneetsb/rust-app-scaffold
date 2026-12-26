@@ -16,4 +16,5 @@ Core runtime stays lean by default; full observability launches opt-in via `--pr
 - **Automated Maintenance Schedules in `event-worker`:**
   - `sys.ensure_partitions`: creates upcoming `telemetry_events_YYYY_MM` partitions and **prunes partitions older than `TELEMETRY_RETENTION_DAYS`**.
   - `sys.purge_expired_trash`: daily cleanup purging expired 30-day soft-delete snapshots from `trash_bin`.
+  - `sys.weekly_maintenance`: weekly (7-day) health digest sent via `app-notify` summarizing items, 7-day job successes/failures, active trash, audit events, and telemetry partitions (`Warning` severity when `jobs_failed_7d > 0`).
 - `event-worker` exposes `/healthz` + `/metrics` with graceful shutdown wired cleanly to `sched_rx.clone()`.

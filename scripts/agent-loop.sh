@@ -20,6 +20,9 @@ Options:
   --budget <tokens>     AST context token budget (default: 4000)
   --tx <slug>           Run inside an isolated Git worktree transaction (.factory-tx/<slug>)
   --no-tx               Allow running directly in the current checkout (opt-out)
+  --sandbox             Run agent command inside a zero-trust hardened container (--network none)
+  --sandbox-net <net>   Docker network for --sandbox (default: none)
+  --sandbox-image <img> Container image for --sandbox (default: <project>-tools or rust:1.100-slim-bookworm)
   --open-pr "<title>"   Open/update a GitHub PR via `cargo factory tx pr` when verification passes
   --auto-merge          Pass --auto-merge when opening a PR (requires --open-pr; opt-in)
   --auto-abort          Abort the transaction worktree automatically if all attempts fail
@@ -35,6 +38,9 @@ MAX_ATTEMPTS=5
 BUDGET=4000
 TX_SLUG=""
 NO_TX=0
+SANDBOX=0
+SANDBOX_NET="none"
+SANDBOX_IMAGE=""
 PR_TITLE=""
 AUTO_MERGE=0
 AUTO_ABORT=0
@@ -57,6 +63,9 @@ while [[ $# -gt 0 ]]; do
     --budget) need_arg "$1" $#; BUDGET="$2"; shift 2 ;;
     --tx) need_arg "$1" $#; TX_SLUG="$2"; shift 2 ;;
     --no-tx) NO_TX=1; shift ;;
+    --sandbox) SANDBOX=1; shift ;;
+    --sandbox-net) need_arg "$1" $#; SANDBOX_NET="$2"; shift 2 ;;
+    --sandbox-image) need_arg "$1" $#; SANDBOX_IMAGE="$2"; shift 2 ;;
     --open-pr) need_arg "$1" $#; PR_TITLE="$2"; shift 2 ;;
     --auto-merge) AUTO_MERGE=1; shift ;;
     --auto-abort) AUTO_ABORT=1; shift ;;
@@ -179,10 +188,51 @@ STREAK=0
 ACTIVE_CMD="${PRIMARY}"
 ESCALATED=0
 
+run_agent_cmd() {
+  local cmd="$1"
+  if [[ "${SANDBOX}" -eq 0 ]]; then
+    bash -c "${cmd}"
+    return $?
+  fi
+
+  local proj="${PROJECT_NAME:-rust-app-scaffold}"
+  local img="${SANDBOX_IMAGE}"
+  if [[ -z "${img}" ]]; then
+    if docker image inspect "${proj}-tools" >/dev/null 2>&1; then
+      img="${proj}-tools"
+    elif docker image inspect "rust:1.100-slim-bookworm" >/dev/null 2>&1; then
+      img="rust:1.100-slim-bookworm"
+    else
+      echo "[LOOP ERROR] No sandbox image found. Run: docker compose -f compose.yaml -f compose.tools.yaml --profile tools build tools" >&2
+      return 1
+    fi
+  fi
+
+  local docker_args=(
+    run --rm
+    --network "${SANDBOX_NET}"
+    --cap-drop ALL
+    --security-opt no-new-privileges:true
+    --read-only
+    --tmpfs "/tmp:rw,noexec,nosuid"
+    --memory 2g
+    --cpus 2
+    -v "${WORK_DIR}:/workspace:rw"
+    -w /workspace
+    -e PROMPT_FILE=/workspace/.agent-prompt.md
+    -e FEEDBACK_FILE=/workspace/.verify-feedback.json
+  )
+  # Mask any .env file so real host secrets are never readable inside the sandbox.
+  if [[ -f "${WORK_DIR}/.env" ]]; then
+    docker_args+=(-v /dev/null:/workspace/.env:ro)
+  fi
+  docker "${docker_args[@]}" "${img}" bash -c "${cmd}"
+}
+
 for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
-  echo "[LOOP] Attempt ${attempt}/${MAX_ATTEMPTS} (escalated=${ESCALATED})"
+  echo "[LOOP] Attempt ${attempt}/${MAX_ATTEMPTS} (escalated=${ESCALATED}, sandbox=${SANDBOX})"
   : > "${CMD_ERR_FILE}"
-  if ! bash -c "${ACTIVE_CMD}" 2>"${CMD_ERR_FILE}"; then
+  if ! run_agent_cmd "${ACTIVE_CMD}" 2>"${CMD_ERR_FILE}"; then
     AGENT_ERR="$(cat "${CMD_ERR_FILE}" | head -n 20)"
     echo "[LOOP WARN] agent command failed on attempt ${attempt}: ${AGENT_ERR}" >&2
     python3 - "${AGENT_ERR}" "${FEEDBACK_FILE}" <<'PY'

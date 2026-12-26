@@ -31,13 +31,13 @@ flowchart LR
 | `version` | Yes | Must be `1` |
 | `entity` | Yes | Singular snake_case name (`^[a-z][a-z0-9_]*$`) |
 | `table` | No | Optional plural PostgreSQL table override |
-| `fields` | Yes | Typed fields (`string`, `text`, `i64`, `f64`, `bool`, `uuid`, `date`, `timestamp`, `json`, `enum`) |
+| `fields` | Yes | Typed fields (`string`, `text`, `i64`, `f64`, `bool`, `uuid`, `date`, `timestamp`, `json`, `enum`) with optional `references` FK (`table` or `table.column`) on `uuid` fields (`ON DELETE RESTRICT`/`SET NULL` + auto B-tree index) |
 | `searchable` | No | Adds generated `tsvector` column + GIN index across `string`/`text` fields |
 | `embeddable` | No | Adds `pgvector` `vector(16)` column + HNSW cosine index |
 | `workflow` | No | Compiles `initial`, `states`, and `transitions` into a Rust typestate enum + `POST /api/v1/<table>/{id}/transition` |
 | `api` | No | Controls `enabled`, `cached` (`get_or_load_json`), `publish_events` (JetStream), and `routes` |
 | `jobs` | No | Generates `JobHandler` stubs in `crates/app-jobs/src/job_<name>.rs` |
-| `ui` | No | Controls `enabled`, `title`, `icon`, and displayed `columns` |
+| `ui` | No | Controls `enabled`, `title`, `icon`, displayed `columns`, KPI summary cards (`kpis`: `count`/`sum`/`avg`), and formula-safe client-side `csv_export` |
 
 ## Commands
 
@@ -70,3 +70,4 @@ make contracts
 
 - [specs/examples/expense.yaml](../specs/examples/expense.yaml) — Personal expense tracker with `enum`, `date`, `searchable: true`, typestate approval workflow, and monthly rollup cron job.
 - [specs/examples/note.yaml](../specs/examples/note.yaml) — Knowledge-base note with `searchable: true` (`tsvector`) and `embeddable: true` (`pgvector`).
+- [specs/examples/project_task.yaml](../specs/examples/project_task.yaml) — Spec Compiler v2 showcase with `references: items` foreign key, workflow, cron job, KPI summary cards (`count`/`sum`/`avg`), and formula-safe `csv_export: true`.

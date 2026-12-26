@@ -63,6 +63,11 @@
           "indexed": { "type": "boolean", "default": false },
           "default": { "type": "string" },
           "max_len": { "type": "integer", "minimum": 1, "maximum": 4096 },
+          "references": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+            "description": "Optional foreign-key reference (table or table.column) for uuid fields."
+          },
           "values": {
             "type": "array",
             "minItems": 1,
@@ -155,6 +160,20 @@
         "columns": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        },
+        "csv_export": { "type": "boolean", "default": false },
+        "kpis": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "agg"],
+            "properties": {
+              "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "field": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+              "agg": { "type": "string", "enum": ["count", "sum", "avg"] }
+            }
+          }
         }
       }
     }

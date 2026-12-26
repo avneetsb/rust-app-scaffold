@@ -162,6 +162,9 @@ load-smoke:
 bench:
     {{tools}} cargo bench --workspace
 
+benchmark-models *args:
+    ./evals/benchmark-models.sh {{args}}
+
 arch:
     {{tools}} ./scripts/check-architecture.sh
 

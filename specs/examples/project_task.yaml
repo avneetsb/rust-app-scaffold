@@ -1,0 +1,59 @@
+---
+version: 1
+entity: project_task
+table: project_tasks
+description: Personal project task linked to an item via foreign key, with KPI cards and CSV export.
+fields:
+  - name: item_id
+    type: uuid
+    references: items
+  - name: title
+    type: string
+    max_len: 180
+    indexed: true
+  - name: points
+    type: i64
+    default: "1"
+  - name: completed
+    type: bool
+    default: "false"
+  - name: due_on
+    type: date
+    nullable: true
+searchable: true
+embeddable: false
+workflow:
+  initial: todo
+  states: [todo, doing, done]
+  transitions:
+    - from: todo
+      to: doing
+      action: start
+    - from: doing
+      to: done
+      action: complete
+api:
+  enabled: true
+  cached: true
+  publish_events: true
+  routes: [list, get, create, update, delete]
+jobs:
+  - name: daily_task_summary
+    schedule: cron
+    cron_expr: "0 0 8 * * *"
+    description: Summarizes open and completed project tasks each morning.
+ui:
+  enabled: true
+  title: Project Tasks
+  icon: CheckSquare
+  columns: [title, points, status, due_on]
+  csv_export: true
+  kpis:
+    - label: Total Tasks
+      agg: count
+    - label: Total Points
+      field: points
+      agg: sum
+    - label: Avg Points
+      field: points
+      agg: avg

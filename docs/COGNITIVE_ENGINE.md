@@ -29,7 +29,8 @@ flowchart TB
 | **Repair-Hint Verifier** | `crates/xtask/src/verify.rs` | Compact JSON verification with line-number-agnostic FNV-1a `error_fingerprint` and deduplicated `repair_hints` |
 | **Worktree Transactions** | `crates/xtask/src/tx.rs` | Atomic `.factory-tx/<slug>` worktrees (`begin`, `status`, `commit`, `abort`) |
 | **Built-In MCP Server** | `crates/xtask/src/mcp.rs` | Zero-dependency JSON-RPC 2.0 stdio server exposing 7 factory tools |
-| **2-Strike Agent Loop** | `scripts/agent-loop.sh` | Runs primary agent, verifies, escalates to `--fallback` after 2 identical fingerprints, optional `--auto-abort` |
+| **2-Strike Agent Loop (v3 + `--sandbox`)** | `scripts/agent-loop.sh` | Runs primary agent (optionally inside a zero-trust `--network none`, `--cap-drop ALL`, `--read-only` container masking `.env`), reverts protected edits, auto-fixes fmt/env-sync, escalates to `--fallback` after 2 identical fingerprints, optional `--open-pr` / `--auto-abort` |
+| **Multi-Model Benchmark Runner** | `evals/benchmark-models.sh` | Runs `evals/run-eval.sh` across a comma-separated `<provider>:<model>` matrix (`make benchmark-models`) and writes JSON + Markdown leaderboard reports |
 | **Golden Exemplars** | `docs/exemplars/*.md` + `crates/app-testkit/tests/exemplars.rs` | Compile-tested reference patterns guaranteed to match live workspace traits |
 | **Evals v2** | `evals/tasks.json` + `evals/run-eval.sh` | 15 isolated-worktree tasks incl. 4 explicit pitfall traps (`--all`, `--tier`, `--report`) |
 
@@ -57,8 +58,11 @@ cargo factory tx begin my-feature
 cargo factory tx status
 cargo factory tx commit my-feature -m "feat: add my-feature"
 
-# Run 2-strike loop with automatic escalation
-./scripts/agent-loop.sh --task "Add helper" --focus app-core --tx my-feature \
-  --primary "local-agent --prompt-file \$PROMPT_FILE" \
+# Run 2-strike loop inside zero-trust container sandbox (--network none, .env masked)
+./scripts/agent-loop.sh --task "Add helper" --focus app-core --tx my-feature --sandbox \
+  --primary "./scripts/llm-harness.sh" \
   --fallback "cloud-agent --prompt-file \$PROMPT_FILE" --auto-abort
+
+# Benchmark multiple local/cloud models empirically
+./evals/benchmark-models.sh --models "ollama:qwen3:30b-a3b,anthropic:claude-haiku-4-5" --tier trap
 ```
