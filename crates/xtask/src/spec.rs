@@ -94,6 +94,9 @@ pub struct FieldSpec {
     /// Optional max length for `FieldType::String` (defaults to `255`).
     #[serde(default)]
     pub max_len: Option<u32>,
+    /// Optional foreign-key reference (`table` or `table.column`) for `uuid` fields.
+    #[serde(default)]
+    pub references: Option<String>,
     /// Allowed values when `field_type == FieldType::Enum`.
     #[serde(default)]
     pub values: Vec<String>,
@@ -171,6 +174,19 @@ pub struct JobDef {
     pub description: String,
 }
 
+/// KPI summary card specification rendered above generated entity tables.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KpiSpec {
+    /// Human-readable KPI card label.
+    pub label: String,
+    /// Optional field name (`required` for `sum` and `avg`).
+    #[serde(default)]
+    pub field: Option<String>,
+    /// Aggregation function (`count`, `sum`, or `avg`).
+    pub agg: String,
+}
+
 /// Frontend `shadcn/ui` generation options.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +203,12 @@ pub struct UiSpec {
     /// Optional list of table columns to display.
     #[serde(default)]
     pub columns: Vec<String>,
+    /// Adds a pure client-side formula-safe CSV export button.
+    #[serde(default)]
+    pub csv_export: bool,
+    /// Optional KPI summary cards computed from loaded rows.
+    #[serde(default)]
+    pub kpis: Vec<KpiSpec>,
 }
 
 impl Default for UiSpec {
@@ -196,6 +218,8 @@ impl Default for UiSpec {
             title: None,
             icon: None,
             columns: Vec::new(),
+            csv_export: false,
+            kpis: Vec::new(),
         }
     }
 }
@@ -520,6 +544,24 @@ pub fn validate_spec(spec: &FeatureSpec) -> Result<Vec<String>> {
         if let Err(e) = validate_field_default(field) {
             errors.push(e.to_string());
         }
+        if let Some(ref_target) = &field.references {
+            if field.field_type != FieldType::Uuid {
+                errors.push(format!(
+                    "field '{}' references requires type 'uuid'",
+                    field.name
+                ));
+            }
+            let (ref_table, ref_col) = match ref_target.split_once('.') {
+                Some((t, c)) => (t, c),
+                None => (ref_target.as_str(), "id"),
+            };
+            if let Err(e) = validate_snake_ident(ref_table, "references table") {
+                errors.push(format!("field '{}' {e}", field.name));
+            }
+            if let Err(e) = validate_snake_ident(ref_col, "references column") {
+                errors.push(format!("field '{}' {e}", field.name));
+            }
+        }
         if field.field_type == FieldType::Enum {
             if field.values.is_empty() {
                 errors.push(format!(
@@ -558,6 +600,43 @@ pub fn validate_spec(spec: &FeatureSpec) -> Result<Vec<String>> {
             errors.push(format!(
                 "ui.columns entry '{col}' does not match any declared field or implicit column"
             ));
+        }
+    }
+
+    for kpi in &spec.ui.kpis {
+        let label = kpi.label.trim();
+        if label.is_empty() || label.len() > 64 || has_unsafe_text_chars(label) {
+            errors.push(format!("invalid ui.kpis label '{label}'"));
+        }
+        match kpi.agg.as_str() {
+            "count" => {
+                if let Some(fname) = &kpi.field
+                    && !seen_fields.contains(fname.as_str())
+                {
+                    errors.push(format!(
+                        "ui.kpis '{label}' references unknown field '{fname}'"
+                    ));
+                }
+            }
+            "sum" | "avg" => match &kpi.field {
+                Some(fname) => match spec.fields.iter().find(|f| f.name == *fname) {
+                    Some(f) if matches!(f.field_type, FieldType::I64 | FieldType::F64) => {}
+                    Some(_) => errors.push(format!(
+                        "ui.kpis '{label}' agg '{}' requires numeric field (i64/f64), got '{fname}'",
+                        kpi.agg
+                    )),
+                    None => errors.push(format!(
+                        "ui.kpis '{label}' references unknown field '{fname}'"
+                    )),
+                },
+                None => errors.push(format!(
+                    "ui.kpis '{label}' agg '{}' requires a numeric field",
+                    kpi.agg
+                )),
+            },
+            other => errors.push(format!(
+                "ui.kpis '{label}' has unsupported agg '{other}' (expected count, sum, or avg)"
+            )),
         }
     }
 
@@ -739,6 +818,7 @@ mod tests {
                     indexed: false,
                     default: None,
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
                 FieldSpec {
@@ -749,6 +829,7 @@ mod tests {
                     indexed: false,
                     default: None,
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
                 FieldSpec {
@@ -759,6 +840,7 @@ mod tests {
                     indexed: false,
                     default: None,
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
                 FieldSpec {
@@ -769,6 +851,7 @@ mod tests {
                     indexed: false,
                     default: None,
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
             ],
@@ -801,6 +884,7 @@ mod tests {
                     indexed: false,
                     default: None,
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
                 FieldSpec {
@@ -811,6 +895,7 @@ mod tests {
                     indexed: false,
                     default: None,
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
             ],
@@ -852,6 +937,7 @@ mod tests {
                     indexed: false,
                     default: Some("x'); DROP TABLE items; --".into()),
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
                 FieldSpec {
@@ -862,6 +948,7 @@ mod tests {
                     indexed: false,
                     default: Some("not_a_num".into()),
                     max_len: None,
+                    references: None,
                     values: Vec::new(),
                 },
             ],
@@ -881,6 +968,8 @@ mod tests {
                 title: Some("Bad \"Title\"".into()),
                 icon: None,
                 columns: vec!["nonexistent".into()],
+                csv_export: false,
+                kpis: Vec::new(),
             },
         };
         let err = validate_spec(&spec).expect_err("must fail").to_string();
@@ -891,5 +980,56 @@ mod tests {
         assert!(err.contains("invalid cron_expr"));
         assert!(err.contains("ui.title"));
         assert!(err.contains("ui.columns entry 'nonexistent'"));
+    }
+
+    #[test]
+    fn validates_references_and_kpis_strictly() {
+        let valid_yaml = r#"
+version: 1
+entity: task_note
+fields:
+  - name: item_id
+    type: uuid
+    references: items
+  - name: points
+    type: i64
+ui:
+  csv_export: true
+  kpis:
+    - label: Total
+      agg: count
+    - label: Points
+      field: points
+      agg: sum
+    - label: Avg Points
+      field: points
+      agg: avg
+"#;
+        let ok_spec = parse_spec_yaml(valid_yaml).expect("parse ok");
+        assert!(validate_spec(&ok_spec).is_ok());
+
+        let bad_yaml = r#"
+version: 1
+entity: task_note
+fields:
+  - name: ref_text
+    type: string
+    references: "items; DROP TABLE items"
+  - name: title
+    type: string
+ui:
+  kpis:
+    - label: Bad Sum
+      field: title
+      agg: sum
+    - label: Bad Agg
+      agg: median
+"#;
+        let bad_spec = parse_spec_yaml(bad_yaml).expect("parse bad yaml");
+        let err = validate_spec(&bad_spec).expect_err("must fail").to_string();
+        assert!(err.contains("references requires type 'uuid'"));
+        assert!(err.contains("references table"));
+        assert!(err.contains("requires numeric field"));
+        assert!(err.contains("unsupported agg 'median'"));
     }
 }

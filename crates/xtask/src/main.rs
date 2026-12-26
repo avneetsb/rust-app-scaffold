@@ -1043,6 +1043,7 @@ fn cmd_scaffold_entity_full_stack(
             indexed: false,
             default: None,
             max_len: None,
+            references: None,
             values: Vec::new(),
         });
     }
