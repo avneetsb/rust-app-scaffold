@@ -93,6 +93,17 @@ impl DbPool {
             .await
             .map_err(|e| AppError::Unavailable(format!("db ping failed: {e}")))
     }
+
+    /// Construct a disconnected [`DbPool`] for offline HTTP router unit tests that exercise
+    /// in-memory fake ports (`InMemoryCache`, `InMemoryJobStore`, `InMemoryBlobStore`, etc.).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn disconnected_for_tests() -> Self {
+        Self {
+            conn: DatabaseConnection::default(),
+            max_connections: 1,
+        }
+    }
 }
 
 /// Bounded Redis/Valkey connection pool.

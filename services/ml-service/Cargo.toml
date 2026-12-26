@@ -25,5 +25,8 @@ tracing.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
 [lints]
 workspace = true

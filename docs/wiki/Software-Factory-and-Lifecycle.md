@@ -2,16 +2,16 @@
 
 Designed so non-technical solo operators and low-cost/local coding agents (Pi, Codex, Claude Code, Antigravity, Copilot, DeepSeek Harness, OpenHands) can build reliable enterprise-grade Rust software safely.
 
-## Software Factory v3 Loop
+## Software Factory v4 Loop
 
 ```mermaid
 flowchart LR
-  Task["Task / Plain-English Goal"] --> Ctx["AST Context v3 (cargo factory context)"]
-  Ctx --> Draft["FeatureSpec / AI Spec Drafter"]
+  Task["Task / Plain-English Goal"] --> Ctx["AST Context v4 (cargo factory context)"]
+  Ctx --> Draft["Visual Field Builder / AI Spec Drafter"]
   Draft --> TX["Isolated Worktree (tx begin --from-origin)"]
-  TX --> Agent["Agent + 14-Tool MCP Server"]
-  Agent --> Loop["agent-loop.sh v2 (auto-revert + fmt/env-sync autofix)"]
-  Loop --> Ver["Verifier v3 (11 checks + repair hints)"]
+  TX --> Agent["Agent + 20-Tool MCP v2 Server"]
+  Agent --> Loop["agent-loop.sh v3 (auto-revert + autofix + llm-harness)"]
+  Loop --> Ver["Verifier v4 (12 checks + Clippy JSON + cargo-deny)"]
   Ver -- "2x same fingerprint" --> Esc["Escalate to Fallback Agent"]
   Esc --> Ver
   Ver -- "all_ok: true" --> PR["cargo factory tx pr --auto-merge"]
@@ -19,9 +19,9 @@ flowchart LR
 
 ## Core Components
 
-- **AST Context v3 (`crates/xtask/src/context.rs`):** Strips function bodies via `syn`, scans all `src/**/*.rs` of up to 5 keyword-ranked direct `app-*` dependencies, preserves the `DECISION_LEDGER.md` header + newest 12 rows, ranks `PITFALLS_LEDGER.md`, and routes `.agent/cards/*.md` (incl. `add-integration.md` and `worktree-pr.md`).
-- **Verifier v3 (`crates/xtask/src/verify.rs`):** 11 checks (`arch`, `docs`, `docs_fresh`, `lifecycle`, `env_sync`, `migrations`, `fmt`, `clippy`, `test`, `benches`, `openapi_drift`) with deterministic FNV-1a fingerprinting and targeted repair hints (`DYN_COMPAT`, `TYPE_MISMATCH`, `MIGRATION_DESTRUCTIVE`, `OPENAPI_DRIFT`, `TOO_MANY_LINES`, `RUSTFMT`, `ENV_SYNC`, etc.).
-- **14-Tool Stdio MCP Server (`cargo factory mcp`):** `factory_context`, `factory_verify`, `factory_validate_spec`, `factory_generate`, `factory_doctor`, `factory_pitfall_record`, `factory_tx_status`, `factory_check_migrations`, `factory_env_sync`, `factory_openapi_export`, `factory_policy_check`, `factory_tx_begin`, `factory_tx_pr`, `factory_tx_abort`.
-- **Hardened `scripts/agent-loop.sh` v2:** Automatically reverts forbidden protected-file edits, runs zero-LLM `cargo fmt --all` / `cargo factory env-sync` auto-fixers, escalates on 2-strike identical fingerprints, and supports `--open-pr` / `--auto-merge`.
-- **Declarative Compiler & 22-Task Eval Suite:** `specs/schema.json` + `FACTORY_ANCHOR` + `FACTORY_FILL` code generation, `docs/exemplars/*.md` compile-tested examples, and `evals/tasks.json` (22 tasks incl. pitfall traps).
-- **18-Stage Lifecycle & Beads:** `intake → prd/rfc → ... → validate → close` enforced by `scripts/check-lifecycle.sh`, CodeGraph impact checks, and atomic `< 5 min` Beads tasks.
+- **AST Context v4 (`crates/xtask/src/context.rs`) & `cargo factory graph`:** Strips function bodies via `syn`, supports 2-char domain terms, stemming, multi-card injection, `--focus ui`, `services/*` `pub(crate)`/route signatures, generics/enum payloads, and pure-Rust blast-radius impact queries.
+- **Verifier v4 (`crates/xtask/src/verify.rs`):** 12 checks (`arch`, `docs`, `docs_fresh`, `lifecycle`, `env_sync`, `syn` AST `migrations`, `fmt`, Clippy JSON, `test`, `benches`, `deny`, read-only `openapi_drift`) with error-code-preserving FNV-1a fingerprinting and targeted repair hints.
+- **20-Tool Stdio MCP v2 Server (`./scripts/mcp-stdio.sh`):** Exposes all 20 `factory_*` tools plus `resources/*` and `prompts/*`, dynamic `protocolVersion`, path traversal jail, `tx` worktree scoping, and locked-down `factory_tx_pr`.
+- **Hardened `scripts/agent-loop.sh` v3 & `llm-harness.sh`:** Works with Ollama, OpenAI-compatible, or Anthropic endpoints; auto-reverts protected edits, runs deterministic auto-fixers, escalates on 2-strike fingerprints, and opens PRs safely.
+- **Declarative Compiler & 22 Behavioral Evals:** `specs/schema.json` + `FACTORY_ANCHOR` + `FACTORY_FILL` code generation, `docs/exemplars/*.md` compile-tested examples, and `evals/tasks.json` (22 behavioral tasks requiring `must_change` + `assert_cmd`).
+- **18-Stage Lifecycle & Beads:** `intake → prd/rfc → ... → validate → close` enforced by `scripts/check-lifecycle.sh`, CodeGraph/Graph impact checks, and atomic `< 5 min` Beads tasks.

@@ -23,17 +23,20 @@ flowchart LR
 
 ## Multi-Arch GHCR Packages (`compose.ghcr.yaml`)
 
-8 images are published on every `v*` tag: `api-gateway`, `event-worker`, `ml-service`, `migrator`, `factory-control`, `ui`, `db`, and `tools`.
+**9 images** are published on every `v*` tag (or 8 after `scripts/remove-demo.sh --apply`): `api-gateway`, `event-worker`, `ml-service`, `migrator`, `factory-control`, `scaffold-demo` (inside `DEMO` markers), `ui`, `db`, and `tools`.
 
 ```bash
 # Zero-compile pull start
 make up-ghcr
 
-# Zero-downtime production update with health gate & automatic rollback
-./scripts/deploy-solo.sh --prod --pull --version v1.0.0
+# Zero-downtime production update with CA preflight, health gate & GHCR :rollback
+./scripts/deploy-solo.sh --prod --pull --version v1.0.0 --profile tailnet
 ```
 
 ## Encrypted Backups & Restore Drills
 
-- `scripts/backup.sh` archives PostgreSQL `pg_dump` + `blobs_data` with `.sha256` manifests, optional AES-256 encryption, and optional containerized `rclone` off-machine sync.
+- `scripts/backup.sh` archives verified non-empty PostgreSQL `pg_dump` + `blobs_data` with `.sha256` manifests, optional AES-256 encryption, `BACKUP_RETENTION_DAYS` pruning, and optional containerized `rclone` off-machine sync.
+- `scripts/restore.sh` validates archive existence, verifies `.sha256` checksums, restores with `--no-owner --no-privileges`, and replaces `blobs_data` including dotfiles.
 - `scripts/restore-drill.sh` (`make restore-drill`) restores your backup into an isolated ephemeral `tmpfs` PostgreSQL container and verifies schema + row counts without touching production data.
+
+See also [[Day-2 Solo Runbooks|Day-2-Solo-Runbooks]].

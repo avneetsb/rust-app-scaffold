@@ -267,6 +267,42 @@ struct DemoAlertResponse {
 )]
 struct DemoApiDoc;
 
+fn build_app(state: DemoState) -> Router {
+    let (router, mut api) = OpenApiRouter::with_openapi(DemoApiDoc::openapi())
+        .routes(routes!(run_e2e))
+        .routes(routes!(get_alert_status, set_alert_status))
+        .routes(routes!(list_jobs, create_job))
+        .routes(routes!(cancel_job))
+        .routes(routes!(list_job_runs))
+        .split_for_parts();
+    api.info.title = format!(
+        "{} — {} (Scaffold Demo)",
+        state.config.project_name, state.service_name
+    );
+
+    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&state.config));
+    let svc_name = state.service_name.clone();
+    let timeout = std::time::Duration::from_secs(state.config.http_server_timeout_secs);
+    let openapi_json = Arc::new(api);
+    let app: Router = router
+        .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics_handler))
+        .route(
+            "/openapi.json",
+            get({
+                let doc = Arc::clone(&openapi_json);
+                move || {
+                    let doc = Arc::clone(&doc);
+                    async move { Json((*doc).clone()) }
+                }
+            }),
+        )
+        .layer(middleware::from_fn_with_state(auth, require_auth))
+        .with_state(state);
+
+    app_http::observe_router_with_timeout(app, svc_name, timeout)
+}
+
 #[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -333,41 +369,7 @@ async fn main() -> anyhow::Result<()> {
 
     metrics::gauge!("scaffold_demo_alert_active").set(0.0);
 
-    let (router, mut api) = OpenApiRouter::with_openapi(DemoApiDoc::openapi())
-        .routes(routes!(run_e2e))
-        .routes(routes!(get_alert_status, set_alert_status))
-        .routes(routes!(list_jobs, create_job))
-        .routes(routes!(cancel_job))
-        .routes(routes!(list_job_runs))
-        .split_for_parts();
-    api.info.title = format!(
-        "{} — {} (Scaffold Demo)",
-        state.config.project_name, service_name
-    );
-
-    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&state.config));
-    let openapi_json = Arc::new(api);
-    let app: Router = router
-        .route("/healthz", get(healthz))
-        .route("/metrics", get(metrics_handler))
-        .route(
-            "/openapi.json",
-            get({
-                let doc = Arc::clone(&openapi_json);
-                move || {
-                    let doc = Arc::clone(&doc);
-                    async move { Json((*doc).clone()) }
-                }
-            }),
-        )
-        .layer(middleware::from_fn_with_state(auth, require_auth))
-        .with_state(state);
-
-    let app = app_http::observe_router_with_timeout(
-        app,
-        service_name.clone(),
-        std::time::Duration::from_secs(config.http_server_timeout_secs),
-    );
+    let app = build_app(state);
 
     let listener = TcpListener::bind(&bind).await?;
     tracing::info!(service = %service_name, bind = %bind, "Scaffold Demo listening");
@@ -684,4 +686,208 @@ async fn list_job_runs(
 ) -> Result<Json<Vec<JobRunDto>>, ApiError> {
     let runs = state.jobs.runs(id, 20).await?;
     Ok(Json(runs.into_iter().map(Into::into).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_cache::InMemoryCache;
+    use app_events::RecordingPublisher;
+    use app_jobs::InMemoryJobStore;
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use tower::ServiceExt as _;
+
+    fn test_app() -> (Router, Arc<AppConfig>) {
+        let mut cfg = AppConfig::for_tests();
+        cfg.service_name = "scaffold-demo".to_string();
+        let cfg = Arc::new(cfg);
+        let db = DbPool::disconnected_for_tests();
+        let http = HttpClientPool::build(&cfg).expect("http pool");
+        let async_pool = AsyncTaskPool::new(4);
+        let job_store = Arc::new(InMemoryJobStore::default());
+        let mut job_registry = JobRegistry::new();
+        job_registry.register(Arc::new(LongTaskHandler));
+        let jobs = JobEngine::new(job_store, Arc::new(job_registry), async_pool.clone());
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let state = DemoState {
+            items: ItemRepository::new(db.clone()),
+            db,
+            cache: Arc::new(InMemoryCache::default()),
+            events: Arc::new(RecordingPublisher::default()),
+            secrets: OpenBaoClient::new(&cfg, http),
+            storage: LocalFsBlobStore::new(std::env::temp_dir().join("scaffold-demo-test-blobs")),
+            ml: Arc::new(ModelRegistry::with_baseline(
+                cfg.ml_model_default.clone(),
+                cfg.ml_embedding_dim,
+            )),
+            jobs,
+            async_pool,
+            alert_active: Arc::new(AtomicBool::new(false)),
+            metrics: recorder.handle(),
+            service_name: cfg.service_name.clone(),
+            config: Arc::clone(&cfg),
+        };
+        (build_app(state), cfg)
+    }
+
+    async fn read_json(resp: axum::response::Response) -> serde_json::Value {
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("body bytes");
+        serde_json::from_slice(&bytes).expect("valid json")
+    }
+
+    #[tokio::test]
+    async fn demo_healthz_openapi_and_auth_enforcement() {
+        let (app, _) = test_app();
+        let h = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(h.status(), StatusCode::OK);
+
+        let o = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/openapi.json")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(o.status(), StatusCode::OK);
+        let doc = read_json(o).await;
+        assert!(doc["paths"].get("/api/v1/demo/alert").is_some());
+        assert!(doc["paths"].get("/api/v1/demo/jobs").is_some());
+
+        let unauth = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/demo/alert")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn demo_alert_toggle_round_trip() {
+        let (app, cfg) = test_app();
+        let api_key = cfg.owner_api_key.expose().to_string();
+
+        let g1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/demo/alert")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(g1.status(), StatusCode::OK);
+        assert_eq!(read_json(g1).await["active"], false);
+
+        let p_on = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/demo/alert")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"active":true}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(p_on.status(), StatusCode::OK);
+        assert_eq!(read_json(p_on).await["active"], true);
+
+        let p_off = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/demo/alert")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"active":false}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(p_off.status(), StatusCode::OK);
+        assert_eq!(read_json(p_off).await["active"], false);
+    }
+
+    #[tokio::test]
+    async fn demo_jobs_enqueue_list_and_cancel() {
+        let (app, cfg) = test_app();
+        let api_key = cfg.owner_api_key.expose().to_string();
+
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/demo/jobs")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"smoke","kind":"demo.long_task","schedule_type":"once"}"#,
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let job_id = read_json(created).await["id"]
+            .as_str()
+            .expect("uuid")
+            .to_string();
+
+        let listed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/demo/jobs")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(listed.status(), StatusCode::OK);
+        let arr = read_json(listed).await;
+        assert!(
+            arr.as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["id"].as_str() == Some(&job_id)))
+        );
+
+        let cancelled = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/demo/jobs/{job_id}/cancel"))
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(cancelled.status(), StatusCode::OK);
+        assert_eq!(read_json(cancelled).await["cancelled"], true);
+    }
 }
