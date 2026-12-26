@@ -4,6 +4,7 @@
 - [[Architecture Overview|architecture-overview]]
 - [[Factory Studio & Blueprints|Factory-Studio-and-Blueprints]]
 - [[Production Solo Ops & GHCR|Production-Solo-Ops-and-GHCR]]
+- [[Day-2 Solo Runbooks|Day-2-Solo-Runbooks]]
 - [[Git Workflow & Governance|Git-Workflow-and-Branch-Governance]]
 - [[Engineering Guidelines|Engineering-Guidelines-and-Pitfalls]]
 - [[Security & Docker|Security-Secrets-and-Docker]]

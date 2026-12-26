@@ -10,6 +10,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TASKS_FILE="${ROOT_DIR}/evals/tasks.json"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
 MODE="single"
 TARGET=""

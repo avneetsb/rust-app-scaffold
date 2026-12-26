@@ -26,7 +26,7 @@ flowchart LR
   API --> DB["PostgreSQL 17 + pgvector"]
   API --> Redis["Valkey 8 (Redis RESP3)"]
   API --> NATS["NATS JetStream"]
-  API --> OpenBao["OpenBao (KVv2 Secrets)"]
+  API --> OpenBao["OpenBao (Raft + TLS in Prod)"]
   API --> Blobs["blobs_data Volume (app-storage)"]
 
   Studio --> DB
@@ -52,7 +52,7 @@ flowchart LR
   Prom --> Worker
   Prom --> Demo
   Prom --> Studio
-  Prom --> Alert["Alertmanager -> api-gateway -> app-notify"]
+  Prom --> Alert["Alertmanager -> api-gateway -> app-notify (+ fallback)"]
   Grafana --> Prom
   Grafana --> Tempo
   Grafana --> Alert
@@ -105,7 +105,7 @@ make check
 
 | Surface | URL | Profile |
 |---------|-----|---------|
-| **UI Console (Overview, Items + Audit/Trash/Export, ML, API, Design System, Factory Studio, Scaffold Demo)** | `http://127.0.0.1:8080/` | Lean (Default) |
+| **UI Console (Overview, Items, Jobs, Storage, ML, API, Design System, Factory Studio, Scaffold Demo)** | `http://127.0.0.1:8080/` | Lean (Default) |
 | **API Gateway Health / Readiness / Metrics** | `http://127.0.0.1:8080/healthz`, `/readyz`, `/metrics` | Lean (Default) |
 | **OpenAPI 3.1 Specs** | `/openapi.json`, `/openapi/ml.json`, `/openapi/demo.json` | Lean (Default) |
 | **Factory Studio Control Plane** | `http://127.0.0.1:3099/` (or `/studio-api/*` in dev) | `--profile studio` |
@@ -122,15 +122,15 @@ make check
 | **Libraries-First Monorepo** | **23 workspace crates** (`21` foundation/testkit crates + `xtask` + `arch-tests`) and **6 thin Rust microservices** (`api-gateway`, `event-worker`, `ml-service`, `migrator`, `factory-control`, `scaffold-demo`) + `ui` |
 | **Enforced Connection Pooling** | `crates/app-pools` owns DB (startup retry), Redis/Valkey, HTTP (`no_proxy`), NATS (startup retry), Async Semaphore, Batched `WritePool` (`submit_or_return` backpressure NAK), and `LogPoolGuard` |
 | **Hybrid Single-Machine DB** | PostgreSQL 17 + `pgvector` + partitioned `telemetry_events` (auto-pruned via `TELEMETRY_RETENTION_DAYS`) + BRIN + OLAP materialized view + `m0001..m0006` reversible SeaORM migrations |
-| **Auth, Secrets & Webhooks** | `app-auth` (Argon2id + `X-API-Key` + `Authorization: ApiKey` + CSRF), OpenBao KVv2 hydration across services, `app-webhooks` (dedicated `WEBHOOK_SIGNING_SECRET`, constant-time HMAC-SHA256) |
+| **Auth, Secrets & Webhooks** | `app-auth` (Argon2id + CSPRNG HMAC-SHA256 + `X-API-Key` + `Authorization: ApiKey` + CSRF), **OpenBao Raft+TLS** in prod (`init-openbao-prod.sh`), `app-webhooks` (dedicated `WEBHOOK_SIGNING_SECRET`, overflow-safe replay window) |
 | **Audit, Trash Bin & Data Bridge** | `app-audit` (immutable `audit_logs` + 30-day `trash_bin` restore + daily purge job) & `app-io` (RFC 4180 CSV/JSON/NDJSON, paginated export up to 10,000 rows) |
 | **Background & Scheduled Jobs** | `app-jobs` (SeaORM `FOR UPDATE SKIP LOCKED`, interval/cron, cancellation, retries, stale-lock recovery, graceful shutdown) |
 | **Hexagonal LLM & Studio** | `app-llm` (Ollama / OpenAI-compatible / Anthropic / InMemory) + `factory-control` (`--profile studio`, disabled in production, Plain-English AI Spec Drafter + deterministic fallback) |
-| **Software Factory v3** | AST Context v3, Verifier v3 (11 checks + repair hints), **14-tool stdio MCP server**, `agent-loop.sh` v2 (auto-revert + deterministic auto-fixers + `--open-pr`), `FeatureSpec` compiler, **22 eval tasks**, **30 `arch-tests`** |
-| **Strict Git Governance** | Zero-bypass GitHub Rulesets (`main-strict-pr-only` + `immutable-release-tags`), squash-only linear history, `pr-hygiene.yml`, `.githooks/pre-commit` + `.githooks/pre-push`, PR-native `cargo factory tx pr/sync/gc` |
-| **Multi-Arch GHCR & Releases** | `.github/workflows/release.yml` publishes 8 `amd64`/`arm64` images to `ghcr.io` with SPDX SBOM, SLSA provenance, keyless Cosign signatures, OpenAPI archives, and `compose.ghcr.yaml` (`make up-ghcr`) |
-| **Production Solo Ops** | `compose.prod.yaml` (`--profile tailnet` & `--profile public`), resource limits, `read_only`, `scripts/deploy-solo.sh` (`--pull` + `:rollback`), `scripts/backup.sh` (`rclone` + SHA-256), `scripts/restore-drill.sh` |
-| **UI & Offline PWA Shell** | React 19 + Vite 6 + Tailwind v4 + [shadcn/ui](https://github.com/shadcn-ui/ui) + [AllShadcn](https://allshadcn.com/), dark-mode default, PWA manifest/service worker bypassing `/api/*`, Audit/Trash/Export UI |
+| **Software Factory v4** | AST Context v4, Verifier v4 (12 checks + Clippy JSON + read-only OpenAPI drift + `cargo-deny`), `cargo factory graph`, **20-tool stdio MCP v2 server** (`resources/*`, `prompts/*`), `agent-loop.sh` v3, `llm-harness.sh`, `FeatureSpec` compiler, **22 behavioral eval tasks**, **31 `syn` AST `arch-tests`** |
+| **Strict Git Governance** | Zero-bypass GitHub Rulesets (`main-strict-pr-only` + native **CodeQL `code_scanning`** + `immutable-release-tags`), squash-only linear history, `pr-hygiene.yml`, `pr-automerge.yml`, blocking Trivy `exit-code: "1"`, `.githooks/pre-commit` + `.githooks/pre-push`, PR-native `cargo factory tx pr/sync/gc` |
+| **Multi-Arch GHCR & Releases** | `.github/workflows/release.yml` publishes **9 native `amd64`/`arm64` images** (8 after `remove-demo.sh`) to `ghcr.io` with SPDX SBOM, SLSA provenance, keyless Cosign signatures, templated release notes, and `compose.ghcr.yaml` (`make up-ghcr`) |
+| **Production Solo Ops** | `compose.prod.yaml` (OpenBao Raft+TLS, `--profile tailnet` & `--profile public`, resource limits, `read_only`), `scripts/deploy-solo.sh` (`--pull` + GHCR `:rollback`), `scripts/backup.sh` (`rclone` + SHA-256 + retention), `scripts/restore-drill.sh`, **6 Solo Day-2 Runbooks** |
+| **UI & Offline PWA Shell** | React 19 + Vite 6 + Tailwind v4 + [shadcn/ui](https://github.com/shadcn-ui/ui) + [AllShadcn](https://allshadcn.com/), dark-mode default, PWA v2 shell bypassing `/api/*`, production `ItemsView`/`JobsView`/`StorageView`, zero-CLI Visual Field Builder, `ErrorBoundary`, Vitest unit tests |
 | **Throwaway E2E Demo** | **`Scaffold Demo`** (`services/scaffold-demo`) — remove cleanly via `./scripts/remove-demo.sh --apply` |
 | **Multi-Agent Lifecycle** | `AGENTS.md` + 5 mirrors (`CLAUDE.md`, `.github/copilot-instructions.md`, `.pi/rules.md`, `.codex/instructions.md`, `.antigravity/rules.md`) + `.harnesses/*` + `.agent/cards/*` |
 
@@ -139,20 +139,22 @@ make check
 ```bash
 make contracts          # Export OpenAPI 3.1 JSON specs & regenerate TypeScript DTOs
 make env-sync           # Non-destructively append missing .env.example keys into .env
-make verify             # Compact Software Factory verifier (11 checks + repair hints)
-make check-migrations   # Detect destructive SQL in SeaORM migration up() methods
+make verify             # Compact Software Factory Verifier v4 (12 checks + repair hints)
+make graph              # Pure-Rust workspace dependency & symbol blast-radius graph
+make check-migrations   # Syn AST analyzer for destructive SQL in migration up() methods
 make doctor             # Plain-English stack, .env, contract & transaction health check
 make snapshot           # Reversible Git + DB safety snapshot
 make restore-drill      # Verify backup archive integrity inside ephemeral tmpfs Postgres
 make deploy-solo        # Zero-downtime deploy with :rollback tags, health gate & rollback
-make cut-release        # Prepare SemVer release (VERSION=1.0.0)
-make mcp                # Launch 14-tool stdio MCP server for agent harnesses
+make cut-release        # Prepare SemVer release (VERSION=1.1.0, syncs Cargo.lock & package-lock)
+make mcp                # Launch 20-tool stdio MCP v2 server for agent harnesses
 ```
 
 ## Documentation Suite
 
 Start at [docs/README.md](docs/README.md) or browse the live [GitHub Wiki](https://github.com/avneetsb/rust-app-scaffold/wiki). Key guides:
 
+- [docs/runbooks/README.md](docs/runbooks/README.md) — **6 Solo Day-2 Operational Runbooks**
 - [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md) — Strict PR-only rulesets & `cargo factory tx` workflow
 - [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md) — Multi-arch GHCR publishing, Cosign, SBOM & `cut-release.sh`
 - [docs/FACTORY_STUDIO.md](docs/FACTORY_STUDIO.md) — Opt-in interactive studio & AI Spec Drafter

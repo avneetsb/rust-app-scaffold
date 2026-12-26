@@ -636,4 +636,52 @@ mod tests {
             vec!["telemetry_events_2026_06", "telemetry_events_2026_08"]
         );
     }
+
+    #[test]
+    fn parse_partition_year_month_validates_strict_format() {
+        assert_eq!(
+            parse_partition_year_month("telemetry_events_2026_01"),
+            Some((2026, 1))
+        );
+        assert_eq!(
+            parse_partition_year_month("telemetry_events_2026_12"),
+            Some((2026, 12))
+        );
+        for bad in [
+            "telemetry_events_2026_00",
+            "telemetry_events_2026_13",
+            "telemetry_events_2026_1",
+            "telemetry_events_26_01",
+            "telemetry_events_default",
+            "telemetry_events_2026_01; DROP TABLE items",
+            "other_2026_01",
+        ] {
+            assert_eq!(
+                parse_partition_year_month(bad),
+                None,
+                "expected None for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn expired_partition_names_handles_year_boundary_and_min_retention_clamp() {
+        let jan_2027 = NaiveDate::from_ymd_opt(2027, 1, 15).expect("valid date");
+        let names = vec![
+            "telemetry_events_2026_09".to_string(),
+            "telemetry_events_2026_10".to_string(),
+            "telemetry_events_2026_12".to_string(),
+            "telemetry_events_2027_01".to_string(),
+        ];
+        // 90 days before 2027-01-15 is 2026-10-17 -> 2026_09 ends 2026-10-01 <= cutoff.
+        assert_eq!(
+            expired_partition_names(&names, jan_2027, 90),
+            vec!["telemetry_events_2026_09"]
+        );
+        // retention_days=0 clamps to 30 days (cutoff 2026-12-16) -> 2026_09 and 2026_10 expire, 2026_12 stays.
+        assert_eq!(
+            expired_partition_names(&names, jan_2027, 0),
+            vec!["telemetry_events_2026_09", "telemetry_events_2026_10"]
+        );
+    }
 }

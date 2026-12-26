@@ -69,6 +69,38 @@ struct SimilarityResponse {
 )]
 struct MlApiDoc;
 
+fn build_app(state: MlState, config: &app_config::AppConfig) -> Router {
+    let (router, mut api) = OpenApiRouter::with_openapi(MlApiDoc::openapi())
+        .routes(routes!(list_models))
+        .routes(routes!(embed_text))
+        .routes(routes!(compute_similarity))
+        .split_for_parts();
+    api.info.title = format!("{} — {}", config.project_name, state.service_name);
+
+    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(config));
+    let openapi_json = Arc::new(api);
+    let app: Router = router
+        .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics_handler))
+        .route(
+            "/openapi.json",
+            get({
+                let doc = Arc::clone(&openapi_json);
+                move || {
+                    let doc = Arc::clone(&doc);
+                    async move { Json((*doc).clone()) }
+                }
+            }),
+        )
+        .layer(middleware::from_fn_with_state(auth, require_auth))
+        .with_state(state);
+    app_http::observe_router_with_timeout(
+        app,
+        config.service_name.clone(),
+        std::time::Duration::from_secs(config.http_server_timeout_secs),
+    )
+}
+
 #[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -99,35 +131,7 @@ async fn main() -> anyhow::Result<()> {
         metrics: _log_guard.metrics.clone(),
     };
 
-    let (router, mut api) = OpenApiRouter::with_openapi(MlApiDoc::openapi())
-        .routes(routes!(list_models))
-        .routes(routes!(embed_text))
-        .routes(routes!(compute_similarity))
-        .split_for_parts();
-    api.info.title = format!("{} — {}", config.project_name, service_name);
-
-    let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&config));
-    let openapi_json = Arc::new(api);
-    let app: Router = router
-        .route("/healthz", get(healthz))
-        .route("/metrics", get(metrics_handler))
-        .route(
-            "/openapi.json",
-            get({
-                let doc = Arc::clone(&openapi_json);
-                move || {
-                    let doc = Arc::clone(&doc);
-                    async move { Json((*doc).clone()) }
-                }
-            }),
-        )
-        .layer(middleware::from_fn_with_state(auth, require_auth))
-        .with_state(state);
-    let app = app_http::observe_router_with_timeout(
-        app,
-        service_name.clone(),
-        std::time::Duration::from_secs(config.http_server_timeout_secs),
-    );
+    let app = build_app(state, &config);
 
     let listener = TcpListener::bind(&config.ml_service_bind).await?;
     tracing::info!(bind = %config.ml_service_bind, "ml-service listening");
@@ -207,4 +211,211 @@ async fn compute_similarity(
     Ok(Json(SimilarityResponse {
         cosine_similarity: score,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use tower::ServiceExt as _;
+
+    fn test_app() -> (Router, app_config::AppConfig) {
+        let mut cfg = app_config::AppConfig::for_tests();
+        cfg.service_name = "ml-service".to_string();
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let state = MlState {
+            service_name: cfg.service_name.clone(),
+            default_model: cfg.ml_model_default.clone(),
+            registry: Arc::new(ModelRegistry::with_baseline(
+                cfg.ml_model_default.clone(),
+                cfg.ml_embedding_dim,
+            )),
+            async_pool: AsyncTaskPool::new(4),
+            metrics: handle,
+        };
+        (build_app(state, &cfg), cfg)
+    }
+
+    async fn read_json(resp: axum::response::Response) -> serde_json::Value {
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("body bytes");
+        serde_json::from_slice(&bytes).expect("valid json")
+    }
+
+    #[tokio::test]
+    async fn healthz_and_openapi_are_public_and_include_security_headers() {
+        let (app, _) = test_app();
+        let h_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(h_resp.status(), StatusCode::OK);
+        assert_eq!(
+            h_resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        let o_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/openapi.json")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(o_resp.status(), StatusCode::OK);
+        let doc = read_json(o_resp).await;
+        for path in ["/api/v1/models", "/api/v1/embed", "/api/v1/similarity"] {
+            assert!(
+                doc["paths"].get(path).is_some(),
+                "openapi missing path {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn api_routes_reject_unauthenticated_requests() {
+        let (app, _) = test_app();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/models")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn list_models_embed_and_similarity_round_trip() {
+        let (app, cfg) = test_app();
+        let api_key = cfg.owner_api_key.expose().to_string();
+
+        let models_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/models")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(models_resp.status(), StatusCode::OK);
+        let models = read_json(models_resp).await;
+        assert!(
+            models["models"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+        );
+
+        let embed_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/embed")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"text":"pure rust microservices"}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(embed_resp.status(), StatusCode::OK);
+        let emb = read_json(embed_resp).await;
+        assert_eq!(emb["dimension"].as_u64(), Some(cfg.ml_embedding_dim as u64));
+        let vec = emb["embedding"].clone();
+
+        let sim_body = serde_json::json!({ "a": vec, "b": vec }).to_string();
+        let sim_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/similarity")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(sim_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(sim_resp.status(), StatusCode::OK);
+        let sim = read_json(sim_resp).await;
+        let score = sim["cosine_similarity"].as_f64().expect("score");
+        assert!((score - 1.0).abs() < 1e-4, "expected ~1.0, got {score}");
+    }
+
+    #[tokio::test]
+    async fn embed_and_similarity_validate_bad_inputs() {
+        let (app, cfg) = test_app();
+        let api_key = cfg.owner_api_key.expose().to_string();
+
+        let bad_embed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/embed")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"text":"   "}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(bad_embed.status(), StatusCode::BAD_REQUEST);
+
+        let bad_sim = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/similarity")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"a":[1.0,0.0],"b":[1.0]}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(bad_sim.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint_renders_prometheus_text() {
+        let (app, _) = test_app();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.starts_with("text/plain"));
+    }
 }

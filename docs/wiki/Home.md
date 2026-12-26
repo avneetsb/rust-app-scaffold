@@ -29,13 +29,14 @@ flowchart LR
 | [[Getting Started\|Getting-Started]] | Zero-compile `make up-ghcr`, local bootstrap, dynamic naming, dark-mode PWA, profiles |
 | [[Architecture Overview\|architecture-overview]] | 23-crate layering DAG, hexagonal boundaries, 6 services, isolated network topology |
 | [[Factory Studio & Blueprints\|Factory-Studio-and-Blueprints]] | Opt-in `factory-control` sidecar, Plain-English AI Spec Drafter, Blueprint Gallery, Time Machine |
-| [[Production Solo Ops & GHCR\|Production-Solo-Ops-and-GHCR]] | `compose.prod.yaml` (`tailnet`/`public`), multi-arch GHCR images, `deploy-solo.sh --pull`, `restore-drill.sh` |
-| [[Git Workflow & Branch Governance\|Git-Workflow-and-Branch-Governance]] | Zero-bypass GitHub Rulesets, immutable `v*` tags, `cargo factory tx pr/sync/gc`, local hooks |
-| [[Engineering Guidelines & Pitfalls\|Engineering-Guidelines-and-Pitfalls]] | Caching, pooling, DB migrations, config drift, `WEBHOOK_SIGNING_SECRET`, 30 `arch-tests` |
-| [[Security, Secrets & Docker\|Security-Secrets-and-Docker]] | `app-auth`, OpenBao hydration, Trivy SARIF, Cosign/SBOM/SLSA, encrypted backups |
-| [[Observability & Background Jobs\|Observability-and-Background-Jobs]] | `--profile obs`, Alertmanager -> `app-notify`, `app-jobs` retention & trash purge |
-| [[Software Factory & Lifecycle\|Software-Factory-and-Lifecycle]] | AST Context v3, Verifier v3, 14-tool MCP, `agent-loop.sh` v2, 22 evals, FeatureSpec compiler |
-| [[CI/CD & Operations\|CI-CD-and-Operations]] | `CI Gate`, Buildx GHA cache, `pr-hygiene.yml`, `release.yml`, `ghcr-cleanup.yml`, `wiki-sync.yml` |
+| [[Production Solo Ops & GHCR\|Production-Solo-Ops-and-GHCR]] | `compose.prod.yaml` (OpenBao Raft+TLS, `tailnet`/`public`), **9 multi-arch GHCR images**, `deploy-solo.sh --pull`, `restore-drill.sh` |
+| [[Day-2 Solo Runbooks\|Day-2-Solo-Runbooks]] | 6 copy-paste operational runbooks (backups, secrets, upgrades, incidents, local LLMs, multi-app) |
+| [[Git Workflow & Branch Governance\|Git-Workflow-and-Branch-Governance]] | Zero-bypass GitHub Rulesets (incl. CodeQL `code_scanning`), immutable `v*` tags, `cargo factory tx pr/sync/gc`, local hooks |
+| [[Engineering Guidelines & Pitfalls\|Engineering-Guidelines-and-Pitfalls]] | Caching, pooling, DB migrations, config drift, `WEBHOOK_SIGNING_SECRET`, **31 `syn` AST `arch-tests`** |
+| [[Security, Secrets & Docker\|Security-Secrets-and-Docker]] | `app-auth`, OpenBao Raft+TLS, blocking Trivy (`exit-code: "1"`), Cosign/SBOM/SLSA, encrypted backups |
+| [[Observability & Background Jobs\|Observability-and-Background-Jobs]] | `--profile obs`, 5 operational alerts, zero-SPOF Alertmanager fallback, `app-jobs` retention & trash purge |
+| [[Software Factory & Lifecycle\|Software-Factory-and-Lifecycle]] | AST Context v4, Verifier v4 (12 checks), `graph`, **20-tool MCP v2**, `agent-loop.sh` v3, 22 behavioral evals |
+| [[CI/CD & Operations\|CI-CD-and-Operations]] | `CI Gate`, Vitest UI tests, blocking Trivy + CodeQL ruleset, **9 GHCR images**, `pr-automerge.yml`, `wiki-sync.yml` |
 
 ## Quick Links
 

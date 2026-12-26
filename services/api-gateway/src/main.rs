@@ -443,6 +443,36 @@ fn api_router() -> OpenApiRouter<AppState> {
     // FACTORY_ANCHOR:gateway_routes
 }
 
+fn build_app(state: AppState, auth_mw_state: AuthMiddlewareState) -> Router {
+    let service_name = resolve_service_name(&state.config);
+    let project_name = state.config.project_name.clone();
+    let timeout = std::time::Duration::from_secs(state.config.http_server_timeout_secs);
+    let (router, mut api) = api_router().split_for_parts();
+    api.info.title = format!("{project_name} — {service_name}");
+
+    let openapi_json = Arc::new(api);
+    let app: Router = router
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics_handler))
+        .route(
+            "/openapi.json",
+            get({
+                let doc = Arc::clone(&openapi_json);
+                move || {
+                    let doc = Arc::clone(&doc);
+                    async move { Json((*doc).clone()) }
+                }
+            }),
+        )
+        .layer(middleware::from_fn_with_state(
+            auth_mw_state,
+            require_auth_with_revocation,
+        ))
+        .with_state(state);
+    app_http::observe_router_with_timeout(app, service_name, timeout)
+}
+
 #[allow(clippy::print_stdout)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -498,34 +528,7 @@ async fn main() -> anyhow::Result<()> {
         metrics: _log_guard.metrics.clone(),
     };
 
-    let (router, mut api) = api_router().split_for_parts();
-    api.info.title = format!("{} — {}", config.project_name, service_name);
-
-    let openapi_json = Arc::new(api);
-    let app: Router = router
-        .route("/healthz", get(healthz))
-        .route("/readyz", get(readyz))
-        .route("/metrics", get(metrics_handler))
-        .route(
-            "/openapi.json",
-            get({
-                let doc = Arc::clone(&openapi_json);
-                move || {
-                    let doc = Arc::clone(&doc);
-                    async move { Json((*doc).clone()) }
-                }
-            }),
-        )
-        .layer(middleware::from_fn_with_state(
-            auth_mw_state,
-            require_auth_with_revocation,
-        ))
-        .with_state(state);
-    let app = app_http::observe_router_with_timeout(
-        app,
-        service_name.clone(),
-        std::time::Duration::from_secs(config.http_server_timeout_secs),
-    );
+    let app = build_app(state, auth_mw_state);
 
     let listener = TcpListener::bind(&config.api_gateway_bind).await?;
     tracing::info!(bind = %config.api_gateway_bind, "api-gateway listening");
@@ -1422,5 +1425,704 @@ async fn verify_inbound_webhook(
             valid: false,
             detail: err.public_message(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_audit::InMemoryAuditStore;
+    use app_cache::InMemoryCache;
+    use app_core::SecretString;
+    use app_events::RecordingPublisher;
+    use app_jobs::InMemoryJobStore;
+    use app_notify::RecordingNotifier;
+    use app_storage::InMemoryBlobStore;
+    use app_webhooks::sign_webhook_payload;
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use tower::ServiceExt as _;
+
+    struct TestCtx {
+        app: Router,
+        cfg: Arc<AppConfig>,
+        notifier: Arc<RecordingNotifier>,
+        audit: Arc<InMemoryAuditStore>,
+    }
+
+    fn test_app() -> TestCtx {
+        let mut cfg = AppConfig::for_tests();
+        cfg.service_name = "api-gateway".to_string();
+        cfg.webhook_signing_secret = Some(SecretString::new("whsec-gateway-router-test-key"));
+        let cfg = Arc::new(cfg);
+
+        let db = DbPool::disconnected_for_tests();
+        let http = HttpClientPool::build(&cfg).expect("http pool");
+        let notifier = Arc::new(RecordingNotifier::default());
+        let audit = Arc::new(InMemoryAuditStore::default());
+        let cache: Arc<dyn CacheStore> = Arc::new(InMemoryCache::default());
+        let job_store: Arc<dyn app_jobs::JobStore> = Arc::new(InMemoryJobStore::default());
+        let async_pool = AsyncTaskPool::new(4);
+        let jobs = JobEngine::new(
+            Arc::clone(&job_store),
+            Arc::new(JobRegistry::new()),
+            async_pool.clone(),
+        );
+        let concrete_auth = Arc::new(SingleOwnerAuth::from_config(&cfg));
+        let auth_mw_state = AuthMiddlewareState {
+            auth: concrete_auth.clone() as Arc<dyn AuthProvider>,
+            revocation_cache: Some(Arc::clone(&cache)),
+        };
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let state = AppState {
+            config: Arc::clone(&cfg),
+            auth: concrete_auth,
+            items: ItemRepository::new(db.clone()),
+            db,
+            cache,
+            events: Arc::new(RecordingPublisher::default()),
+            http,
+            notifier: notifier.clone(),
+            audit: audit.clone(),
+            jobs,
+            job_store,
+            storage: Arc::new(InMemoryBlobStore::default()),
+            login_limiter: RateLimiter::new(10, std::time::Duration::from_secs(60)),
+            async_pool,
+            metrics: recorder.handle(),
+        };
+        TestCtx {
+            app: build_app(state, auth_mw_state),
+            cfg,
+            notifier,
+            audit,
+        }
+    }
+
+    async fn read_json(resp: axum::response::Response) -> serde_json::Value {
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("body bytes");
+        serde_json::from_slice(&bytes).expect("valid json")
+    }
+
+    #[tokio::test]
+    async fn healthz_and_openapi_contract_parity() {
+        let ctx = test_app();
+        let h = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .header("x-request-id", "req-test-123")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(h.status(), StatusCode::OK);
+        assert_eq!(
+            h.headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("req-test-123")
+        );
+        assert_eq!(
+            h.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        let o = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .uri("/openapi.json")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(o.status(), StatusCode::OK);
+        let doc = read_json(o).await;
+        for path in [
+            "/api/v1/auth/login",
+            "/api/v1/auth/logout",
+            "/api/v1/auth/me",
+            "/api/v1/meta",
+            "/api/v1/items",
+            "/api/v1/items/export",
+            "/api/v1/jobs",
+            "/api/v1/blobs",
+            "/api/v1/alerts/webhook",
+            "/api/v1/audit",
+            "/api/v1/trash",
+            "/api/v1/webhooks/verify",
+        ] {
+            assert!(
+                doc["paths"].get(path).is_some(),
+                "openapi missing path {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn auth_login_me_logout_revocation_and_rate_limit() {
+        let ctx = test_app();
+        let unauth = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/meta")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let login_body = serde_json::json!({
+            "username": ctx.cfg.owner_username,
+            "password": ctx.cfg.owner_password.expose(),
+        })
+        .to_string();
+        let login_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(login_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let set_cookie = login_resp
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header")
+            .to_string();
+        assert!(set_cookie.contains("HttpOnly"));
+        let token = set_cookie
+            .split(';')
+            .next()
+            .and_then(|kv| kv.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")))
+            .expect("session cookie token")
+            .to_string();
+
+        let me_ok = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(me_ok.status(), StatusCode::OK);
+
+        let logout_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/logout")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(logout_resp.status(), StatusCode::NO_CONTENT);
+
+        let me_revoked = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(me_revoked.status(), StatusCode::UNAUTHORIZED);
+
+        // Exhaust 10 login attempts per minute and confirm 11th returns 429 + Retry-After.
+        let bad_body = r#"{"username":"brute","password":"wrong"}"#;
+        for _ in 0..10 {
+            let r = ctx
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/auth/login")
+                        .header("content-type", "application/json")
+                        .body(Body::from(bad_body))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        }
+        let limited = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(bad_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.headers().get("retry-after").is_some());
+    }
+
+    #[tokio::test]
+    async fn cookie_mutation_rejects_cross_origin_csrf() {
+        let ctx = test_app();
+        let (token, _) = ctx
+            .cfg
+            .owner_password
+            .expose()
+            .pipe(|pw| SingleOwnerAuth::from_config(&ctx.cfg).login(&ctx.cfg.owner_username, pw))
+            .expect("login");
+
+        let resp = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("host", "localhost:8080")
+                    .header("origin", "https://evil.example")
+                    .header("cookie", format!("{SESSION_COOKIE_NAME}={token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"x","kind":"sys.noop"}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    trait Pipe: Sized {
+        fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+            f(self)
+        }
+    }
+    impl<T> Pipe for T {}
+
+    #[tokio::test]
+    async fn jobs_crud_cancel_runs_and_validation() {
+        let ctx = test_app();
+        let api_key = ctx.cfg.owner_api_key.expose().to_string();
+
+        let created = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"nightly","kind":"sys.ensure_partitions","schedule_type":"interval","interval_secs":3600}"#,
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let id = read_json(created).await["id"]
+            .as_str()
+            .expect("uuid")
+            .to_string();
+
+        let listed = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(listed.status(), StatusCode::OK);
+        assert!(
+            read_json(listed)
+                .await
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["id"].as_str() == Some(&id)))
+        );
+
+        let runs = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/jobs/{id}/runs"))
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(runs.status(), StatusCode::OK);
+        assert_eq!(read_json(runs).await, serde_json::json!([]));
+
+        let cancelled = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/jobs/{id}/cancel"))
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(cancelled.status(), StatusCode::OK);
+        assert_eq!(read_json(cancelled).await["cancelled"], true);
+
+        let bad_sched = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"bad","kind":"k","schedule_type":"cron","cron_expr":"not-a-cron"}"#,
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(bad_sched.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn blobs_nested_key_round_trip_and_validation() {
+        let ctx = test_app();
+        let api_key = ctx.cfg.owner_api_key.expose().to_string();
+        let b64 = BASE64.encode(b"hello nested blob");
+
+        let put_body = serde_json::json!({
+            "key": "docs/2026/report.txt",
+            "content_base64": b64,
+        })
+        .to_string();
+        let put_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/blobs")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(put_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(put_resp.status(), StatusCode::CREATED);
+
+        let list_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/blobs")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_json = read_json(list_resp).await;
+        assert!(
+            list_json["keys"]
+                .as_array()
+                .is_some_and(|ks| ks.iter().any(|k| k == "docs/2026/report.txt"))
+        );
+
+        let get_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/blobs/docs/2026/report.txt")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(get_resp).await["content_base64"].as_str(),
+            Some(b64.as_str())
+        );
+
+        let del_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/blobs/docs/2026/report.txt")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+        let missing = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/blobs/docs/2026/report.txt")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let bad_b64 = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/blobs")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"key":"bad.bin","content_base64":"!!!not-b64!!!"}"#,
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(bad_b64.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn alertmanager_webhook_forwards_with_severity_via_apikey_header() {
+        let ctx = test_app();
+        let api_key = ctx.cfg.owner_api_key.expose().to_string();
+        let payload = serde_json::json!({
+            "status": "firing",
+            "receiver": "owner-notify",
+            "alerts": [
+                {
+                    "status": "firing",
+                    "labels": { "alertname": "ServiceDown", "service": "ml-service", "severity": "critical" },
+                    "annotations": { "summary": "ml-service unreachable" }
+                },
+                {
+                    "status": "firing",
+                    "labels": { "alertname": "BackgroundJobFailures", "job": "event-worker", "severity": "warning" },
+                    "annotations": { "description": "job failed" }
+                }
+            ]
+        })
+        .to_string();
+
+        let resp = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/alerts/webhook")
+                    .header("authorization", format!("ApiKey {api_key}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let ack = read_json(resp).await;
+        assert_eq!(ack["forwarded"], 2);
+        assert_eq!(ack["failed"], 0);
+        assert_eq!(ack["status"], "ok");
+
+        let sent = ctx.notifier.sent.lock().await;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].severity, NotifySeverity::Critical);
+        assert_eq!(sent[1].severity, NotifySeverity::Warning);
+    }
+
+    #[tokio::test]
+    async fn audit_and_trash_listing_returns_seeded_entries() {
+        let ctx = test_app();
+        let api_key = ctx.cfg.owner_api_key.expose().to_string();
+        ctx.audit
+            .append_audit(NewAuditEntry {
+                actor: "owner".to_string(),
+                action: "item.created".to_string(),
+                entity_type: "item".to_string(),
+                entity_id: "i-1".to_string(),
+                payload: serde_json::json!({ "name": "alpha" }),
+            })
+            .await
+            .expect("seed audit");
+        ctx.audit
+            .move_to_trash(NewTrashEntry {
+                entity_type: "item".to_string(),
+                entity_id: "i-2".to_string(),
+                actor: "owner".to_string(),
+                snapshot: serde_json::json!({ "name": "deleted" }),
+                retention_days: 30,
+            })
+            .await
+            .expect("seed trash");
+
+        let audit_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/audit?entity_type=item")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(audit_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(audit_resp).await.as_array().map(Vec::len),
+            Some(1)
+        );
+
+        let trash_resp = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/trash")
+                    .header("x-api-key", &api_key)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(trash_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(trash_resp).await.as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn inbound_webhook_verify_accepts_valid_and_rejects_tampered() {
+        let ctx = test_app();
+        let api_key = ctx.cfg.owner_api_key.expose().to_string();
+        let secret = ctx.cfg.webhook_signing_secret.as_ref().expect("wh secret");
+        let now = Utc::now().timestamp();
+        let raw_payload = r#"{"event":"order.paid","id":"42"}"#;
+        let sig = sign_webhook_payload(secret, now, raw_payload.as_bytes()).expect("sign");
+
+        let ok_body = serde_json::json!({
+            "timestamp_secs": now,
+            "signature": sig,
+            "payload": raw_payload,
+        })
+        .to_string();
+        let ok_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/webhooks/verify")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(ok_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(read_json(ok_resp).await["valid"], true);
+
+        let tampered_body = serde_json::json!({
+            "timestamp_secs": now,
+            "signature": sig,
+            "payload": r#"{"event":"order.paid","id":"99"}"#,
+        })
+        .to_string();
+        let bad_resp = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/webhooks/verify")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(tampered_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(bad_resp.status(), StatusCode::OK);
+        assert_eq!(read_json(bad_resp).await["valid"], false);
+
+        let stale = now - 600;
+        let stale_sig = sign_webhook_payload(secret, stale, raw_payload.as_bytes()).expect("sign");
+        let stale_body = serde_json::json!({
+            "timestamp_secs": stale,
+            "signature": stale_sig,
+            "payload": raw_payload,
+        })
+        .to_string();
+        let stale_resp = ctx
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/webhooks/verify")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(stale_body))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(stale_resp.status(), StatusCode::OK);
+        assert_eq!(read_json(stale_resp).await["valid"], false);
     }
 }
