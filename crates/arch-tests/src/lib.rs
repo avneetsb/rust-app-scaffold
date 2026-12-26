@@ -929,6 +929,21 @@ mod tests {
             "compose.prod.yaml must enforce APP_ENV: production"
         );
         assert!(
+            src.contains("prod-config.hcl")
+                && src.contains("https://openbao:8200")
+                && src.contains("OPENBAO_CA_CERT_PATH"),
+            "compose.prod.yaml must wire persistent OpenBao Raft+TLS (prod-config.hcl, https://openbao:8200, OPENBAO_CA_CERT_PATH)"
+        );
+        let bao_cfg = fs::read_to_string(root.join("infra/openbao/prod-config.hcl"))
+            .expect("read infra/openbao/prod-config.hcl");
+        assert!(
+            bao_cfg.contains("storage \"raft\"")
+                && bao_cfg.contains("tls_cert_file")
+                && bao_cfg.contains("tls_key_file")
+                && !bao_cfg.contains("disable_mlock"),
+            "infra/openbao/prod-config.hcl must enable Raft+TLS and never set disable_mlock"
+        );
+        assert!(
             !src.contains("scaffold-demo"),
             "compose.prod.yaml must not reference throwaway scaffold-demo"
         );
@@ -1116,8 +1131,17 @@ mod tests {
             main_rs_raw.contains("CI Gate")
                 && main_rs_raw.contains("Dependency, Secret & Posture Audit")
                 && main_rs_raw.contains("PR Hygiene & Guardrail Check")
+                && main_rs_raw.contains("code_scanning")
+                && main_rs_raw.contains("CodeQL")
                 && main_rs_raw.contains("squash"),
-            "main ruleset must require CI Gate, Security, PR Hygiene, and squash-only merges"
+            "main ruleset must require CI Gate, Security, PR Hygiene, CodeQL code_scanning, and squash-only merges"
+        );
+
+        let security_yml = fs::read_to_string(root.join(".github/workflows/security.yml"))
+            .expect("read security.yml");
+        assert!(
+            security_yml.contains("exit-code: \"1\""),
+            "security.yml must enforce blocking Trivy exit-code: \"1\""
         );
 
         let tag_rs_raw = fs::read_to_string(root.join("infra/github/tag-ruleset.json"))
@@ -1363,8 +1387,33 @@ mod tests {
                 && release.contains("types: [published]")
                 && release.contains("RELEASE_NOTES_TEMPLATE.md")
                 && release.contains("OCI_SOURCE=https://github.com/")
-                && release.contains("ubuntu-24.04-arm"),
-            "release.yml must trigger on tag+release, enforce template notes, set dynamic OCI_SOURCE, and build native arm64"
+                && release.contains("ubuntu-24.04-arm")
+                && release.contains("DEMO_BEGIN")
+                && release.contains("scaffold-demo"),
+            "release.yml must trigger on tag+release, enforce template notes, set dynamic OCI_SOURCE, build native arm64, and publish scaffold-demo inside DEMO markers"
+        );
+
+        let ghcr_compose =
+            fs::read_to_string(root.join("compose.ghcr.yaml")).expect("read compose.ghcr.yaml");
+        assert!(
+            ghcr_compose.contains("DEMO_BEGIN")
+                && ghcr_compose.contains("DEMO_END")
+                && ghcr_compose.contains("scaffold-demo"),
+            "compose.ghcr.yaml must include scaffold-demo inside DEMO markers"
+        );
+        assert!(
+            cleanup.contains("DEMO_BEGIN")
+                && cleanup.contains("DEMO_END")
+                && cleanup.contains("scaffold-demo"),
+            "ghcr-cleanup.yml must include scaffold-demo inside DEMO markers"
+        );
+        let remove_demo =
+            fs::read_to_string(root.join("scripts/remove-demo.sh")).expect("read remove-demo.sh");
+        assert!(
+            remove_demo.contains("compose.ghcr.yaml")
+                && remove_demo.contains(".github/workflows/release.yml")
+                && remove_demo.contains(".github/workflows/ghcr-cleanup.yml"),
+            "scripts/remove-demo.sh must strip scaffold-demo markers from compose.ghcr.yaml, release.yml, and ghcr-cleanup.yml"
         );
     }
 

@@ -45,6 +45,38 @@
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 4 },
       "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [{ "expr": "up", "legendFormat": "{{job}}", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Background Jobs (Completed vs Failed)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "sum by (kind) (rate(jobs_completed_total[5m]))", "legendFormat": "ok {{kind}}", "refId": "A" },
+        { "expr": "sum by (kind) (rate(jobs_failed_total[5m]))", "legendFormat": "fail {{kind}}", "refId": "B" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Event Worker DLQ & Dropped Writes",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "sum by (subject) (increase(event_worker_dlq_total[5m]))", "legendFormat": "dlq {{subject}}", "refId": "A" },
+        { "expr": "increase(write_pool_dropped_total[5m])", "legendFormat": "write_dropped", "refId": "B" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Async Task Pool Available Permits",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "app_async_pool_available", "legendFormat": "{{service}}", "refId": "A" }
+      ]
     }
   ]
 }

@@ -40,6 +40,8 @@ services:
       - "${INGRESS_HTTPS_PORT:-8443}:443"
     volumes:
       - ./infra/ingress/Caddyfile:/etc/caddy/Caddyfile:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/healthz"]
       interval: 10s
@@ -69,6 +71,8 @@ services:
     command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"]
     volumes:
       - ./infra/egress/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9901 && printf 'GET /ready HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q LIVE <&3"]
       interval: 10s
@@ -95,6 +99,8 @@ services:
       - db_data:/var/lib/postgresql/data
       - db_exports:/exports
       - ./infra/db/init:/docker-entrypoint-initdb.d:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-appdb}"]
       interval: 5s
@@ -113,6 +119,8 @@ services:
     volumes:
       - redis_data:/data
       - ./infra/redis/valkey.conf:/etc/valkey/valkey.conf:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
@@ -131,6 +139,8 @@ services:
     volumes:
       - nats_data:/data
       - ./infra/nats/nats-server.conf:/etc/nats/nats-server.conf:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
       interval: 5s
@@ -152,6 +162,8 @@ services:
     volumes:
       - openbao_data:/openbao/data
       - ./infra/openbao/config.hcl:/openbao/prod-config.hcl:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8200/v1/sys/health"]
       interval: 5s
@@ -313,6 +325,8 @@ services:
       context: ./ui
       dockerfile: Dockerfile
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
       interval: 10s
@@ -376,6 +390,8 @@ services:
     volumes:
       - ./infra/observability/tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo_data:/var/tempo
+    security_opt:
+      - no-new-privileges:true
     logging: *default-logging
     networks:
       - internal
@@ -394,6 +410,8 @@ services:
       - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./infra/observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
       interval: 10s
@@ -411,15 +429,33 @@ services:
     restart: unless-stopped
     environment:
       OWNER_API_KEY: ${OWNER_API_KEY:-dev-owner-api-key-change-me}
+      ALERTMANAGER_FALLBACK_WEBHOOK_URL: ${ALERTMANAGER_FALLBACK_WEBHOOK_URL:-}
+      EGRESS_PROXY_URL: ${EGRESS_PROXY_URL:-http://egress:3128}
     entrypoint:
       - /bin/sh
       - -c
-      - >-
-        printf '%s' "$${OWNER_API_KEY}" > /tmp/alertmanager-api-key &&
-        chmod 600 /tmp/alertmanager-api-key &&
-        exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml
+      - |
+        set -eu
+        printf '%s' "$${OWNER_API_KEY}" > /tmp/alertmanager-api-key
+        chmod 600 /tmp/alertmanager-api-key
+        cp /etc/alertmanager/alertmanager.yml /tmp/alertmanager.yml
+        if [ -n "$${ALERTMANAGER_FALLBACK_WEBHOOK_URL:-}" ]; then
+          esc_url="$$(printf '%s' "$${ALERTMANAGER_FALLBACK_WEBHOOK_URL}" | sed "s/'/''/g")"
+          {
+            printf '      - url: '\''%s'\''\n' "$$esc_url"
+            printf '        send_resolved: true\n'
+            if [ -n "$${EGRESS_PROXY_URL:-}" ]; then
+              esc_proxy="$$(printf '%s' "$${EGRESS_PROXY_URL}" | sed "s/'/''/g")"
+              printf '        http_config:\n'
+              printf '          proxy_url: '\''%s'\''\n' "$$esc_proxy"
+            fi
+          } >> /tmp/alertmanager.yml
+        fi
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml
     volumes:
       - ./infra/observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
       interval: 10s
@@ -446,6 +482,8 @@ services:
       - grafana_data:/var/lib/grafana
       - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
       interval: 10s

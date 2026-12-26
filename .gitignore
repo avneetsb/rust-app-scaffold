@@ -11,6 +11,7 @@ Cargo.lock.bak
 *.key
 *.crt
 infra/openbao/data/
+infra/openbao/certs/
 infra/openbao/unseal-keys.json
 
 # Data & exports

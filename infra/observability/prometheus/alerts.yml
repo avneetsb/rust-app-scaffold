@@ -37,6 +37,51 @@ groups:
           summary: "High p95 latency on {{ $labels.service }}"
           description: "p95 HTTP latency exceeded 500ms for 2 minutes."
 
+      - alert: BackgroundJobFailures
+        expr: increase(jobs_failed_total[15m]) > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Background job failures detected ({{ $labels.kind }})"
+          description: "One or more background jobs of kind {{ $labels.kind }} failed in the last 15m."
+
+      - alert: EventWorkerDlqSpike
+        expr: increase(event_worker_dlq_total[10m]) > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Event worker DLQ activity on {{ $labels.subject }}"
+          description: "Malformed or poison-pill messages were routed to DLQ for {{ $labels.subject }}."
+
+      - alert: WritePoolDroppedEvents
+        expr: increase(write_pool_dropped_total[5m]) > 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "WritePool dropped events"
+          description: "Batched write pool failed to flush events and dropped items in the last 5m."
+
+      - alert: AsyncPoolExhausted
+        expr: app_async_pool_available == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Async task pool exhausted on {{ $labels.service }}"
+          description: "Zero concurrency permits available for > 1 minute."
+
+      - alert: HighInFlightRequests
+        expr: http_requests_in_flight > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High in-flight requests on {{ $labels.service }}"
+          description: "More than 50 concurrent in-flight HTTP requests for > 2 minutes."
+
       # DEMO_BEGIN
       - alert: ScaffoldDemoAlertTriggered
         expr: scaffold_demo_alert_active == 1

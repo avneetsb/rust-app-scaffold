@@ -75,6 +75,16 @@ if [[ ${#PROFILES[@]} -gt 0 ]]; then
   done
 fi
 
+if [[ "${PROD}" -eq 1 && ! -s "${ROOT_DIR}/infra/openbao/certs/ca/ca.crt" ]]; then
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[DEPLOY WARN] OpenBao TLS CA cert missing (${ROOT_DIR}/infra/openbao/certs/ca/ca.crt); run ./scripts/init-openbao-prod.sh before live deploy."
+  else
+    echo "[DEPLOY ERROR] OpenBao TLS CA cert missing: ${ROOT_DIR}/infra/openbao/certs/ca/ca.crt" >&2
+    echo "Run './scripts/init-openbao-prod.sh' (and '--init' on first prod boot) first." >&2
+    exit 1
+  fi
+fi
+
 echo "Validating Compose configuration (${COMPOSE_ARGS[*]})..."
 docker compose "${COMPOSE_ARGS[@]}" config --quiet
 
@@ -98,14 +108,34 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
 fi
 
 TAGGED_IMAGES=()
-for svc in "${SERVICES[@]}"; do
-  IMG="${PROJ}/${svc}:local"
-  RB_IMG="${PROJ}/${svc}:rollback"
-  if docker image inspect "${IMG}" >/dev/null 2>&1; then
-    docker tag "${IMG}" "${RB_IMG}"
-    TAGGED_IMAGES+=("${svc}")
+PREV_GHCR_REFS=()
+PREV_GHCR_ROLLBACKS=()
+if [[ "${PULL_GHCR}" -eq 1 ]]; then
+  GHCR_BASE="ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}"
+  GHCR_TAG="${APP_VERSION:-latest}"
+  GHCR_SVCS=(db migrator api-gateway event-worker ml-service ui)
+  if [[ -d "services/scaffold-demo" ]]; then
+    GHCR_SVCS+=(scaffold-demo)
   fi
-done
+  for gsvc in "${GHCR_SVCS[@]}"; do
+    REF="${GHCR_BASE}/${gsvc}:${GHCR_TAG}"
+    RB="${GHCR_BASE}/${gsvc}:rollback"
+    if docker image inspect "${REF}" >/dev/null 2>&1; then
+      docker tag "${REF}" "${RB}"
+      PREV_GHCR_REFS+=("${REF}")
+      PREV_GHCR_ROLLBACKS+=("${RB}")
+    fi
+  done
+else
+  for svc in "${SERVICES[@]}"; do
+    IMG="${PROJ}/${svc}:local"
+    RB_IMG="${PROJ}/${svc}:rollback"
+    if docker image inspect "${IMG}" >/dev/null 2>&1; then
+      docker tag "${IMG}" "${RB_IMG}"
+      TAGGED_IMAGES+=("${svc}")
+    fi
+  done
+fi
 
 if command -v cargo >/dev/null 2>&1; then
   cargo factory snapshot --label pre-deploy || echo "[DEPLOY WARN] Pre-deploy snapshot skipped (working tree may be dirty)."
@@ -115,9 +145,15 @@ fi
 
 rollback() {
   echo "[DEPLOY ERROR] Deployment failed — rolling back to :rollback image tags..." >&2
-  for svc in "${TAGGED_IMAGES[@]}"; do
-    docker tag "${PROJ}/${svc}:rollback" "${PROJ}/${svc}:local" || true
-  done
+  if [[ "${PULL_GHCR}" -eq 1 ]]; then
+    for i in "${!PREV_GHCR_REFS[@]}"; do
+      docker tag "${PREV_GHCR_ROLLBACKS[$i]}" "${PREV_GHCR_REFS[$i]}" || true
+    done
+  else
+    for svc in "${TAGGED_IMAGES[@]}"; do
+      docker tag "${PROJ}/${svc}:rollback" "${PROJ}/${svc}:local" || true
+    done
+  fi
   docker compose "${COMPOSE_ARGS[@]}" up -d --no-build --wait || true
   echo "[DEPLOY ROLLBACK] Restored previous images. Inspect logs with: docker compose ${COMPOSE_ARGS[*]} logs --tail=100" >&2
   exit 1

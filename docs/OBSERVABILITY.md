@@ -43,7 +43,7 @@ make up-obs
 ```
 
 Pre-provisioned Grafana dashboards at `http://127.0.0.1:8080/grafana/`:
-1. **Platform Overview & Alerts** (`platform-overview`)
+1. **Platform Overview & Alerts** (`platform-overview`, incl. Background Jobs, DLQ/Dropped Writes, and Async Pool Permits panels)
 2. **Automatic API Observability** (`api-observability`)
 
 ## Automatic API Dashboarding Contract
@@ -68,7 +68,12 @@ Defined in `infra/observability/prometheus/alerts.yml`:
 - `ServiceDown` (critical when `up == 0` for 30s)
 - `HighHttpErrorRate` (warning when 5xx rate > 5%)
 - `HighHttpLatencyP95` (warning when p95 > 500ms)
+- `BackgroundJobFailures` (warning when `jobs_failed_total` increases over 15m)
+- `EventWorkerDlqSpike` (warning when `event_worker_dlq_total` increases over 10m)
+- `WritePoolDroppedEvents` (critical when `write_pool_dropped_total` increases over 5m)
+- `AsyncPoolExhausted` (warning when `app_async_pool_available == 0` for 1m)
+- `HighInFlightRequests` (warning when `http_requests_in_flight > 50` for 2m)
 - `ScaffoldDemoAlertTriggered` (interactive demo alert toggled from the UI **Scaffold Demo** tab or `POST /demo/api/v1/demo/alert`)
 - `ProvisionalDemoHeartbeat` (informational pipeline verification)
 
-Optional personal push alerts (ntfy or HMAC-signed webhook) are provided by `crates/app-notify`.
+Optional personal push alerts (ntfy or HMAC-signed webhook) are provided by `crates/app-notify`. For zero-SPOF delivery even when `api-gateway` is down, set `ALERTMANAGER_FALLBACK_WEBHOOK_URL` in `.env` so Alertmanager sends directly via Envoy (`EGRESS_PROXY_URL`).

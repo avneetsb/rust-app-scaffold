@@ -52,7 +52,8 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "  - Verify non-empty changelog notes in CHANGELOG.md"
   echo "  - Verify .github/release.yml and docs/templates/RELEASE_NOTES_TEMPLATE.md"
   echo "  - Bump [workspace.package].version in Cargo.toml -> ${VERSION}"
-  echo "  - Bump version in ui/package.json -> ${VERSION}"
+  echo "  - Sync workspace crate versions in Cargo.lock -> ${VERSION}"
+  echo "  - Bump version in ui/package.json and ui/package-lock.json -> ${VERSION}"
   echo "  - Roll ## [Unreleased] in CHANGELOG.md -> ## [${VERSION}] - ${TODAY}"
   echo "  - Create annotated git tag ${TAG} (push=${PUSH_TAG})"
   exit 0
@@ -109,13 +110,46 @@ if count != 1:
     raise SystemExit("[RELEASE ERROR] Failed to locate [workspace.package].version in Cargo.toml")
 cargo_path.write_text(updated, encoding="utf-8")
 
-# 2. ui/package.json version
+# 2. Cargo.lock (workspace path crates only — blocks without `source = `)
+lock_path = pathlib.Path("Cargo.lock")
+if lock_path.is_file():
+    lock_txt = lock_path.read_text(encoding="utf-8")
+    blocks = re.split(r'(?=\[\[package\]\])', lock_txt)
+    out_blocks = []
+    synced = 0
+    for blk in blocks:
+        if blk.startswith("[[package]]") and "\nsource = " not in blk:
+            new_blk, n = re.subn(
+                r'(?m)^version = "[^"]+"$',
+                f'version = "{ver}"',
+                blk,
+                count=1,
+            )
+            synced += n
+            out_blocks.append(new_blk)
+        else:
+            out_blocks.append(blk)
+    lock_path.write_text("".join(out_blocks), encoding="utf-8")
+    print(f"[RELEASE OK] Synced {synced} workspace package version(s) in Cargo.lock -> {ver}.")
+
+# 3. ui/package.json version
 pkg_path = pathlib.Path("ui/package.json")
 pkg = pkg_path.read_text(encoding="utf-8")
 pkg_updated, pcount = re.subn(r'("version"\s*:\s*")[^"]+(")', rf'\g<1>{ver}\g<2>', pkg, count=1)
 if pcount != 1:
     raise SystemExit("[RELEASE ERROR] Failed to locate version in ui/package.json")
 pkg_path.write_text(pkg_updated, encoding="utf-8")
+
+# 4. ui/package-lock.json top-level and root package version
+plock_path = pathlib.Path("ui/package-lock.json")
+if plock_path.is_file():
+    import json
+    plock = json.loads(plock_path.read_text(encoding="utf-8"))
+    plock["version"] = ver
+    if isinstance(plock.get("packages"), dict) and isinstance(plock["packages"].get(""), dict):
+        plock["packages"][""]["version"] = ver
+    plock_path.write_text(json.dumps(plock, indent=2) + "\n", encoding="utf-8")
+    print(f"[RELEASE OK] Synced ui/package-lock.json version -> {ver}.")
 PY
 
 echo "[RELEASE OK] Bumped workspace version and verified templated CHANGELOG notes for ${TAG}."

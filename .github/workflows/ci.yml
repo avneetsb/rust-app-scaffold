@@ -87,6 +87,7 @@ jobs:
           (
             cd "${tmp_dir}"
             bash ./scripts/remove-demo.sh --apply
+            docker compose -f compose.yaml -f compose.ghcr.yaml config --quiet
             ./scripts/check-docs.sh
             CARGO_TARGET_DIR="${PWD}/../nodemo-target" cargo check --workspace
           )
@@ -105,7 +106,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: ShellCheck
-        run: shellcheck --severity=warning scripts/*.sh evals/run-eval.sh .githooks/*
+        run: shellcheck --severity=warning scripts/*.sh evals/run-eval.sh .githooks/* infra/openbao/init.sh infra/db/export.sh
 
       - name: YAML Lint
         run: |
@@ -139,12 +140,13 @@ jobs:
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
-      - name: Install, Typecheck, Lint & Build UI
+      - name: Install, Typecheck, Lint, Test & Build UI
         working-directory: ui
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
           npm run lint
+          npm test
           npm run build
 
       - name: Build UI Container Image

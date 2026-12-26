@@ -60,10 +60,10 @@ jobs:
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          exit-code: "0"
+          exit-code: "1"
 
       - name: Upload Trivy SARIF report
-        if: always()
+        if: always() && hashFiles('trivy-results.sarif') != ''
         uses: github/codeql-action/upload-sarif@v4
         continue-on-error: true
         with:
@@ -83,4 +83,6 @@ jobs:
           grep -q 'internal: true' compose.yaml
           grep -q 'cap_drop:' compose.yaml
           grep -q 'USER appuser' infra/docker/Dockerfile.rust
+          grep -q 'prod-config.hcl' compose.prod.yaml
+          grep -q 'https://openbao:8200' compose.prod.yaml
           echo "[SECURITY OK] Secret hygiene and Docker hardening posture verified."

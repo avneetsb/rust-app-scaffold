@@ -86,16 +86,14 @@ jobs:
           fi
 
           CHANGED="$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}")"
-          GUARDRAIL_HIT=0
-          while IFS= read -r f; do
-            [[ -z "${f}" ]] && continue
-            case "${f}" in
-              deny.toml|scripts/check-architecture.sh|scripts/policy-proxy.sh|\
-              .githooks/*|crates/arch-tests/src/lib.rs|.github/workflows/*|infra/github/*)
-                GUARDRAIL_HIT=1
-                ;;
-            esac
-          done <<< "${CHANGED}"
+          GUARDRAIL_HIT="$(python3 - "${CHANGED}" <<'PY'
+          import fnmatch, json, sys
+          policy = json.load(open("infra/github/automerge-policy.json", encoding="utf-8"))
+          globs = policy.get("protected_guardrail_globs", [])
+          files = [ln.strip() for ln in sys.argv[1].splitlines() if ln.strip()]
+          print("1" if any(fnmatch.fnmatch(f, g) for f in files for g in globs) else "0")
+          PY
+          )"
 
           if [[ "${GUARDRAIL_HIT}" -eq 1 && "${ELIGIBLE}" != "bot" ]]; then
             HAS_ALLOW="$(python3 - "${LABELS_JSON}" <<'PY'

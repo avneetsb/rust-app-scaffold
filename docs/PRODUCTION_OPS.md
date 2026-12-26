@@ -24,8 +24,9 @@ flowchart TD
 
 `compose.prod.yaml` hardens the lean core stack without requiring any paid services or extra runtime containers by default:
 
-- Sets `APP_ENV=production` across Rust services so [AppConfig](CONFIGURATION.md) enforces non-default secrets (preferring Argon2id `OWNER_PASSWORD_HASH`).
-- Applies `restart: always`, container `deploy.resources.limits` (CPU and memory caps), and `read_only: true` with `tmpfs: [/tmp]` where safe.
+- Sets `APP_ENV=production` across Rust services so [AppConfig](CONFIGURATION.md) enforces non-default secrets (preferring Argon2id `OWNER_PASSWORD_HASH`) and HTTPS OpenBao transport (`OPENBAO_ADDR=https://openbao:8200`).
+- Runs **OpenBao in persistent Raft + TLS mode** (`infra/openbao/prod-config.hcl`, bootstrapped via `./scripts/init-openbao-prod.sh --init`, unsealed via `--unseal`) with strict CA/key directory separation (`/openbao/ca:ro` for app services, `/openbao/certs:ro` for `openbao` only).
+- Applies `restart: always`, container `deploy.resources.limits` (CPU and memory caps, including optional `prometheus`, `tempo`, `grafana`, and `alertmanager`), `shm_size: 256mb` on `db`, `cap_drop: [ALL]` on `openbao`/`tailscale`/`ingress-public` (`NET_BIND_SERVICE` only on `ingress-public`), and `read_only: true` with `tmpfs: [/tmp]` where safe.
 - Omits `scaffold-demo` routes and images from production ingress (`infra/ingress/Caddyfile.prod`).
 
 ### Opt-In Access Profiles
@@ -52,14 +53,17 @@ Configure via `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and `L
 
 `infra/observability/alertmanager/alertmanager.yml` posts firing and resolved alert batches to `http://api-gateway:3000/api/v1/alerts/webhook` using `Authorization: ApiKey <OWNER_API_KEY>` (written at startup with mode `0600` to `/tmp/alertmanager-api-key`). `api-gateway` shares `app_notify::build_notifier` with `event-worker` so alerts route automatically to `ntfy`, HMAC-signed webhooks, or structured logs.
 
+For **zero-SPOF alerting** (so critical `ServiceDown` alerts still deliver even when `api-gateway` is offline), set `ALERTMANAGER_FALLBACK_WEBHOOK_URL` in `.env` (for example an `ntfy.sh` HTTPS topic allowed by `infra/egress/envoy.yaml`). Alertmanager's entrypoint renders `/tmp/alertmanager.yml` at boot with a secondary webhook routed through `EGRESS_PROXY_URL` (`http://egress:3128`).
+
 ## Encrypted Backups & Automated Restore Drill
 
-- `scripts/backup.sh` creates a compressed PostgreSQL dump + `blobs_data` archive, writes a `.sha256` checksum manifest, optionally encrypts with AES-256-CBC (`BACKUP_PASSPHRASE`), and optionally uploads off-machine via containerized `rclone/rclone:latest` when `BACKUP_RCLONE_REMOTE` is set (refusing unencrypted remote uploads by default).
+- `scripts/backup.sh` creates a verified non-empty compressed PostgreSQL dump + `blobs_data` archive, writes a `.sha256` checksum manifest, optionally encrypts with AES-256-CBC (`BACKUP_PASSPHRASE`), optionally prunes local archives older than `BACKUP_RETENTION_DAYS`, and optionally uploads off-machine via containerized `rclone/rclone:latest` when `BACKUP_RCLONE_REMOTE` is set (refusing unencrypted remote uploads by default).
+- `scripts/restore.sh` validates archive existence, verifies `.sha256` checksums automatically when present, restores with `--no-owner --no-privileges`, and replaces `blobs_data` including dotfiles (`find /data -mindepth 1 -delete`).
 - `scripts/restore-drill.sh` (or `make restore-drill`) verifies checksums, decrypts if needed, starts an isolated `tmpfs` PostgreSQL instance from `compose.test.yaml`, restores `appdb.dump`, checks row counts for `items`, `background_jobs`, and `telemetry_events`, verifies `blobs.tar.gz`, and tears down cleanly.
 
 ## Zero-Downtime Solo Deploy & Auto-Rollback
 
-`scripts/deploy-solo.sh` (or `make deploy-solo`) validates merged Compose config, tags existing `:local` images as `:rollback`, attempts a pre-deploy `cargo factory snapshot`, builds and runs `migrator`, rolls out with `--wait`, and verifies `/healthz`, `/readyz`, and authenticated `/api/v1/meta`. Any failure automatically restores `:rollback` tags and restarts the previous stack.
+`scripts/deploy-solo.sh` (or `make deploy-solo`) verifies `infra/openbao/certs/ca/ca.crt` exists in `--prod` mode, validates merged Compose config, tags existing `:local` **or active GHCR (`--pull`)** images as `:rollback`, attempts a pre-deploy `cargo factory snapshot`, builds/pulls and runs `migrator`, rolls out with `--wait`, and verifies `/healthz`, `/readyz`, and authenticated `/api/v1/meta`. Any failure automatically restores `:rollback` tags and restarts the previous stack.
 
 ```bash
 ./scripts/deploy-solo.sh --dry-run --prod --profile tailnet

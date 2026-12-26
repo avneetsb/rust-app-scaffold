@@ -12,14 +12,24 @@
   "required_checks": [
     "CI Gate",
     "Dependency, Secret & Posture Audit",
-    "PR Hygiene & Guardrail Check"
+    "PR Hygiene & Guardrail Check",
+    "CodeQL"
   ],
   "protected_guardrail_globs": [
     "deny.toml",
+    "clippy.toml",
+    "rust-toolchain.toml",
     "scripts/check-architecture.sh",
     "scripts/policy-proxy.sh",
+    "scripts/check-docs.sh",
+    "scripts/check-docs-freshness.sh",
+    "scripts/check-lifecycle.sh",
+    "scripts/check-all.sh",
     ".githooks/*",
+    "crates/arch-tests/Cargo.toml",
     "crates/arch-tests/src/lib.rs",
+    "crates/xtask/src/verify.rs",
+    "crates/xtask/src/migrations_lint.rs",
     ".github/workflows/*",
     "infra/github/*"
   ]

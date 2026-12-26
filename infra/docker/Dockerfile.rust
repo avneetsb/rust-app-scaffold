@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.100-slim-bookworm AS chef
+FROM rust:1.100-slim-bookworm AS base
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-FROM chef AS builder
+FROM base AS builder
 ARG BIN_NAME
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
@@ -14,11 +14,14 @@ RUN --mount=type=cache,id=cargo-reg,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=cargo-target-${BIN_NAME}-${TARGETARCH},target=/app/target \
     cargo build --release --locked --bin "${BIN_NAME}" \
-    && cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service
+    && cp "/app/target/release/${BIN_NAME}" /usr/local/bin/service \
+    && chmod 0755 /usr/local/bin/service
 
 FROM debian:bookworm-slim AS runtime
+ARG BIN_NAME="service"
 ARG OCI_SOURCE="https://github.com/avneetsb/rust-app-scaffold"
 LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.title="${BIN_NAME}" \
       org.opencontainers.image.description="Pure-Rust containerized microservice (Solo Autonomous Software Factory)" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -27,5 +30,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && mkdir -p /data/blobs \
     && chown -R appuser:appuser /data/blobs
 COPY --from=builder /usr/local/bin/service /usr/local/bin/service
+STOPSIGNAL SIGTERM
 USER appuser
 ENTRYPOINT ["/usr/local/bin/service"]
