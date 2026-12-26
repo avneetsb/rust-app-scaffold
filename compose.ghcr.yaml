@@ -21,3 +21,8 @@ services:
 
   ui:
     image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/ui:${APP_VERSION:-latest}
+
+  # DEMO_BEGIN
+  scaffold-demo:
+    image: ghcr.io/${GHCR_OWNER:-avneetsb}/${GHCR_REPO:-rust-app-scaffold}/scaffold-demo:${APP_VERSION:-latest}
+  # DEMO_END

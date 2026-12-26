@@ -35,6 +35,7 @@ if [[ "${APPLY}" -eq 0 ]]; then
   echo "[DRY-RUN] Would strip DEMO_BEGIN..DEMO_END blocks in:"
   echo "  - Cargo.toml"
   echo "  - compose.yaml"
+  echo "  - compose.ghcr.yaml"
   echo "  - infra/ingress/Caddyfile"
   echo "  - infra/observability/prometheus/prometheus.yml"
   echo "  - infra/observability/prometheus/alerts.yml"
@@ -42,6 +43,8 @@ if [[ "${APPLY}" -eq 0 ]]; then
   echo "  - ui/src/App.tsx"
   echo "  - ui/src/lib/api.ts"
   echo "  - .github/workflows/ci.yml"
+  echo "  - .github/workflows/release.yml"
+  echo "  - .github/workflows/ghcr-cleanup.yml"
   echo "Run './scripts/remove-demo.sh --apply' to execute."
   exit 0
 fi
@@ -54,7 +57,12 @@ strip_markers() {
   awk '
     /DEMO_BEGIN/ { skip=1; next }
     /DEMO_END/ { skip=0; next }
-    !skip { print }
+    skip { next }
+    { lines[++n] = $0 }
+    END {
+      while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+      for (i = 1; i <= n; i++) print lines[i]
+    }
   ' "${file}" > "${tmp}" && mv "${tmp}" "${file}"
 }
 
@@ -73,12 +81,15 @@ fi
 
 for target in \
   compose.yaml \
+  compose.ghcr.yaml \
   infra/ingress/Caddyfile \
   infra/observability/prometheus/prometheus.yml \
   infra/observability/prometheus/alerts.yml \
   services/api-gateway/src/main.rs \
   ui/src/App.tsx \
-  ui/src/lib/api.ts; do
+  ui/src/lib/api.ts \
+  .github/workflows/release.yml \
+  .github/workflows/ghcr-cleanup.yml; do
   strip_markers "${target}"
 done
 

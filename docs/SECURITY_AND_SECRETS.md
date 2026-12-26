@@ -51,4 +51,37 @@ flowchart TD
 - Never commit `.env`, private keys, certificates, or unseal keys (non-destructively synced via `cargo factory env-sync`).
 - Wrap runtime secrets in `app_core::SecretString` (redacted in `Debug` & `Display`).
 - Store production secrets in **OpenBao KVv2** (`app-secrets`), never hardcoded in source or Compose YAML.
-- `APP_ENV=production` refuses to boot if **any** of the 5 default dev secrets (`OPENBAO_TOKEN`, `OWNER_PASSWORD`, `OWNER_API_KEY`, `AUTH_SIGNING_KEY`, or `DATABASE_URL` containing `change-me-in-openbao`) remain set.
+- `APP_ENV=production` refuses to boot if **any** of the default dev secrets (`OPENBAO_TOKEN`, `OWNER_API_KEY`, `AUTH_SIGNING_KEY`, `WEBHOOK_SIGNING_SECRET`, or `DATABASE_URL` containing `change-me-in-openbao`) remain set, or if `OWNER_PASSWORD_HASH` (Argon2id) or HTTPS `OPENBAO_ADDR` is missing.
+
+## Production OpenBao Raft + Internal TLS CA Runbook
+
+In development, `compose.yaml` starts OpenBao in `-dev` mode for zero-friction onboarding. In production (`compose.prod.yaml`), OpenBao switches to **persistent Raft storage** with **TLS 1.2+** (`infra/openbao/prod-config.hcl`) — never set `disable_mlock` (OpenBao 2.x removed `mlock` and rejects that directive).
+
+### Strict Key Separation
+
+`./scripts/init-openbao-prod.sh` uses containerized `alpine/openssl:latest` (zero host OpenSSL dependency) and stores generated files under gitignored `infra/openbao/certs/`:
+
+| Directory | Contents | Mounted Into |
+|-----------|----------|--------------|
+| `infra/openbao/certs/private/` | `ca.key` (`0600`) | **Host only — never mounted** |
+| `infra/openbao/certs/ca/` | `ca.crt` (`0644`, public Root CA) | `openbao` and Rust app services (`/openbao/ca:ro`) |
+| `infra/openbao/certs/server/` | `server.crt` (`0644`), `server.key` (`0600` on Linux; `0644` fallback on macOS VirtioFS) | **`openbao` only** (`/openbao/certs:ro`) |
+
+### First-Time Bootstrap, Unseal & Rotation
+
+```bash
+# 1. Generate internal CA + server cert, start prod OpenBao, run operator init (1 share/threshold 1),
+#    save unseal-keys.json (mode 0600 — store an encrypted offline copy!), unseal & enable KVv2 secret/
+./scripts/init-openbao-prod.sh --init
+
+# 2. Unseal after container restart / host reboot
+./scripts/init-openbao-prod.sh --unseal
+
+# 3. Rotate internal TLS certificates (restarts OpenBao after rotation)
+./scripts/init-openbao-prod.sh --force
+docker compose -f compose.yaml -f compose.prod.yaml restart openbao
+./scripts/init-openbao-prod.sh --unseal
+```
+
+> [!CAUTION]
+> Back up `infra/openbao/unseal-keys.json` in your password manager immediately after `--init`. Never commit `infra/openbao/certs/` or `unseal-keys.json` (both are gitignored and blocked by `policy-proxy.sh` and `pr-hygiene.yml`).

@@ -24,6 +24,10 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 mkdir -p "${OUT_DIR}"
 echo "Creating personal backup snapshot (${STAMP}) for project '${PROJ}'..."
 docker compose exec -T db pg_dump -U "${POSTGRES_USER:-app}" -Fc "${POSTGRES_DB:-appdb}" > "${WORK_DIR}/appdb.dump"
+if [[ ! -s "${WORK_DIR}/appdb.dump" ]]; then
+  echo "[BACKUP ERROR] pg_dump produced an empty archive!" >&2
+  exit 1
+fi
 
 if docker volume inspect "${BLOBS_VOL}" >/dev/null 2>&1; then
   docker run --rm -v "${BLOBS_VOL}:/data:ro" alpine tar -czf - -C /data . > "${WORK_DIR}/blobs.tar.gz"
@@ -89,4 +93,14 @@ if [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]]; then
     rclone/rclone:latest \
     copy "/backups/$(basename "${CHECKSUM_FILE}")" "${BACKUP_RCLONE_REMOTE}"
   echo "[BACKUP OK] Off-machine sync completed to ${BACKUP_RCLONE_REMOTE}"
+fi
+
+# Optional local backup retention pruning (positive integer days).
+if [[ -n "${BACKUP_RETENTION_DAYS:-}" ]]; then
+  if [[ "${BACKUP_RETENTION_DAYS}" =~ ^[0-9]+$ ]] && [[ "${BACKUP_RETENTION_DAYS}" -gt 0 ]]; then
+    echo "Pruning local backups older than ${BACKUP_RETENTION_DAYS} day(s) in ${OUT_DIR}..."
+    find "${OUT_DIR}" -maxdepth 1 -type f -name 'backup_*.tar.gz*' -mtime "+${BACKUP_RETENTION_DAYS}" -delete
+  else
+    echo "[BACKUP WARN] Ignoring invalid BACKUP_RETENTION_DAYS='${BACKUP_RETENTION_DAYS}' (expected positive integer)." >&2
+  fi
 fi

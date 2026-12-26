@@ -21,6 +21,9 @@ jobs:
           - ml-service
           - migrator
           - factory-control
+          # DEMO_BEGIN
+          - scaffold-demo
+          # DEMO_END
           - ui
           - db
           - tools

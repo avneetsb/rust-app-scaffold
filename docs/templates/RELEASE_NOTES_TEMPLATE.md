@@ -12,7 +12,7 @@
 
 ## Multi-Arch Container Packages (`ghcr.io`)
 
-All 8 images are built natively for **`linux/amd64`** and **`linux/arm64`**, tagged with `{{TAG}}`, `{{VERSION}}`, `{{MAJOR_MINOR}}`, and `latest` (for non-prereleases), and include **SPDX SBOM**, **SLSA build provenance attestations**, and **keyless Cosign OIDC signatures**.
+All published multi-arch images (9 out-of-the-box, or 8 after removing Scaffold Demo) are built natively for **`linux/amd64`** and **`linux/arm64`**, tagged with `{{TAG}}`, `{{VERSION}}`, `{{MAJOR_MINOR}}`, and `latest` (for non-prereleases), and include **SPDX SBOM**, **SLSA build provenance attestations**, and **keyless Cosign OIDC signatures**.
 
 | Package | Image Reference | Multi-Arch Manifest Digest |
 |---------|-----------------|----------------------------|

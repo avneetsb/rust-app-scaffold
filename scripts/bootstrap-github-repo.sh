@@ -91,7 +91,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "[DRY-RUN] Repository: ${REPO}"
   echo "[DRY-RUN] Would PATCH /repos/${REPO} from ${SETTINGS_FILE} (homepage=${HOMEPAGE})"
   echo "[DRY-RUN] Would PUT /repos/${REPO}/topics"
-  echo "[DRY-RUN] Would enable vulnerability alerts, automated security fixes, and private vulnerability reporting"
+  echo "[DRY-RUN] Would enable vulnerability alerts, automated security fixes, private vulnerability reporting, and CodeQL default setup"
   echo "[DRY-RUN] Would configure Actions default_workflow_permissions=read"
   for rs in "${RULESETS[@]}"; do
     name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "${rs}")"
@@ -130,6 +130,7 @@ echo "Configuring security features & Actions permissions on ${REPO}..."
 gh api -X PUT "repos/${REPO}/vulnerability-alerts" >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] vulnerability-alerts API skipped"
 gh api -X PUT "repos/${REPO}/automated-security-fixes" >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] automated-security-fixes API skipped"
 gh api -X PUT "repos/${REPO}/private-vulnerability-reporting" >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] private-vulnerability-reporting API skipped"
+gh api -X PATCH "repos/${REPO}/code-scanning/default-setup" -f state=configured -f query_suite=default >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] code-scanning default-setup API skipped"
 
 ACTIONS_PAYLOAD="$(python3 -c 'import json; d=json.load(open("infra/github/repo-settings.json"))["actions_workflow_permissions"]; print(json.dumps(d))')"
 gh api -X PUT "repos/${REPO}/actions/permissions/workflow" --input - <<< "${ACTIONS_PAYLOAD}" >/dev/null \

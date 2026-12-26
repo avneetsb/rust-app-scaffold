@@ -1,5 +1,5 @@
 {
-  "description": "Containerized, 100% free OSS Pure-Rust monorepo & Solo Autonomous Software Factory (Axum, SeaORM, pgvector, Valkey, NATS, OpenBao, React 19 + shadcn/ui, 14-tool MCP, multi-arch GHCR)",
+  "description": "Containerized, 100% free OSS Pure-Rust monorepo & Solo Autonomous Software Factory (Axum, SeaORM, pgvector, Valkey, NATS, OpenBao, React 19 + shadcn/ui, 20-tool MCP, multi-arch GHCR)",
   "homepage": "",
   "topics": [
     "rust",

@@ -178,6 +178,22 @@ jobs:
             platform: linux/arm64
             arch: arm64
             runner: ubuntu-24.04-arm
+          # DEMO_BEGIN
+          - name: scaffold-demo
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: scaffold-demo
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - name: scaffold-demo
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: scaffold-demo
+            platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          # DEMO_END
           - name: ui
             context: ./ui
             dockerfile: ui/Dockerfile
@@ -277,6 +293,9 @@ jobs:
           - ml-service
           - migrator
           - factory-control
+          # DEMO_BEGIN
+          - scaffold-demo
+          # DEMO_END
           - ui
           - db
           - tools
@@ -415,6 +434,9 @@ jobs:
           pkgs = [
               "api-gateway", "event-worker", "ml-service", "migrator",
               "factory-control", "ui", "db", "tools",
+              # DEMO_BEGIN
+              "scaffold-demo",
+              # DEMO_END
           ]
           rows = []
           for pkg in pkgs:

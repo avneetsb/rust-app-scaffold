@@ -78,7 +78,7 @@ init-project:
 	./scripts/init-project.sh --project "$(PROJECT)" $(if $(API),--api "$(API)") $(if $(WORKER),--worker "$(WORKER)") $(if $(ML),--ml "$(ML)") $(if $(MIGRATOR),--migrator "$(MIGRATOR)") $(if $(UI),--ui "$(UI)") $(if $(DEMO),--demo "$(DEMO)")
 
 ui-check:
-	docker run --rm -v "$(PWD)/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm run build"
+	docker run --rm -v "$(PWD)/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm test && npm run build"
 
 up:
 	$(COMPOSE) up -d --build

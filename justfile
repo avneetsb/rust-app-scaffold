@@ -124,7 +124,7 @@ visual-qa:
     ./scripts/visual-qa.sh
 
 ui-check:
-    docker run --rm -v "{{justfile_directory()}}/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm run build"
+    docker run --rm -v "{{justfile_directory()}}/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm test && npm run build"
 
 backup:
     ./scripts/backup.sh
