@@ -119,7 +119,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "api-gateway"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-audit",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "app-audit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "app-pools",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "app-auth"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-cache",
  "app-config",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "app-cache"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "app-pools",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "app-config"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "figment",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "app-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "app-db"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "app-pools",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "app-events"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "app-pools",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "app-http"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-config",
  "app-core",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "app-io"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "proptest",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "app-jobs"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "app-pools",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "app-llm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-config",
  "app-core",
@@ -332,14 +332,14 @@ dependencies = [
 
 [[package]]
 name = "app-migrations"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "sea-orm-migration",
 ]
 
 [[package]]
 name = "app-ml"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "criterion",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "app-notify"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-config",
  "app-core",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "app-pools"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-config",
  "app-core",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "app-resilience"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-cache",
  "app-core",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "app-secrets"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-config",
  "app-core",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "app-storage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "async-trait",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "app-telemetry"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-config",
  "app-core",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "app-testkit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-cache",
  "app-config",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "app-webhooks"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "app-core",
  "app-pools",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "arch-tests"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "quote",
  "serde_json",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "event-worker"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-audit",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "factory-control"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-auth",
@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "migrator"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-config",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "ml-service"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-auth",
@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "scaffold-demo"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-auth",
@@ -5666,7 +5666,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-auth",
