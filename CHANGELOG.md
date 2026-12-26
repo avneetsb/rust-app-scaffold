@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
 ### Added (Phase 5 — Zero-Trust Agent Sandbox, Spec Compiler v2, Weekly Health Digest & Multi-Model Benchmarks)
 - **Zero-Trust Container Agent Sandbox (`scripts/agent-loop.sh --sandbox`):** Executes agent commands inside an ephemeral hardened container (`--network none`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid`, `--memory 2g`, `--cpus 2`, `.env` masked via `/dev/null:ro`). Supports `--sandbox-net` and `--sandbox-image`.
 - **Spec Compiler v2 (`specs/schema.json`, `crates/xtask/src/{spec,compiler}.rs`, `specs/examples/project_task.yaml`):** Added validated `references` foreign keys on `uuid` fields (`ON DELETE RESTRICT`/`SET NULL` + automatic B-tree index), `ui.kpis` (`count`/`sum`/`avg` responsive summary cards), pure client-side formula-safe `ui.csv_export` (`Download` button with RFC 4180 quoting and formula-prefix neutralization), and showcase `project_task.yaml` blueprint.
