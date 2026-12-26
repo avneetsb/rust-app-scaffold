@@ -30,16 +30,17 @@ proptest! {
     #[test]
     fn tampered_signature_or_version_bump_rejects_session(
         username in "[a-zA-Z0-9_]{1,16}",
+        password in "[a-zA-Z0-9!@#$%]{12,24}",
         version in 1_u32..=50_u32
     ) {
         let mut cfg = AppConfig::for_tests();
         cfg.owner_username = username.clone();
-        cfg.owner_password = SecretString::new("strong-test-pass-123");
+        cfg.owner_password = SecretString::new(password.clone());
         cfg.owner_password_hash = None;
         cfg.auth_session_version = version;
 
         let auth = SingleOwnerAuth::from_config(&cfg);
-        let (token, _) = auth.login(&username, "strong-test-pass-123").expect("login ok");
+        let (token, _) = auth.login(&username, &password).expect("login ok");
 
         let (payload, sig) = token.split_once('.').expect("dotted token");
         let flipped_char = if sig.starts_with('A') { 'B' } else { 'A' };
