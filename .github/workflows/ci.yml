@@ -53,6 +53,7 @@ jobs:
           docker compose -f compose.yaml -f compose.dev.yaml -f compose.tools.yaml -f compose.llm.yaml config --quiet
           docker compose -f compose.yaml -f compose.prod.yaml --profile tailnet --profile public config --quiet
           docker compose -f compose.yaml -f compose.studio.yaml --profile studio config --quiet
+          docker compose -f compose.yaml -f compose.backup.yaml --profile backup config --quiet
           docker compose -f compose.yaml -f compose.ghcr.yaml config --quiet
           docker compose -f compose.test.yaml config --quiet
 
@@ -112,7 +113,7 @@ jobs:
         run: |
           python3 -m pip install --quiet yamllint
           yamllint -c .yamllint.yml \
-            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml compose.test.yaml compose.prod.yaml compose.studio.yaml compose.ghcr.yaml \
+            compose.yaml compose.dev.yaml compose.tools.yaml compose.llm.yaml compose.test.yaml compose.prod.yaml compose.studio.yaml compose.backup.yaml compose.ghcr.yaml \
             .github/workflows/*.yml \
             infra/observability/prometheus/*.yml \
             infra/observability/alertmanager/*.yml \
@@ -159,7 +160,35 @@ jobs:
     needs: [checks, lint-infra, ui-build]
     strategy:
       matrix:
-        service: [api-gateway, event-worker, ml-service, migrator, factory-control, scaffold-demo]
+        include:
+          - service: api-gateway
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: api-gateway
+          - service: event-worker
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: event-worker
+          - service: ml-service
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: ml-service
+          - service: migrator
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: migrator
+          - service: factory-control
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: factory-control
+          - service: scaffold-demo
+            context: .
+            dockerfile: infra/docker/Dockerfile.rust
+            bin_name: scaffold-demo
+          - service: db
+            context: ./infra/db
+            dockerfile: infra/db/Dockerfile
+            bin_name: ""
     steps:
       - uses: actions/checkout@v7
 
@@ -169,12 +198,12 @@ jobs:
       - name: Build ${{ matrix.service }} image
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: infra/docker/Dockerfile.rust
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           push: false
           load: false
           build-args: |
-            BIN_NAME=${{ matrix.service }}
+            BIN_NAME=${{ matrix.bin_name }}
           tags: ${{ github.event.repository.name }}/${{ matrix.service }}:ci
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}

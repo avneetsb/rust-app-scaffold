@@ -5,7 +5,7 @@
 services:
   ollama:
     profiles: ["llm"]
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.26
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-ollama
     restart: unless-stopped
     ports:

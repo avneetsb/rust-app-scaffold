@@ -3,13 +3,14 @@ set -euo pipefail
 
 # Zero-downtime single-owner deploy with pre-deploy snapshot, healthcheck gate, and auto-rollback.
 # Usage:
-#   ./scripts/deploy-solo.sh [--dry-run] [--prod] [--pull] [--version <tag>] [--profile <name>]... [--skip-build] [--base-url <url>]
+#   ./scripts/deploy-solo.sh [--dry-run] [--prod] [--pull] [--verify-signatures] [--version <tag>] [--profile <name>]... [--skip-build] [--base-url <url>]
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 DRY_RUN=0
 PROD=0
 PULL_GHCR=0
+VERIFY_SIGS=0
 APP_VER=""
 SKIP_BUILD=0
 BASE_URL=""
@@ -20,6 +21,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1; shift ;;
     --prod) PROD=1; shift ;;
     --pull) PULL_GHCR=1; SKIP_BUILD=1; shift ;;
+    --verify-signatures) VERIFY_SIGS=1; shift ;;
     --version)
       [[ $# -ge 2 ]] || { echo "[DEPLOY ERROR] --version requires a value" >&2; exit 1; }
       APP_VER="$2"
@@ -37,7 +39,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: ./scripts/deploy-solo.sh [--dry-run] [--prod] [--pull] [--version <tag>] [--profile <name>]... [--skip-build] [--base-url <url>]"
+      echo "Usage: ./scripts/deploy-solo.sh [--dry-run] [--prod] [--pull] [--verify-signatures] [--version <tag>] [--profile <name>]... [--skip-build] [--base-url <url>]"
       exit 0
       ;;
     *)
@@ -55,8 +57,18 @@ if [[ -f .env ]]; then
 fi
 
 PROJ="${PROJECT_NAME:-rust-app-scaffold}"
+HAS_PUBLIC=0
+if [[ ${#PROFILES[@]} -gt 0 ]]; then
+  for p in "${PROFILES[@]}"; do
+    [[ "${p}" == "public" ]] && HAS_PUBLIC=1
+  done
+fi
 if [[ -z "${BASE_URL}" ]]; then
-  BASE_URL="http://127.0.0.1:${INGRESS_HTTP_PORT:-8080}"
+  if [[ "${HAS_PUBLIC}" -eq 1 && -n "${PUBLIC_DOMAIN:-}" && "${PUBLIC_DOMAIN}" != "localhost" ]]; then
+    BASE_URL="https://${PUBLIC_DOMAIN}"
+  else
+    BASE_URL="http://127.0.0.1:${INGRESS_HTTP_PORT:-8080}"
+  fi
 fi
 
 COMPOSE_ARGS=(-f compose.yaml)
@@ -139,6 +151,9 @@ fi
 
 if command -v cargo >/dev/null 2>&1; then
   cargo factory snapshot --label pre-deploy || echo "[DEPLOY WARN] Pre-deploy snapshot skipped (working tree may be dirty)."
+elif [[ "${PULL_GHCR}" -eq 1 ]]; then
+  echo "[DEPLOY INFO] Running pre-deploy backup (no host cargo required)..."
+  ./scripts/backup.sh || echo "[DEPLOY WARN] Pre-deploy backup skipped (database may not be running yet)."
 else
   echo "[DEPLOY INFO] Host cargo not found; skipping git/db factory snapshot (image :rollback tags prepared)."
 fi
@@ -155,13 +170,36 @@ rollback() {
     done
   fi
   docker compose "${COMPOSE_ARGS[@]}" up -d --no-build --wait || true
-  echo "[DEPLOY ROLLBACK] Restored previous images. Inspect logs with: docker compose ${COMPOSE_ARGS[*]} logs --tail=100" >&2
+  echo "[DEPLOY ROLLBACK] Restored previous images. NOTE: DB migrations are NOT automatically reversed; inspect migration state or restore pre-deploy backup if needed." >&2
+  echo "[DEPLOY ROLLBACK] Inspect logs with: docker compose ${COMPOSE_ARGS[*]} logs --tail=100" >&2
   exit 1
 }
 
 if [[ "${PULL_GHCR}" -eq 1 ]]; then
   echo "Pulling verified GHCR container images (APP_VERSION=${APP_VERSION:-latest})..."
   docker compose "${COMPOSE_ARGS[@]}" pull || rollback
+  if [[ "${VERIFY_SIGS}" -eq 1 ]]; then
+    OWNER="${GHCR_OWNER:-avneetsb}"
+    REPO_NAME="${GHCR_REPO:-rust-app-scaffold}"
+    VER_TAG="${APP_VERSION:-latest}"
+    ID_RE="https://github.com/${OWNER}/${REPO_NAME}/.github/workflows/release.yml@refs/tags/.*"
+    echo "Verifying Cosign keyless OIDC signatures for ${OWNER}/${REPO_NAME}:${VER_TAG}..."
+    for gsvc in api-gateway event-worker ml-service migrator ui db; do
+      IMG_REF="ghcr.io/${OWNER}/${REPO_NAME}/${gsvc}:${VER_TAG}"
+      if command -v cosign >/dev/null 2>&1; then
+        cosign verify \
+          --certificate-identity-regexp="${ID_RE}" \
+          --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+          "${IMG_REF}" >/dev/null || rollback
+      else
+        docker run --rm ghcr.io/sigstore/cosign/cosign:v2.4.3 verify \
+          --certificate-identity-regexp="${ID_RE}" \
+          --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+          "${IMG_REF}" >/dev/null || rollback
+      fi
+      echo "[COSIGN OK] ${IMG_REF}"
+    done
+  fi
 elif [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "Building updated container images..."
   docker compose "${COMPOSE_ARGS[@]}" build || rollback

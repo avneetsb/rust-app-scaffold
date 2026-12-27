@@ -29,18 +29,19 @@ gh attestation verify "oci://ghcr.io/avneetsb/rust-app-scaffold/api-gateway:v1.0
 ## Execute Zero-Downtime Upgrade
 
 ```bash
-./scripts/deploy-solo.sh --prod --pull --version v1.0.0 --profile tailnet
+./scripts/deploy-solo.sh --prod --pull --verify-signatures --version v1.2.0 --profile tailnet
 ```
 
 What `deploy-solo.sh` does automatically:
-1. Validates merged Compose config and checks `infra/openbao/certs/ca/ca.crt` exists in `--prod` mode.
+1. Validates merged Compose config, auto-detects `https://${PUBLIC_DOMAIN}` for `--profile public`, and checks `infra/openbao/certs/ca/ca.crt` exists in `--prod` mode.
 2. Tags existing `:local` **or active GHCR** images as `:rollback`.
-3. Attempts a `cargo factory snapshot --label pre-deploy` when `cargo` is available.
-4. Pulls target images, runs the one-shot `migrator`, brings services up with `--wait`.
-5. Probes `/healthz`, `/readyz`, and authenticated `/api/v1/meta`. On any failure, automatically restores `:rollback` tags and restarts the previous stack.
+3. Runs a `cargo factory snapshot --label pre-deploy` (or `./scripts/backup.sh` in `--pull` mode without host `cargo`).
+4. Pulls target images, optionally verifies keyless Cosign OIDC signatures (`--verify-signatures`), runs the one-shot `migrator`, brings services up with `--wait`.
+5. Probes `/healthz`, `/readyz`, and authenticated `/api/v1/meta`. On any failure, automatically restores `:rollback` tags, restarts the previous stack, and reminds you that DB migrations are not auto-reversed.
 
 ## Manual Rollback
 
+- **Registry `:latest` rollback:** Trigger `.github/workflows/rollback.yml` (`workflow_dispatch`, confirm `ROLLBACK`) to re-tag `:latest` back to a previous `vX.Y.Z` digest.
 - **Code/container rollback:** Re-run `./scripts/deploy-solo.sh --prod --pull --version <previous-tag> --profile tailnet`.
 - **Local dev Git + DB snapshot undo:** Preview with `cargo factory undo`, then apply with `cargo factory undo --tag <tag> --apply`.
 - **Schema/data rollback:** Follow [01 — Backup & Disaster Recovery](01-backup-and-disaster-recovery.md).

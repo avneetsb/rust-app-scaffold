@@ -1,0 +1,2 @@
+# Mount point for optional rclone.conf when running `--profile backup` (`backup-rclone`).
+# Never commit real credentials or rclone.conf into git.

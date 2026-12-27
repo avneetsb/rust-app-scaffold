@@ -94,7 +94,7 @@ jobs:
           cp -f specs/schema.json "dist-release/feature-spec-schema-${TAG}.json"
           (cd dist-release && sha256sum ./* > SHA256SUMS.txt)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-contracts
           path: dist-release/
@@ -273,7 +273,7 @@ jobs:
           mkdir -p /tmp/digest
           printf '%s' "${DIGEST}" > /tmp/digest/digest.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: digest-${{ matrix.name }}-${{ matrix.arch }}
           path: /tmp/digest/digest.txt
@@ -304,12 +304,12 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.tag }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: digest-${{ matrix.name }}-amd64
           path: digests/amd64
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: digest-${{ matrix.name }}-arm64
           path: digests/arm64
@@ -357,11 +357,24 @@ jobs:
           printf '%s' "${MANIFEST_DIGEST}" > "manifest-out/${{ matrix.name }}.txt"
           echo "Created multi-arch manifest ${FIRST_TAG} (${MANIFEST_DIGEST})"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: manifest-digest-${{ matrix.name }}
           path: manifest-out/${{ matrix.name }}.txt
           retention-days: 1
+
+      - name: Blocking Trivy container image scan (CRITICAL/HIGH, fixable)
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          scan-type: image
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ steps.manifest.outputs.digest }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -389,12 +402,12 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.tag }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-contracts
           path: dist-release/
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: manifest-digest-*
           merge-multiple: true

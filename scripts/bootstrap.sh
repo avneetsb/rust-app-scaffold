@@ -46,8 +46,8 @@ sync_env_file
 
 if [[ -d .git && -f .githooks/pre-commit ]]; then
   git config core.hooksPath .githooks || true
-  chmod +x .githooks/pre-commit || true
-  echo "[HOOKS OK] Installed .githooks/pre-commit (docs freshness + secret guard)."
+  chmod +x .githooks/pre-commit .githooks/pre-push || true
+  echo "[HOOKS OK] Installed .githooks/pre-commit + pre-push (docs freshness, secret & policy guard)."
 fi
 
 docker compose up -d --build

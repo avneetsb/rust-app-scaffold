@@ -15,7 +15,15 @@ make backup
 ./scripts/backup.sh
 ```
 
-`scripts/backup.sh` verifies `pg_dump` is non-empty, packs `blobs_data` + `manifest.txt` + `.env.example`, writes a `.sha256` checksum manifest, optionally uploads via containerized `rclone/rclone:latest`, and prunes expired local archives.
+`scripts/backup.sh` verifies `pg_dump` is non-empty, packs `blobs_data` + `manifest.txt` + `.env.example` (plus a best-effort **OpenBao Raft snapshot** when prod OpenBao is running & unsealed, and optional encrypted `.env` when `BACKUP_INCLUDE_ENV=1` + `BACKUP_PASSPHRASE`), writes a `.sha256` checksum manifest, optionally uploads via containerized `rclone/rclone:1.76.1`, and prunes expired local archives.
+
+For scheduled off-site backups, enable **`--profile backup`** (`compose.backup.yaml`), which supports **both Restic (`restic/restic:0.19.0`) and rclone (`rclone/rclone:1.76.1`)**:
+
+```bash
+docker compose -f compose.yaml -f compose.backup.yaml --profile backup up -d backup-restic
+# or
+docker compose -f compose.yaml -f compose.backup.yaml --profile backup up -d backup-rclone
+```
 
 ## Verify with an Ephemeral Restore Drill
 

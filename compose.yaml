@@ -32,7 +32,7 @@ volumes:
 services:
   # Dedicated Ingress Reverse Proxy (Caddy 2, Apache-2.0)
   ingress:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-ingress
     restart: unless-stopped
     ports:
@@ -40,6 +40,10 @@ services:
       - "${INGRESS_HTTPS_PORT:-8443}:443"
     volumes:
       - ./infra/ingress/Caddyfile:/etc/caddy/Caddyfile:ro
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -113,7 +117,7 @@ services:
 
   # Redis-compatible Cache (Valkey 8, BSD-3-Clause — strictly free OSS drop-in)
   redis:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8.1-alpine
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-redis
     restart: unless-stopped
     command: ["valkey-server", "/etc/valkey/valkey.conf"]
@@ -153,7 +157,7 @@ services:
 
   # Dedicated Secret Manager (OpenBao, MPL-2.0)
   openbao:
-    image: ghcr.io/openbao/openbao:latest
+    image: ghcr.io/openbao/openbao:2.7.4
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-openbao
     restart: unless-stopped
     environment:
@@ -326,6 +330,8 @@ services:
       context: ./ui
       dockerfile: Dockerfile
     restart: unless-stopped
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -385,15 +391,22 @@ services:
   # Distributed Tracing Backend (Grafana Tempo OSS, AGPLv3 — opt-in via `--profile obs`)
   tempo:
     profiles: ["obs"]
-    image: grafana/tempo:latest
+    image: grafana/tempo:2.7.2
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-tempo
     restart: unless-stopped
     command: ["-config.file=/etc/tempo.yaml"]
     volumes:
       - ./infra/observability/tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo_data:/var/tempo
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3200/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
     logging: *default-logging
     networks:
       - internal
@@ -401,7 +414,7 @@ services:
   # Metrics & Provisional Alert Evaluation (Prometheus, Apache-2.0 — opt-in via `--profile obs`)
   prometheus:
     profiles: ["obs"]
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-prometheus
     restart: unless-stopped
     command:
@@ -412,6 +425,8 @@ services:
       - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./infra/observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -426,7 +441,7 @@ services:
   # Provisional Alert Routing (Alertmanager, Apache-2.0 — opt-in via `--profile obs`)
   alertmanager:
     profiles: ["obs"]
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:v0.35.1
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-alertmanager
     restart: unless-stopped
     environment:
@@ -456,6 +471,8 @@ services:
         exec /bin/alertmanager --config.file=/tmp/alertmanager.yml
     volumes:
       - ./infra/observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -470,7 +487,7 @@ services:
   # Dashboards & Trace Visualization (Grafana OSS, AGPLv3 — opt-in via `--profile obs`)
   grafana:
     profiles: ["obs"]
-    image: grafana/grafana-oss:latest
+    image: grafana/grafana-oss:11.5.2
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-grafana
     restart: unless-stopped
     environment:
@@ -498,7 +515,7 @@ services:
       alertmanager:
         condition: service_healthy
       tempo:
-        condition: service_started
+        condition: service_healthy
     networks:
       - internal
 
