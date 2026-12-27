@@ -2,7 +2,7 @@
 //! webhook delivery built strictly on [`app_pools::HttpClientPool`] and [`app_resilience::CircuitBreaker`].
 
 use app_core::{AppError, AppResult, SecretString};
-use app_pools::{HttpClientPool, validate_external_url};
+use app_pools::{HttpClientPool, validate_external_url_with_proxy};
 use app_resilience::CircuitBreaker;
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -179,7 +179,8 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
             app_pools::reqwest::Url::parse(url.trim())
                 .map_err(|e| AppError::Validation(format!("invalid webhook url: {e}")))?
         } else {
-            validate_external_url(url, self.require_https).await?
+            validate_external_url_with_proxy(url, self.require_https, self.http.is_proxied())
+                .await?
         };
         let host_key = parsed.host_str().unwrap_or("unknown").to_ascii_lowercase();
         let breaker = self.host_breaker(&host_key).await;

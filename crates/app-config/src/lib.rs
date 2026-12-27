@@ -110,6 +110,9 @@ pub struct AppConfig {
     pub http_request_timeout_secs: u64,
     /// HTTP server-side handler request timeout in seconds.
     pub http_server_timeout_secs: u64,
+    /// Trust proxy-supplied `X-Forwarded-For` headers for client IP rate limiting.
+    /// Enable only when deployed behind a trusted reverse proxy (e.g. Caddy ingress).
+    pub trust_proxy_headers: bool,
 
     /// Maximum concurrent tasks in the bounded async operation pool.
     pub async_pool_max_concurrency: usize,
@@ -229,6 +232,7 @@ struct DefaultConfig<'a> {
     http_connect_timeout_secs: u64,
     http_request_timeout_secs: u64,
     http_server_timeout_secs: u64,
+    trust_proxy_headers: bool,
     async_pool_max_concurrency: usize,
     write_pool_channel_capacity: usize,
     write_pool_batch_size: usize,
@@ -312,6 +316,7 @@ impl Default for DefaultConfig<'static> {
             http_connect_timeout_secs: 5,
             http_request_timeout_secs: 15,
             http_server_timeout_secs: 30,
+            trust_proxy_headers: false,
             async_pool_max_concurrency: 64,
             write_pool_channel_capacity: 1024,
             write_pool_batch_size: 64,
@@ -436,6 +441,7 @@ impl AppConfig {
                 http_connect_timeout_secs: 5,
                 http_request_timeout_secs: 15,
                 http_server_timeout_secs: 30,
+                trust_proxy_headers: false,
                 async_pool_max_concurrency: 64,
                 write_pool_channel_capacity: 1024,
                 write_pool_batch_size: 64,

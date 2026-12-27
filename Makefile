@@ -81,22 +81,22 @@ ui-check:
 	docker run --rm -v "$(PWD)/ui:/app" -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm test && npm run build"
 
 up:
-	$(COMPOSE) up -d --build
+	$(COMPOSE) --profile demo up -d --build
 
 up-obs:
-	OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318/v1/traces $(COMPOSE) --profile obs up -d --build
+	OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318/v1/traces $(COMPOSE) --profile demo --profile obs up -d --build
 
 up-llm:
 	$(COMPOSE) -f compose.yaml -f compose.llm.yaml --profile llm up -d
 
 up-dev:
-	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up -d --build
+	$(COMPOSE) -f compose.yaml -f compose.dev.yaml --profile demo up -d --build
 
 up-studio:
-	$(COMPOSE) -f compose.yaml -f compose.studio.yaml --profile studio up -d --build
+	$(COMPOSE) -f compose.yaml -f compose.studio.yaml --profile demo --profile studio up -d --build
 
 up-ghcr:
-	$(COMPOSE) -f compose.yaml -f compose.ghcr.yaml pull && $(COMPOSE) -f compose.yaml -f compose.ghcr.yaml up -d --no-build
+	$(COMPOSE) -f compose.yaml -f compose.ghcr.yaml --profile demo pull && $(COMPOSE) -f compose.yaml -f compose.ghcr.yaml --profile demo up -d --no-build
 
 cut-release:
 	./scripts/cut-release.sh --version "$(VERSION)" $(ARGS)

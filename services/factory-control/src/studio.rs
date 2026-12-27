@@ -92,22 +92,16 @@ pub struct SpecDraftResponse {
     pub errors: Vec<String>,
 }
 
-/// Strip markdown code fences around YAML returned by an LLM.
+/// Strip markdown code fences around YAML returned by an LLM (handles conversational preambles).
 #[must_use]
 pub fn extract_yaml_block(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some(after_open) = trimmed.strip_prefix("```yaml") {
-        if let Some((inner, _)) = after_open.split_once("```") {
+    for marker in ["```yaml", "```yml", "```"] {
+        if let Some((_, after_open)) = trimmed.split_once(marker)
+            && let Some((inner, _)) = after_open.split_once("```")
+        {
             return inner.trim().to_string();
         }
-    } else if let Some(after_open) = trimmed.strip_prefix("```yml") {
-        if let Some((inner, _)) = after_open.split_once("```") {
-            return inner.trim().to_string();
-        }
-    } else if let Some(after_open) = trimmed.strip_prefix("```")
-        && let Some((inner, _)) = after_open.split_once("```")
-    {
-        return inner.trim().to_string();
     }
     trimmed.to_string()
 }
@@ -1318,6 +1312,11 @@ mod tests {
     fn extract_yaml_block_strips_fences() {
         let wrapped = "```yaml\nversion: 1\nentity: demo\n```\n";
         assert_eq!(extract_yaml_block(wrapped), "version: 1\nentity: demo");
+        let with_preamble = "Here is the YAML spec you requested:\n```yaml\nversion: 1\nentity: habit\n```\nLet me know if you want changes.";
+        assert_eq!(
+            extract_yaml_block(with_preamble),
+            "version: 1\nentity: habit"
+        );
         assert_eq!(extract_yaml_block("version: 1"), "version: 1");
     }
 

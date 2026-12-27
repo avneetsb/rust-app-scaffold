@@ -19,22 +19,22 @@ init-project project api="api-gateway" worker="event-worker" ml="ml-service" mig
     ./scripts/init-project.sh --project "{{project}}" --api "{{api}}" --worker "{{worker}}" --ml "{{ml}}" --migrator "{{migrator}}" --ui "{{ui}}" --demo "{{demo}}"
 
 up:
-    docker compose up -d --build
+    docker compose --profile demo up -d --build
 
 up-obs:
-    OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318/v1/traces docker compose --profile obs up -d --build
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318/v1/traces docker compose --profile demo --profile obs up -d --build
 
 up-llm:
     docker compose -f compose.yaml -f compose.llm.yaml --profile llm up -d
 
 up-dev:
-    docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+    docker compose -f compose.yaml -f compose.dev.yaml --profile demo up -d --build
 
 up-studio:
-    docker compose -f compose.yaml -f compose.studio.yaml --profile studio up -d --build
+    docker compose -f compose.yaml -f compose.studio.yaml --profile demo --profile studio up -d --build
 
 up-ghcr:
-    docker compose -f compose.yaml -f compose.ghcr.yaml pull && docker compose -f compose.yaml -f compose.ghcr.yaml up -d --no-build
+    docker compose -f compose.yaml -f compose.ghcr.yaml --profile demo pull && docker compose -f compose.yaml -f compose.ghcr.yaml --profile demo up -d --no-build
 
 up-prod-tailnet:
     docker compose -f compose.yaml -f compose.prod.yaml --profile tailnet up -d --build

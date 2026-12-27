@@ -3,7 +3,7 @@
 
 use app_config::AppConfig;
 use app_core::{AppError, AppResult, SecretString};
-use app_pools::{HttpClientPool, validate_external_url};
+use app_pools::{HttpClientPool, validate_external_url_with_proxy};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::Utc;
@@ -82,7 +82,12 @@ impl NtfyNotifier {
 #[async_trait]
 impl Notifier for NtfyNotifier {
     async fn send(&self, notification: &Notification) -> AppResult<()> {
-        let url = validate_external_url(&self.topic_url, self.require_https).await?;
+        let url = validate_external_url_with_proxy(
+            &self.topic_url,
+            self.require_https,
+            self.http.is_proxied(),
+        )
+        .await?;
         let priority = match notification.severity {
             NotifySeverity::Info => "3",
             NotifySeverity::Warning => "4",
@@ -154,7 +159,9 @@ impl WebhookNotifier {
 #[async_trait]
 impl Notifier for WebhookNotifier {
     async fn send(&self, notification: &Notification) -> AppResult<()> {
-        let url = validate_external_url(&self.url, self.require_https).await?;
+        let url =
+            validate_external_url_with_proxy(&self.url, self.require_https, self.http.is_proxied())
+                .await?;
         let body = serde_json::to_vec(notification)
             .map_err(|e| AppError::Internal(format!("notify serialize failed: {e}")))?;
         let ts = Utc::now().timestamp();

@@ -27,7 +27,8 @@ flowchart TD
 - Sets `APP_ENV=production` across Rust services so [AppConfig](CONFIGURATION.md) enforces non-default secrets (preferring Argon2id `OWNER_PASSWORD_HASH`) and HTTPS OpenBao transport (`OPENBAO_ADDR=https://openbao:8200`).
 - Runs **OpenBao in persistent Raft + TLS mode** (`infra/openbao/prod-config.hcl`, bootstrapped via `./scripts/init-openbao-prod.sh --init`, unsealed via `--unseal`) with strict CA/key directory separation (`/openbao/ca:ro` for app services, `/openbao/certs:ro` for `openbao` only).
 - Applies `restart: always`, container `deploy.resources.limits` (CPU and memory caps, including optional `prometheus`, `tempo`, `grafana`, and `alertmanager`), `shm_size: 256mb` on `db`, `cap_drop: [ALL]` on `openbao`/`tailscale`/`ingress-public` (`NET_BIND_SERVICE` only on `ingress-public`), and `read_only: true` with `tmpfs: [/tmp]` where safe.
-- Omits `scaffold-demo` routes and images from production ingress (`infra/ingress/Caddyfile.prod`).
+- Omits `scaffold-demo` routes and images from production ingress (`infra/ingress/Caddyfile.prod`), and gates `scaffold-demo` behind `--profile demo` (`required: false` on `ingress` `depends_on`, enabled automatically by dev `Makefile`/`justfile` targets and omitted in prod).
+- Excludes dev-only `tier="studio"` (`factory-control`) from Prometheus `ServiceDown` alerts, configures `ui/Caddyfile` with `persist_config off` for `read_only: true`, and overrides Grafana `GF_SERVER_ROOT_URL` via `GRAFANA_ROOT_URL`.
 
 ### Opt-In Access Profiles
 
@@ -35,8 +36,8 @@ flowchart TD
    - Uses `tailscale/tailscale:stable` in userspace mode with `infra/prod/tailscale-serve.json` proxying private HTTPS directly to `http://ingress:80`.
    - Zero open router ports required. Configure `TS_HOSTNAME`, `TS_AUTHKEY`, and optional `TS_EXTRA_ARGS` in `.env`, then run `make up-prod-tailnet`.
 2. **Public Domain HTTPS (`--profile public`):**
-   - Uses `caddy:2-alpine` with `infra/ingress/Caddyfile.prod` for automatic Let's Encrypt TLS, `Strict-Transport-Security`, and `forward_auth` gating `/metrics`, `/prometheus/*`, and `/alerts/*`.
-   - Configure `PUBLIC_DOMAIN` and `ACME_EMAIL` in `.env`, then run `make up-prod-public`.
+   - Uses `caddy:2-alpine` with `infra/ingress/Caddyfile.prod` (dedicated `caddy_public_data`/`caddy_public_config` volumes, internal `:8080/healthz` probe, and `# FACTORY_ANCHOR:caddy_routes`) for automatic Let's Encrypt TLS, `Strict-Transport-Security`, and `forward_auth` gating `/metrics`, `/prometheus/*`, and `/alerts/*`.
+   - Configure `PUBLIC_DOMAIN`, `ACME_EMAIL`, and optional `GRAFANA_ROOT_URL` in `.env`, then run `make up-prod-public`.
 
 ## Hexagonal LLM Port (`crates/app-llm`)
 

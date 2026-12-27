@@ -91,10 +91,7 @@ impl JobHandler for EnsurePartitionsHandler {
             };
             let part_name = format!("telemetry_events_{year:04}_{month:02}");
             let mut created_err: Option<String> = None;
-            // ARCH_ALLOW_STATIC_SQL: partition identifier and bounds derived strictly from validated i32/u32/NaiveDate
-            let sql = format!(
-                "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}') TO ('{end}')"
-            );
+            let sql = partition_create_sql(&part_name, start, end);
             if let Err(err) = self
                 .db
                 .conn()
@@ -167,6 +164,29 @@ impl JobHandler for EnsurePartitionsHandler {
     }
 }
 
+fn partition_create_sql(part_name: &str, start: NaiveDate, end: NaiveDate) -> String {
+    // ARCH_ALLOW_STATIC_SQL: partition identifier and bounds derived strictly from validated i32/u32/NaiveDate
+    format!(
+        "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}T00:00:00Z') TO ('{end}T00:00:00Z')"
+    )
+}
+
+fn default_partition_move_out_sql(start: NaiveDate, end: NaiveDate) -> (String, String) {
+    // ARCH_ALLOW_STATIC_SQL: bounds are strictly formatted NaiveDate values in UTC
+    let create_tmp =
+        "CREATE TEMP TABLE _mig_part (LIKE telemetry_events) ON COMMIT DROP".to_string();
+    let move_rows = format!(
+        "WITH moved AS ( \
+            DELETE FROM telemetry_events_default \
+            WHERE recorded_at >= '{start}T00:00:00Z'::timestamptz \
+              AND recorded_at < '{end}T00:00:00Z'::timestamptz \
+            RETURNING * \
+         ) \
+         INSERT INTO _mig_part SELECT * FROM moved"
+    );
+    (create_tmp, move_rows)
+}
+
 impl EnsurePartitionsHandler {
     async fn migrate_default_rows_and_attach(
         &self,
@@ -184,20 +204,14 @@ impl EnsurePartitionsHandler {
             self.db.conn().begin().await.map_err(|e| {
                 AppError::Database(format!("begin partition migration tx failed: {e}"))
             })?;
-        // ARCH_ALLOW_STATIC_SQL: part_name validated by parse_partition_year_month and start/end are NaiveDate
-        let move_out = format!(
-            "CREATE TEMP TABLE _mig_part ON COMMIT DROP AS \
-             DELETE FROM telemetry_events_default \
-             WHERE recorded_at >= '{start}'::timestamptz AND recorded_at < '{end}'::timestamptz \
-             RETURNING *"
-        );
-        tx.execute_raw(Statement::from_string(backend, move_out))
+        let (create_tmp, move_rows) = default_partition_move_out_sql(start, end);
+        tx.execute_raw(Statement::from_string(backend, create_tmp))
+            .await
+            .map_err(|e| AppError::Database(format!("create partition temp table failed: {e}")))?;
+        tx.execute_raw(Statement::from_string(backend, move_rows))
             .await
             .map_err(|e| AppError::Database(format!("move rows out of default failed: {e}")))?;
-        // ARCH_ALLOW_STATIC_SQL: part_name validated by parse_partition_year_month and start/end are NaiveDate
-        let create_part = format!(
-            "CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF telemetry_events FOR VALUES FROM ('{start}') TO ('{end}')"
-        );
+        let create_part = partition_create_sql(part_name, start, end);
         tx.execute_raw(Statement::from_string(backend, create_part))
             .await
             .map_err(|e| AppError::Database(format!("attach partition failed: {e}")))?;
@@ -282,7 +296,11 @@ impl WeeklyMaintenanceHandler {
             .await
         {
             Ok(Some(row)) => row.try_get::<i64>("", "cnt").unwrap_or(0),
-            _ => 0,
+            Ok(None) => 0,
+            Err(err) => {
+                tracing::warn!(error = %err, "weekly maintenance count query failed");
+                0
+            }
         }
     }
 }
@@ -431,9 +449,25 @@ async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
         },
         // FACTORY_ANCHOR:worker_scheduled_jobs
     ];
+    let tx = match db.conn().begin().await {
+        Ok(tx) => tx,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to begin transaction for system job seeding");
+            return;
+        }
+    };
+    if let Err(err) = tx
+        .execute_raw(Statement::from_string(
+            backend,
+            "SELECT pg_advisory_xact_lock(724091523811045123)".to_string(),
+        ))
+        .await
+    {
+        tracing::warn!(error = %err, "failed to acquire advisory lock for system job seeding");
+        return;
+    }
     for spec in specs {
-        let existing = db
-            .conn()
+        let existing = tx
             .query_one_raw(Statement::from_sql_and_values(
                 backend,
                 "SELECT id, status FROM background_jobs WHERE kind = $1 ORDER BY created_at ASC LIMIT 1",
@@ -447,8 +481,7 @@ async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
                 if status == "failed"
                     && let Ok(job_id) = id
                 {
-                    let _ = db
-                        .conn()
+                    let _ = tx
                         .execute_raw(Statement::from_sql_and_values(
                             backend,
                             "UPDATE background_jobs SET status = 'pending', attempts = 0, next_run_at = NOW(), updated_at = NOW() WHERE id = $1",
@@ -460,21 +493,53 @@ async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
             }
             Ok(None) => {
                 let kind = spec.kind.clone();
-                match jobs.enqueue(spec).await {
-                    Ok(rec) if kind == "sys.ensure_partitions" => {
-                        let _ = db
-                            .conn()
-                            .execute_raw(Statement::from_sql_and_values(
-                                backend,
-                                "UPDATE background_jobs SET next_run_at = NOW() WHERE id = $1",
-                                [rec.id.into()],
-                            ))
-                            .await;
+                let (schedule_type, cron_expr, interval_secs, next_run) = match &spec.schedule {
+                    JobSchedule::Once => ("once", None, None, chrono::Utc::now()),
+                    JobSchedule::Interval { seconds } => {
+                        let next = chrono::Utc::now()
+                            + chrono::Duration::seconds(i64::try_from(*seconds).unwrap_or(60));
+                        (
+                            "interval",
+                            None,
+                            Some(i64::try_from(*seconds).unwrap_or(60)),
+                            next,
+                        )
                     }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::warn!(error = %err, kind = %kind, "failed to seed system background job");
+                    JobSchedule::Cron { expression } => {
+                        let next = spec
+                            .schedule
+                            .next_run_after(chrono::Utc::now())
+                            .unwrap_or_else(|_| chrono::Utc::now());
+                        ("cron", Some(expression.clone()), None, next)
                     }
+                };
+                let effective_next = if kind == "sys.ensure_partitions" {
+                    chrono::Utc::now()
+                } else {
+                    next_run
+                };
+                let job_id = uuid::Uuid::now_v7();
+                let insert_res = tx
+                    .execute_raw(Statement::from_sql_and_values(
+                        backend,
+                        "INSERT INTO background_jobs \
+                         (id, name, kind, status, schedule_type, cron_expr, interval_secs, payload, progress_pct, progress_message, attempts, max_attempts, cancel_requested, next_run_at, created_at, updated_at) \
+                         VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, 0, 'queued', 0, $8, FALSE, $9, NOW(), NOW())",
+                        [
+                            job_id.into(),
+                            spec.name.clone().into(),
+                            kind.clone().into(),
+                            schedule_type.into(),
+                            cron_expr.into(),
+                            interval_secs.into(),
+                            spec.payload.clone().into(),
+                            spec.max_attempts.into(),
+                            effective_next.into(),
+                        ],
+                    ))
+                    .await;
+                if let Err(err) = insert_res {
+                    tracing::warn!(error = %err, kind = %kind, "failed to seed system background job");
                 }
             }
             Err(err) => {
@@ -482,6 +547,10 @@ async fn ensure_system_jobs(db: &DbPool, jobs: &JobEngine) {
             }
         }
     }
+    if let Err(err) = tx.commit().await {
+        tracing::warn!(error = %err, "failed to commit system job seeding transaction");
+    }
+    let _ = jobs;
 }
 
 #[tokio::main]
@@ -840,5 +909,25 @@ mod tests {
         let (warn_msg, warn_sev) = format_weekly_digest(&degraded);
         assert_eq!(warn_sev, NotifySeverity::Warning);
         assert!(warn_msg.contains("jobs_failed_7d=3"));
+    }
+
+    #[test]
+    fn partition_migration_sql_uses_valid_cte_and_utc_bounds() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 1).expect("valid start");
+        let end = NaiveDate::from_ymd_opt(2027, 1, 1).expect("valid end");
+        let create_sql = partition_create_sql("telemetry_events_2026_12", start, end);
+        assert!(create_sql.contains("FROM ('2026-12-01T00:00:00Z') TO ('2027-01-01T00:00:00Z')"));
+
+        let (create_tmp, move_sql) = default_partition_move_out_sql(start, end);
+        assert_eq!(
+            create_tmp,
+            "CREATE TEMP TABLE _mig_part (LIKE telemetry_events) ON COMMIT DROP"
+        );
+        assert!(move_sql.contains("WITH moved AS"));
+        assert!(move_sql.contains("DELETE FROM telemetry_events_default"));
+        assert!(move_sql.contains("2026-12-01T00:00:00Z'::timestamptz"));
+        assert!(move_sql.contains("2027-01-01T00:00:00Z'::timestamptz"));
+        assert!(move_sql.contains("INSERT INTO _mig_part SELECT * FROM moved"));
+        assert!(!move_sql.contains("CREATE TEMP TABLE _mig_part ON COMMIT DROP AS DELETE"));
     }
 }

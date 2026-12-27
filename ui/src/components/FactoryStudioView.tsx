@@ -125,9 +125,11 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
 
   // Spec editor & compiler preview/apply state
   const [specYaml, setSpecYaml] = useState("");
+  const [yamlSource, setYamlSource] = useState<"builder" | "custom">("builder");
   const [draftPrompt, setDraftPrompt] = useState("");
   const [draftMeta, setDraftMeta] = useState<SpecDraftResponse | null>(null);
   const [preview, setPreview] = useState<SpecPreviewResponse | null>(null);
+  const [previewedYaml, setPreviewedYaml] = useState<string | null>(null);
   const [confirmApplyOpen, setConfirmApplyOpen] = useState(false);
   const [applyResult, setApplyResult] = useState<SpecApplyResponse | null>(null);
   const [healResult, setHealResult] = useState<SelfHealResponse | null>(null);
@@ -242,7 +244,6 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
       if (docRes.status === "fulfilled") setDoctor(docRes.value);
       if (bpRes.status === "fulfilled") {
         setBlueprints(bpRes.value);
-        setSpecYaml((prev) => prev || bpRes.value[0]?.yaml || "");
       }
       if (tmRes.status === "fulfilled") setTimeMachine(tmRes.value);
       if (incRes.status === "fulfilled") setIncidents(incRes.value);
@@ -260,18 +261,28 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     void loadStudio();
   }, [loadStudio]);
 
-  const activeYaml = specYaml || generatedYaml;
+  const activeYaml = yamlSource === "custom" ? specYaml : generatedYaml;
   const degraded = (health?.checks ?? []).filter((c) => !c.ok);
 
+  useEffect(() => {
+    if (previewedYaml !== null && previewedYaml !== activeYaml) {
+      setPreview(null);
+      setPreviewedYaml(null);
+    }
+  }, [activeYaml, previewedYaml]);
+
   const updateField = (id: string, patch: Partial<BuilderField>) => {
+    setYamlSource("builder");
     setBuilderFields((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
   };
 
   const addField = () => {
+    setYamlSource("builder");
     setBuilderFields((prev) => [...prev, makeField(`field_${prev.length + 1}`, "string")]);
   };
 
   const removeField = (id: string) => {
+    setYamlSource("builder");
     setBuilderFields((prev) => (prev.length > 1 ? prev.filter((f) => f.id !== id) : prev));
   };
 
@@ -294,6 +305,7 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
       const drafted = await api.studioDraftSpec(draftPrompt.trim());
       setDraftMeta(drafted);
       setSpecYaml(drafted.yaml);
+      setYamlSource("custom");
       setShowRawYaml(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Draft spec failed");
@@ -302,24 +314,36 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     }
   };
 
-  const handlePreview = async (yamlOverride?: string) => {
+  const handlePreview = async (yamlOverride?: string): Promise<SpecPreviewResponse | null> => {
+    const targetYaml = yamlOverride ?? activeYaml;
     setBusy(true);
     setActionError(null);
     setApplyResult(null);
     try {
-      setPreview(await api.studioPreviewSpec(yamlOverride ?? activeYaml));
+      const nextPreview = await api.studioPreviewSpec(targetYaml);
+      setPreview(nextPreview);
+      setPreviewedYaml(targetYaml);
+      return nextPreview;
     } catch (err) {
+      setPreview(null);
+      setPreviewedYaml(null);
       setActionError(err instanceof Error ? err.message : "Preview failed");
+      return null;
     } finally {
       setBusy(false);
     }
   };
 
   const handleRequestApply = async () => {
-    if (!preview || !preview.valid) {
-      await handlePreview();
+    const isFreshValid = preview?.valid === true && previewedYaml === activeYaml;
+    if (isFreshValid) {
+      setConfirmApplyOpen(true);
+      return;
     }
-    setConfirmApplyOpen(true);
+    const freshPreview = await handlePreview(activeYaml);
+    if (freshPreview?.valid === true) {
+      setConfirmApplyOpen(true);
+    }
   };
 
   const handleApply = async () => {
@@ -581,8 +605,10 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                 type="button"
                 onClick={() => {
                   setSpecYaml(bp.yaml);
+                  setYamlSource("custom");
                   setShowRawYaml(true);
                   setPreview(null);
+                  setPreviewedYaml(null);
                   setApplyResult(null);
                 }}
                 className="rounded-lg border p-4 text-left transition-colors hover:bg-muted/60"
@@ -667,20 +693,33 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
               <Input
                 id="studio-entity"
                 value={featureName}
-                onChange={(e) => setFeatureName(e.target.value)}
+                onChange={(e) => {
+                  setYamlSource("builder");
+                  setFeatureName(e.target.value);
+                }}
                 placeholder="expense"
               />
             </div>
             <div className="flex flex-wrap items-end gap-4">
               <div className="flex items-center gap-2">
-                <Switch id="studio-job" checked={includeJob} onCheckedChange={setIncludeJob} />
+                <Switch
+                  id="studio-job"
+                  checked={includeJob}
+                  onCheckedChange={(v) => {
+                    setYamlSource("builder");
+                    setIncludeJob(v);
+                  }}
+                />
                 <Label htmlFor="studio-job">Nightly job</Label>
               </div>
               <div className="flex items-center gap-2">
                 <Switch
                   id="studio-search"
                   checked={includeSearch}
-                  onCheckedChange={setIncludeSearch}
+                  onCheckedChange={(v) => {
+                    setYamlSource("builder");
+                    setIncludeSearch(v);
+                  }}
                 />
                 <Label htmlFor="studio-search">Full-text search</Label>
               </div>
@@ -688,7 +727,10 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                 <Switch
                   id="studio-wf"
                   checked={includeWorkflow}
-                  onCheckedChange={setIncludeWorkflow}
+                  onCheckedChange={(v) => {
+                    setYamlSource("builder");
+                    setIncludeWorkflow(v);
+                  }}
                 />
                 <Label htmlFor="studio-wf">Workflow states</Label>
               </div>
@@ -785,7 +827,9 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                 variant="secondary"
                 onClick={() => {
                   setSpecYaml(generatedYaml);
+                  setYamlSource("builder");
                   setPreview(null);
+                  setPreviewedYaml(null);
                   if (studioOnline) {
                     void handlePreview(generatedYaml);
                   }
@@ -814,7 +858,10 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
               <Textarea
                 id="studio-yaml"
                 value={activeYaml}
-                onChange={(e) => setSpecYaml(e.target.value)}
+                onChange={(e) => {
+                  setSpecYaml(e.target.value);
+                  setYamlSource("custom");
+                }}
                 className="min-h-56 font-mono text-xs"
               />
             </div>

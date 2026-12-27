@@ -10,7 +10,7 @@ use deadpool_redis::{Config as RedisConfig, Pool as DeadPoolRedis, Runtime};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -245,8 +245,56 @@ fn is_disallowed_external_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Reqwest DNS resolver enforcing SSRF IP checks at dial time (prevents DNS-rebinding TOCTOU).
+struct SsrfGuardResolver;
+
+impl reqwest::dns::Resolve for SsrfGuardResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            type BoxErr = Box<dyn std::error::Error + Send + Sync>;
+            let addrs =
+                tokio::net::lookup_host((host.as_str(), 0))
+                    .await
+                    .map_err(|e| -> BoxErr {
+                        Box::new(std::io::Error::new(
+                            e.kind(),
+                            format!("ssrf dns lookup failed for '{host}': {e}"),
+                        ))
+                    })?;
+            let allowed: Vec<SocketAddr> = addrs.collect();
+            if allowed.is_empty() {
+                let err: BoxErr = Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("ssrf dns lookup returned no addresses for '{host}'"),
+                ));
+                return Err(err);
+            }
+            if allowed
+                .iter()
+                .any(|addr| is_disallowed_external_ip(addr.ip()))
+            {
+                let err: BoxErr = Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("outbound host '{host}' resolved to a disallowed private/loopback IP"),
+                ));
+                return Err(err);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(allowed.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 /// Validate an outbound external URL against SSRF (scheme + private/loopback/link-local/metadata IPs).
-pub async fn validate_external_url(raw_url: &str, require_https: bool) -> AppResult<reqwest::Url> {
+///
+/// Fails closed when DNS resolution fails unless `allow_unresolved_for_proxy` is `true`
+/// (used when an egress forward proxy handles external DNS).
+pub async fn validate_external_url_with_proxy(
+    raw_url: &str,
+    require_https: bool,
+    allow_unresolved_for_proxy: bool,
+) -> AppResult<reqwest::Url> {
     let parsed = reqwest::Url::parse(raw_url.trim())
         .map_err(|e| AppError::Validation(format!("invalid external url: {e}")))?;
     match parsed.scheme() {
@@ -281,16 +329,37 @@ pub async fn validate_external_url(raw_url: &str, require_https: bool) -> AppRes
         return Ok(parsed);
     }
     let port = parsed.port_or_known_default().unwrap_or(443);
-    if let Ok(addrs) = tokio::net::lookup_host((clean_host, port)).await {
-        for addr in addrs {
-            if is_disallowed_external_ip(addr.ip()) {
+    match tokio::net::lookup_host((clean_host, port)).await {
+        Ok(addrs) => {
+            let mut saw_addr = false;
+            for addr in addrs {
+                saw_addr = true;
+                if is_disallowed_external_ip(addr.ip()) {
+                    return Err(AppError::Forbidden(
+                        "outbound url resolves to a private or loopback IP address".to_string(),
+                    ));
+                }
+            }
+            if !saw_addr && !allow_unresolved_for_proxy {
                 return Err(AppError::Forbidden(
-                    "outbound url resolves to a private or loopback IP address".to_string(),
+                    "outbound url did not resolve to any public IP address".to_string(),
                 ));
+            }
+        }
+        Err(err) => {
+            if !allow_unresolved_for_proxy {
+                return Err(AppError::Forbidden(format!(
+                    "outbound url DNS lookup failed (fail-closed): {err}"
+                )));
             }
         }
     }
     Ok(parsed)
+}
+
+/// Validate an outbound external URL against SSRF (fail-closed on DNS errors).
+pub async fn validate_external_url(raw_url: &str, require_https: bool) -> AppResult<reqwest::Url> {
+    validate_external_url_with_proxy(raw_url, require_https, false).await
 }
 
 impl HttpClientPool {
@@ -317,10 +386,17 @@ impl HttpClientPool {
                     "failed to read OPENBAO_CA_CERT_PATH '{ca_path}': {e}"
                 ))
             })?;
-            let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
+            let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| {
                 AppError::Config(format!("invalid OPENBAO_CA_CERT_PATH PEM '{ca_path}': {e}"))
             })?;
-            internal_builder = internal_builder.add_root_certificate(cert);
+            if certs.is_empty() {
+                return Err(AppError::Config(format!(
+                    "OPENBAO_CA_CERT_PATH '{ca_path}' contained no PEM certificates"
+                )));
+            }
+            for cert in certs {
+                internal_builder = internal_builder.add_root_certificate(cert);
+            }
         }
 
         let mut proxied = false;
@@ -336,6 +412,8 @@ impl HttpClientPool {
             internal_builder = internal_builder.proxy(internal_proxy);
             external_builder = external_builder.proxy(external_proxy);
             proxied = true;
+        } else {
+            external_builder = external_builder.dns_resolver(Arc::new(SsrfGuardResolver));
         }
 
         let internal_client = internal_builder
@@ -728,6 +806,20 @@ mod tests {
             validate_external_url("http://localhost:3000/api", false)
                 .await
                 .is_err()
+        );
+        assert!(
+            validate_external_url("https://nonexistent.invalid.tld.example/", true)
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_external_url_with_proxy(
+                "https://nonexistent.invalid.tld.example/",
+                true,
+                true
+            )
+            .await
+            .is_ok()
         );
     }
 }

@@ -4,8 +4,8 @@ use app_core::{AppError, AppResult, PageRequest, PageResponse};
 use app_pools::DbPool;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
+    AccessMode, ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IsolationLevel,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -126,6 +126,60 @@ impl ItemRepository {
             per_page: page.per_page,
             total,
         })
+    }
+
+    /// Return a consistent snapshot of up to `max_rows` items ordered by primary key (keyset pagination).
+    /// Returns `(rows, truncated)` inside a read-only `REPEATABLE READ` transaction to prevent offset drift.
+    pub async fn list_for_export(&self, max_rows: u64) -> AppResult<(Vec<item::Model>, bool)> {
+        const BATCH_SIZE: u64 = 500;
+        let cap = max_rows.clamp(1, 100_000);
+        let tx = self
+            .db
+            .conn()
+            .begin_with_config(
+                Some(IsolationLevel::RepeatableRead),
+                Some(AccessMode::ReadOnly),
+            )
+            .await
+            .map_err(|e| AppError::Database(format!("begin export tx failed: {e}")))?;
+
+        let mut out: Vec<item::Model> = Vec::new();
+        let mut cursor: Option<Uuid> = None;
+        let mut truncated = false;
+
+        loop {
+            let remaining = cap.saturating_sub(out.len() as u64);
+            let fetch_limit = (remaining + 1).min(BATCH_SIZE);
+            let mut query = item::Entity::find().order_by_asc(item::Column::Id);
+            if let Some(last_id) = cursor {
+                query = query.filter(item::Column::Id.gt(last_id));
+            }
+            let batch = query
+                .limit(fetch_limit)
+                .all(&tx)
+                .await
+                .map_err(|e| AppError::Database(format!("export items query failed: {e}")))?;
+            if batch.is_empty() {
+                break;
+            }
+            let batch_len = batch.len() as u64;
+            for row in batch {
+                if (out.len() as u64) >= cap {
+                    truncated = true;
+                    break;
+                }
+                cursor = Some(row.id);
+                out.push(row);
+            }
+            if truncated || batch_len < fetch_limit {
+                break;
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("commit export tx failed: {e}")))?;
+        Ok((out, truncated))
     }
 
     /// Insert a new OLTP item record with an explicit ID using any connection/transaction.

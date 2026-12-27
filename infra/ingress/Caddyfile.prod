@@ -57,6 +57,8 @@
 		reverse_proxy api-gateway:3000
 	}
 
+	# FACTORY_ANCHOR:caddy_routes
+
 	handle /readyz {
 		reverse_proxy api-gateway:3000
 	}
@@ -70,5 +72,12 @@
 
 	handle {
 		reverse_proxy ui:8080
+	}
+}
+
+# Internal-only container healthcheck listener (not published on host).
+:8080 {
+	handle /healthz {
+		reverse_proxy api-gateway:3000
 	}
 }
