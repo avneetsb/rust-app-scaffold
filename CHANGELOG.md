@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-27
+
 ### Fixed (v1.2.1 — Trivy-Clean GHCR Images & Manifest Digest Retry)
 - **GHCR Manifest Digest Retry & Tag Deduplication (`.github/workflows/release.yml`):** Added 6-attempt retry with SHA-256 regex validation when reading `MANIFEST_DIGEST` after `docker buildx imagetools create` (resolving empty-digest race on `factory-control` and `ui`), and set `flavor: latest=false` on `docker/metadata-action` to avoid duplicate `:latest` tags.
 - **Container Base Image CVE Remediation (`infra/db/Dockerfile`, `infra/docker/Dockerfile.tools`):** Applied `apt-get upgrade -y` in `db` (Debian 13 `libc6` fixes) and `tools` (Debian 12 OS fixes), and replaced the Go-based `/usr/local/bin/gosu` binary in `db` (30 upstream Go stdlib CVEs) with a minimal POSIX `setpriv` wrapper matching `gosu` privilege-drop semantics.
