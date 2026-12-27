@@ -328,6 +328,8 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ needs.verify.outputs.tag }}
             type=semver,pattern=v{{version}},value=${{ needs.verify.outputs.tag }}
@@ -351,7 +353,19 @@ jobs:
             "${IMAGE}@${AMD64_DIGEST}" \
             "${IMAGE}@${ARM64_DIGEST}"
           FIRST_TAG="$(head -n 1 <<< "${TAGS_LIST}" | tr -d '[:space:]')"
-          MANIFEST_DIGEST="$(docker buildx imagetools inspect "${FIRST_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"[:space:]')"
+          MANIFEST_DIGEST=""
+          for attempt in 1 2 3 4 5 6; do
+            MANIFEST_DIGEST="$(docker buildx imagetools inspect "${FIRST_TAG}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"[:space:]' || true)"
+            if [[ "${MANIFEST_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              break
+            fi
+            echo "Waiting for manifest digest for ${FIRST_TAG} (attempt ${attempt}/6)..."
+            sleep 3
+          done
+          if [[ ! "${MANIFEST_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "[RELEASE ERROR] Failed to resolve valid manifest digest for ${FIRST_TAG} (got '${MANIFEST_DIGEST}')." >&2
+            exit 1
+          fi
           echo "digest=${MANIFEST_DIGEST}" >> "${GITHUB_OUTPUT}"
           mkdir -p manifest-out
           printf '%s' "${MANIFEST_DIGEST}" > "manifest-out/${{ matrix.name }}.txt"
