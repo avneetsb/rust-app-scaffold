@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-27
+
+### Fixed (v1.2.2 — Explicit OCI Whiteout in `db` & Unprivileged Nginx UI Runtime)
+- **Database Image OCI Whiteout (`infra/db/Dockerfile`):** Split `rm -f /usr/local/bin/gosu` and the POSIX `setpriv` wrapper write into separate `RUN` layers so an explicit `.wh.gosu` whiteout prevents Trivy from reporting Go stdlib CVEs from the removed base-layer binary.
+- **UI Static Runtime (`ui/Dockerfile`, `ui/nginx.conf`):** Switched UI runtime from `caddy:2-alpine` (Go stdlib/`x/net`/`klauspost/compress` CVEs) to BSD-2-Clause `nginxinc/nginx-unprivileged:1.28-alpine` (non-root UID `101`, zero Go binaries) with `apk upgrade --no-cache`, `gzip`, immutable `/assets/` caching, `no-cache` shell headers, and SPA fallback on port `8080`.
+
 ## [1.2.1] - 2026-12-27
 
 ### Fixed (v1.2.1 — Trivy-Clean GHCR Images & Manifest Digest Retry)
