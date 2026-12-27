@@ -673,10 +673,11 @@ fn collect_one_hop_dep_traits(
     let mut deps = Vec::new();
     for line in toml_src.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("app-")
-            && let Some((suffix, _)) = rest.split_once('.')
+        if let Some((lhs, _)) = trimmed.split_once('=')
+            && let Some(key) = lhs.trim().split('.').next()
+            && key.starts_with("app-")
         {
-            let name = format!("app-{suffix}");
+            let name = key.trim().to_string();
             if name != focus && !deps.contains(&name) {
                 deps.push(name);
             }

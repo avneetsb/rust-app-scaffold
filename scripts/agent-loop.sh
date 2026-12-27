@@ -93,12 +93,15 @@ fi
 
 cd "${WORK_DIR}"
 
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export PROMPT_FILE="${WORK_DIR}/.agent-prompt.md"
 export FEEDBACK_FILE="${WORK_DIR}/.verify-feedback.json"
 CMD_ERR_FILE="$(mktemp)"
+EMPTY_ENV_MASK="$(mktemp)"
 
 cleanup_tmp() {
-  rm -f "${PROMPT_FILE}" "${FEEDBACK_FILE}" "${CMD_ERR_FILE}"
+  rm -f "${PROMPT_FILE}" "${FEEDBACK_FILE}" "${CMD_ERR_FILE}" "${EMPTY_ENV_MASK}"
 }
 trap cleanup_tmp EXIT
 
@@ -119,24 +122,42 @@ record_strike() {
 }
 
 revert_guardrail_edits() {
-  # Unstage any staged changes to protected/@generated files first.
+  # Unstage any staged changes to protected/@generated/secret files first.
   git reset HEAD -- >/dev/null 2>&1 || true
+
+  local base_ref="HEAD"
+  if git rev-parse --verify origin/main >/dev/null 2>&1; then
+    base_ref="origin/main"
+  fi
 
   local changed
   changed="$({
+    git diff --name-only "${base_ref}...HEAD" 2>/dev/null || true
     git diff --name-only HEAD 2>/dev/null || true
     git ls-files --others --exclude-standard 2>/dev/null || true
   } | awk 'NF' | sort -u)"
   [[ -z "${changed}" ]] && return 0
 
   local openapi_changed=0
-  if printf '%s\n' "${changed}" | grep -q '^contracts/openapi/.*\.json$'; then
+  if grep -q '^contracts/openapi/.*\.json$' <<< "${changed}"; then
     openapi_changed=1
   fi
 
   while IFS= read -r f; do
     [[ -z "${f}" ]] && continue
     local revert=0
+    local base_name
+    base_name="$(basename "${f}")"
+    case "${base_name}" in
+      .env|*.pem|*.key|*.p12|*.pfx|id_rsa|id_ed25519|id_ecdsa|unseal-keys.json)
+        revert=1
+        ;;
+      .env.*)
+        if [[ "${base_name}" != ".env.example" ]]; then
+          revert=1
+        fi
+        ;;
+    esac
     case "${f}" in
       deny.toml|clippy.toml|rust-toolchain.toml|\
       scripts/check-architecture.sh|scripts/policy-proxy.sh|\
@@ -144,6 +165,7 @@ revert_guardrail_edits() {
       scripts/check-lifecycle.sh|scripts/check-all.sh|\
       .githooks/*|crates/arch-tests/Cargo.toml|crates/arch-tests/src/lib.rs|\
       crates/xtask/src/verify.rs|crates/xtask/src/migrations_lint.rs|\
+      crates/xtask/src/main.rs|crates/xtask/src/tx.rs|crates/xtask/Cargo.toml|\
       .github/workflows/*|infra/github/*)
         revert=1
         ;;
@@ -156,12 +178,15 @@ revert_guardrail_edits() {
       fi
     fi
     if [[ "${revert}" -eq 1 ]]; then
-      if git ls-files --error-unmatch "${f}" >/dev/null 2>&1; then
-        git checkout -- "${f}"
-        echo "[LOOP REVERT] Restored protected/@generated file: ${f}" >&2
+      if git cat-file -e "${base_ref}:${f}" >/dev/null 2>&1; then
+        git checkout "${base_ref}" -- "${f}"
+        echo "[LOOP REVERT] Restored protected/@generated/secret file from ${base_ref}: ${f}" >&2
+      elif git ls-files --error-unmatch "${f}" >/dev/null 2>&1; then
+        git rm -f -- "${f}" >/dev/null 2>&1 || rm -f "${f}"
+        echo "[LOOP REVERT] Removed newly committed protected/@generated/secret file: ${f}" >&2
       else
         rm -f "${f}"
-        echo "[LOOP REVERT] Removed untracked protected/@generated file: ${f}" >&2
+        echo "[LOOP REVERT] Removed untracked protected/@generated/secret file: ${f}" >&2
       fi
     fi
   done <<< "${changed}"
@@ -214,18 +239,37 @@ run_agent_cmd() {
     --cap-drop ALL
     --security-opt no-new-privileges:true
     --read-only
-    --tmpfs "/tmp:rw,noexec,nosuid"
+    --tmpfs "/tmp:rw,nosuid"
+    --tmpfs "/tmp/sandbox-home:rw,nosuid"
     --memory 2g
     --cpus 2
     -v "${WORK_DIR}:/workspace:rw"
     -w /workspace
+    -e HOME=/tmp/sandbox-home
+    -e CARGO_HOME=/tmp/sandbox-home/.cargo
     -e PROMPT_FILE=/workspace/.agent-prompt.md
     -e FEEDBACK_FILE=/workspace/.verify-feedback.json
+    -e GIT_CONFIG_COUNT=1
+    -e GIT_CONFIG_KEY_0=safe.directory
+    -e GIT_CONFIG_VALUE_0=/workspace
   )
-  # Mask any .env file so real host secrets are never readable inside the sandbox.
-  if [[ -f "${WORK_DIR}/.env" ]]; then
-    docker_args+=(-v /dev/null:/workspace/.env:ro)
+  # When running inside a .factory-tx/<slug> worktree, mount the main repo .git dir
+  # so git status/diff/check-docs-freshness work seamlessly inside the container.
+  if [[ -n "${TX_SLUG}" && -d "${ROOT_DIR}/.git/worktrees/${TX_SLUG}" ]]; then
+    docker_args+=(
+      -v "${ROOT_DIR}/.git:/workspace-git:rw"
+      -e "GIT_DIR=/workspace-git/worktrees/${TX_SLUG}"
+      -e "GIT_WORK_TREE=/workspace"
+    )
   fi
+  if [[ -d "${ROOT_DIR}/target" ]]; then
+    docker_args+=(
+      -v "${ROOT_DIR}/target:/workspace-target:rw"
+      -e CARGO_TARGET_DIR=/workspace-target
+    )
+  fi
+  # Mask any .env file with a VirtioFS-safe empty regular file (read-only).
+  docker_args+=(-v "${EMPTY_ENV_MASK}:/workspace/.env:ro")
   docker "${docker_args[@]}" "${img}" bash -c "${cmd}"
 }
 
