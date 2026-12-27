@@ -229,6 +229,53 @@
         }
       }
     },
+    "/api/v1/studio/specs/uncompile": {
+      "post": {
+        "operationId": "uncompile_spec",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpecApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "FeatureSpec uncompiled from workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecApplyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid spec",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Workspace writes disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/studio/status": {
       "get": {
         "operationId": "get_status",
@@ -822,6 +869,13 @@
           "action": {
             "type": "string",
             "description": "Action type (`write`, `anchor`, or `other`)."
+          },
+          "content_preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional truncated text preview of existing file content (max 4,000 chars)."
           },
           "path": {
             "type": "string",

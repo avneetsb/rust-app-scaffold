@@ -81,6 +81,33 @@ pub fn upsert_anchored_block(
     Ok(out)
 }
 
+/// Remove a marked generated block (`FACTORY_GEN_BEGIN(id)` .. `FACTORY_GEN_END(id)`).
+///
+/// Returns `(updated_content, removed)`. Idempotent when the marker is already absent.
+pub fn remove_anchored_block(
+    content: &str,
+    marker_id: &str,
+    style: CommentStyle,
+) -> Result<(String, bool)> {
+    let begin = style.begin_marker(marker_id);
+    let end = style.end_marker(marker_id);
+    let Some(begin_pos) = content.find(&begin) else {
+        return Ok((content.to_string(), false));
+    };
+    let Some(end_rel) = content[begin_pos..].find(&end) else {
+        anyhow::bail!("corrupted/unclosed marker '{begin}' without matching '{end}'");
+    };
+    let line_start = content[..begin_pos].rfind('\n').map_or(0, |p| p + 1);
+    let mut end_after = begin_pos + end_rel + end.len();
+    if content.as_bytes().get(end_after) == Some(&b'\n') {
+        end_after += 1;
+    }
+    let mut out = String::with_capacity(content.len());
+    out.push_str(&content[..line_start]);
+    out.push_str(&content[end_after..]);
+    Ok((out, true))
+}
+
 /// Preserve custom human/agent code inside `FACTORY_FILL_BEGIN(slot)` .. `FACTORY_FILL_END(slot)`
 /// blocks when regenerating a file from a spec.
 #[must_use]
@@ -275,5 +302,26 @@ const el = (
         assert!(!merged.contains("DEFAULT_KEY=0"));
         assert!(merged.contains("Custom note"));
         assert!(!merged.contains("Placeholder"));
+    }
+
+    #[test]
+    fn remove_anchored_block_is_clean_and_idempotent() {
+        let base = "mod a;\n// FACTORY_ANCHOR:mods\n";
+        let with_gen = upsert_anchored_block(
+            base,
+            "// FACTORY_ANCHOR:mods",
+            "mod_ticket",
+            CommentStyle::Slash,
+            "mod ticket;",
+        )
+        .expect("insert");
+        let (removed, did_remove) =
+            remove_anchored_block(&with_gen, "mod_ticket", CommentStyle::Slash).expect("remove");
+        assert!(did_remove);
+        assert_eq!(removed, base);
+        let (again, did_remove_again) =
+            remove_anchored_block(&removed, "mod_ticket", CommentStyle::Slash).expect("idempotent");
+        assert!(!did_remove_again);
+        assert_eq!(again, base);
     }
 }

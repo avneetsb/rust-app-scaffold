@@ -131,6 +131,14 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
   const [preview, setPreview] = useState<SpecPreviewResponse | null>(null);
   const [previewedYaml, setPreviewedYaml] = useState<string | null>(null);
   const [confirmApplyOpen, setConfirmApplyOpen] = useState(false);
+  const [confirmUncompileOpen, setConfirmUncompileOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("factory-studio-onboarding-dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [applyResult, setApplyResult] = useState<SpecApplyResponse | null>(null);
   const [healResult, setHealResult] = useState<SelfHealResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -361,6 +369,31 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
     }
   };
 
+  const handleUncompile = async () => {
+    setConfirmUncompileOpen(false);
+    setBusy(true);
+    setActionError(null);
+    setApplyResult(null);
+    try {
+      const res = await api.studioUncompileSpec(activeYaml);
+      setApplyResult(res);
+      await loadStudio();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Uncompile failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      window.localStorage.setItem("factory-studio-onboarding-dismissed", "1");
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
+  };
+
   const handleSelfHeal = async (action: string, targetId?: string | null) => {
     setBusy(true);
     setActionError(null);
@@ -419,6 +452,69 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
           <AlertTitle>Studio Action Error</AlertTitle>
           <AlertDescription>{actionError}</AlertDescription>
         </Alert>
+      )}
+
+      {/* 0. Guided Solo Onboarding Checklist (dismissible) */}
+      {!onboardingDismissed && studioOnline && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Sparkles className="h-5 w-5" />
+                  Guided Solo Onboarding Checklist
+                </CardTitle>
+                <CardDescription>
+                  Four quick steps to verify your personal Software Factory before building.
+                </CardDescription>
+              </div>
+              <Button size="sm" variant="ghost" onClick={dismissOnboarding}>
+                Dismiss
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="grid gap-2 md:grid-cols-2 text-xs">
+            {[
+              {
+                label: "Connect Factory Control Plane",
+                done: studioOnline === true,
+                hint: "Run `make up-studio` when offline.",
+              },
+              {
+                label: "Sync Environment (.env)",
+                done: doctor?.checks.find((c) => c.id === "env_sync")?.status === "ok",
+                hint: "Run `cargo factory env-sync` safely.",
+              },
+              {
+                label: "Verify Core Services Healthy",
+                done: (doctor?.error_count ?? 0) === 0,
+                hint: "Inspect failing service badges below.",
+              },
+              {
+                label: "Create a Safety Snapshot or Backup",
+                done:
+                  (timeMachine?.snapshot_tags.length ?? 0) > 0 ||
+                  (timeMachine?.backups.length ?? 0) > 0,
+                hint: "Click Create Snapshot in Time Machine below.",
+              },
+            ].map((step) => (
+              <div
+                key={step.label}
+                className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2"
+              >
+                <div>
+                  <p className="font-medium">{step.label}</p>
+                  {!step.done && <p className="text-muted-foreground">{step.hint}</p>}
+                </div>
+                {step.done ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
       )}
 
       {/* 1. Plain-English Doctor & Onboarding Checklist */}
@@ -886,6 +982,19 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                 >
                   <Play className="h-3.5 w-3.5" /> Apply to Workspace
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || !studioStatus?.allow_write}
+                  title={
+                    studioStatus?.allow_write
+                      ? "Remove generated files and anchored blocks for this spec"
+                      : "Set FACTORY_ALLOW_WRITE=true in .env to enable workspace writes"
+                  }
+                  onClick={() => setConfirmUncompileOpen(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Uncompile Spec
+                </Button>
               </>
             )}
             <Button size="sm" variant="outline" onClick={() => void handleCopyCli()}>
@@ -913,15 +1022,27 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
                     {preview.file_previews.map((fp, idx) => (
                       <div
                         key={`${fp.path}-${idx}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border bg-background/80 px-2.5 py-1.5 text-xs"
+                        className="rounded border bg-background/80 px-2.5 py-1.5 text-xs"
                       >
-                        <div className="flex items-center gap-2">
-                          <Badge variant={fp.action === "write" ? "default" : "outline"}>
-                            {fp.action === "write" ? "CREATE" : "PATCH"}
-                          </Badge>
-                          <span className="font-mono">{fp.path}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Badge variant={fp.action === "write" ? "default" : "outline"}>
+                              {fp.action === "write" ? "CREATE" : "PATCH"}
+                            </Badge>
+                            <span className="font-mono">{fp.path}</span>
+                          </div>
+                          <span className="text-muted-foreground">{fp.summary}</span>
                         </div>
-                        <span className="text-muted-foreground">{fp.summary}</span>
+                        {fp.content_preview && (
+                          <details className="mt-1.5">
+                            <summary className="cursor-pointer text-[11px] text-primary">
+                              Inspect existing file preview
+                            </summary>
+                            <pre className="mt-1 max-h-48 overflow-auto rounded bg-muted p-2 font-mono text-[11px]">
+                              <code>{fp.content_preview}</code>
+                            </pre>
+                          </details>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -947,13 +1068,30 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
         <div className="grid gap-6 md:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <GitBranch className="h-5 w-5" />
-                Time Machine
-              </CardTitle>
-              <CardDescription>
-                Reversible Git snapshots, encrypted backup archives, and open worktree transactions.
-              </CardDescription>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2">
+                    <GitBranch className="h-5 w-5" />
+                    Time Machine
+                  </CardTitle>
+                  <CardDescription>
+                    Reversible Git snapshots, encrypted backup archives, and open worktree transactions.
+                  </CardDescription>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || !studioStatus?.allow_write}
+                  title={
+                    studioStatus?.allow_write
+                      ? "Create a lightweight factory-snap-* Git tag"
+                      : "Set FACTORY_ALLOW_WRITE=true in .env to create snapshots"
+                  }
+                  onClick={() => void handleSelfHeal("create_snapshot")}
+                >
+                  <GitBranch className="h-3.5 w-3.5" /> Create Snapshot
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="space-y-4 text-xs">
               <div>
@@ -1126,6 +1264,27 @@ export function FactoryStudioView({ health }: { health: HealthStatus | null }) {
             </Button>
             <Button disabled={!preview?.valid || busy} onClick={() => void handleApply()}>
               Write Files to Workspace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmUncompileOpen} onOpenChange={setConfirmUncompileOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Spec Uncompile</DialogTitle>
+            <DialogDescription>
+              This removes generated files and anchored blocks for entity{" "}
+              <code>{safeSlug}</code> (or the active YAML spec). Your YAML spec file is kept so you
+              can regenerate later.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmUncompileOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" disabled={busy} onClick={() => void handleUncompile()}>
+              Remove Generated Files
             </Button>
           </DialogFooter>
         </DialogContent>

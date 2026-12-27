@@ -636,6 +636,19 @@ fn tool_definitions() -> Value {
                     "tx": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "factory_uncompile",
+            "description": "Remove a compiled FeatureSpec's generated files and anchor blocks (dry-run by default).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["spec"],
+                "properties": {
+                    "spec": { "type": "string" },
+                    "apply": { "type": "boolean", "default": false },
+                    "tx": { "type": "string" }
+                }
+            }
         }
     ])
 }
@@ -1018,6 +1031,22 @@ fn dispatch_tool(
                 Err(e) => (e.to_string(), true),
             }
         }
+        "factory_uncompile" => {
+            let Some(rel) = args.get("spec").and_then(Value::as_str) else {
+                return ("missing required argument: spec".to_string(), true);
+            };
+            let path = match resolve_safe_path(&target_root, rel) {
+                Ok(p) => p,
+                Err(e) => return (e.to_string(), true),
+            };
+            let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+            match spec::parse_spec_file(&path)
+                .and_then(|s| compiler::uncompile_entity_spec(&target_root, &s, !apply))
+            {
+                Ok(lines) => (lines.join("\n"), false),
+                Err(e) => (e.to_string(), true),
+            }
+        }
         other => (format!("unknown tool: {other}"), true),
     }
 }
@@ -1122,8 +1151,9 @@ mod tests {
         )
         .expect("list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         assert!(tools.iter().any(|t| t["name"] == "factory_patch"));
+        assert!(tools.iter().any(|t| t["name"] == "factory_uncompile"));
 
         let tx_pr_tool = tools
             .iter()
