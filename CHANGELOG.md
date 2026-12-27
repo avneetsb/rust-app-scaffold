@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-27
+
+### Fixed (v1.2.3 — Alpine 3.23 Security-Patched Nginx UI Runtime)
+- **UI Container Base (`ui/Dockerfile`, `ui/nginx.conf`):** Switched UI runtime from `nginxinc/nginx-unprivileged:1.28-alpine` (upstream `nginx 1.28.2-r1`) to `alpine:3.23` with Alpine's own security-patched `nginx` package (`apk upgrade --no-cache && apk add --no-cache nginx`) and a self-contained `/etc/nginx/nginx.conf` writing pid/temp paths to `/tmp` under non-root `USER nginx` (`--read-only --tmpfs /tmp --cap-drop ALL`).
+
 ## [1.2.2] - 2026-12-27
 
 ### Fixed (v1.2.2 — Explicit OCI Whiteout in `db` & Unprivileged Nginx UI Runtime)
