@@ -10,9 +10,9 @@ All Markdown files in `docs/wiki/` (except this `README.md`) are automatically s
 - `Factory-Studio-and-Blueprints.md` — Opt-in `factory-control` sidecar, AI Spec Drafter & Time Machine
 - `Production-Solo-Ops-and-GHCR.md` — Production overlays (`tailnet`/`public`), GHCR pull, backups & drills
 - `Git-Workflow-and-Branch-Governance.md` — Zero-bypass rulesets, `cargo factory tx pr/sync/gc` & hooks
-- `Engineering-Guidelines-and-Pitfalls.md` — Pitfall prevention rules & 30 `arch-tests`
-- `Security-Secrets-and-Docker.md` — Auth, OpenBao hydration, Trivy SARIF, SBOM/SLSA/Cosign & hardening
-- `Observability-and-Background-Jobs.md` — `--profile obs`, Alertmanager forwarding & `app-jobs` maintenance
-- `Software-Factory-and-Lifecycle.md` — AST Context v3, Verifier v3, 14-tool MCP, `agent-loop.sh` v2 & evals
-- `CI-CD-and-Operations.md` — `CI Gate`, `pr-hygiene.yml`, `release.yml`, `ghcr-cleanup.yml` & `wiki-sync.yml`
+- `Engineering-Guidelines-and-Pitfalls.md` — Pitfall prevention rules & 32 `arch-tests`
+- `Security-Secrets-and-Docker.md` — Auth, OpenBao hydration, Trivy FS + image scans, SBOM/SLSA/Cosign & hardening
+- `Observability-and-Background-Jobs.md` — `--profile obs`, `tempo` healthcheck, Alertmanager forwarding & `app-jobs`
+- `Software-Factory-and-Lifecycle.md` — Factory v5, AST Context v4, Verifier v4, 22-tool MCP v3, `agent-loop.sh --sandbox` & evals
+- `CI-CD-and-Operations.md` — `CI Gate`, `pr-hygiene.yml`, `release.yml`, `rollback.yml`, `ghcr-cleanup.yml` & `wiki-sync.yml`
 - `_Sidebar.md` / `_Footer.md` — Remote GitHub Wiki navigation chrome

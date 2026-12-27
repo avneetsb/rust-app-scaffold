@@ -181,10 +181,12 @@ jobs:
             context: .
             dockerfile: infra/docker/Dockerfile.rust
             bin_name: factory-control
+          # DEMO_BEGIN
           - service: scaffold-demo
             context: .
             dockerfile: infra/docker/Dockerfile.rust
             bin_name: scaffold-demo
+          # DEMO_END
           - service: db
             context: ./infra/db
             dockerfile: infra/db/Dockerfile
