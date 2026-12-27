@@ -40,6 +40,8 @@ pub struct SymbolImpactReport {
     pub definitions: Vec<SymbolHit>,
     /// Bounded list of referencing lines across the workspace.
     pub references: Vec<SymbolHit>,
+    /// True when `references` hit the 80-item display cap.
+    pub truncated: bool,
     /// Direct packages referencing the symbol.
     pub direct_packages: Vec<String>,
     /// Transitive downstream packages depending on `direct_packages`.
@@ -114,7 +116,7 @@ pub fn transitive_dependents(graph: &WorkspaceGraph, roots: &[String]) -> Vec<St
     visited.into_iter().collect()
 }
 
-/// Scan workspace Rust sources for definition and reference impact of `symbol`.
+/// Scan workspace Rust and TypeScript sources for definition and reference impact of `symbol`.
 pub fn symbol_impact(root: &Path, symbol: &str) -> Result<SymbolImpactReport> {
     let needle = symbol.trim();
     if needle.is_empty() {
@@ -123,6 +125,7 @@ pub fn symbol_impact(root: &Path, symbol: &str) -> Result<SymbolImpactReport> {
     let graph = build_workspace_graph(root)?;
     let mut definitions = Vec::new();
     let mut references = Vec::new();
+    let mut truncated = false;
     let mut direct_pkgs = BTreeSet::new();
 
     for group in ["crates", "services"] {
@@ -165,9 +168,51 @@ pub fn symbol_impact(root: &Path, symbol: &str) -> Result<SymbolImpactReport> {
                             definitions.push(hit);
                         } else if references.len() < 80 {
                             references.push(hit);
+                        } else {
+                            truncated = true;
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Also scan ui/src TypeScript/TSX sources (excluding generated OpenAPI types).
+    let ui_src = root.join("ui/src");
+    let mut ts_files = Vec::new();
+    collect_ts_files(&ui_src, &mut ts_files);
+    ts_files.sort();
+    for path in ts_files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        for (idx, line) in content.lines().enumerate() {
+            if !contains_ident(line, needle) {
+                continue;
+            }
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+                continue;
+            }
+            let snippet: String = trimmed.chars().take(120).collect();
+            let hit = SymbolHit {
+                file: rel.clone(),
+                line: idx + 1,
+                package: "ui".to_string(),
+                snippet,
+            };
+            direct_pkgs.insert("ui".to_string());
+            if is_ts_definition_line(trimmed, needle) {
+                definitions.push(hit);
+            } else if references.len() < 80 {
+                references.push(hit);
+            } else {
+                truncated = true;
             }
         }
     }
@@ -179,6 +224,7 @@ pub fn symbol_impact(root: &Path, symbol: &str) -> Result<SymbolImpactReport> {
         query: needle.to_string(),
         definitions,
         references,
+        truncated,
         direct_packages,
         transitive_dependents: transitive,
     })
@@ -202,10 +248,13 @@ fn parse_internal_deps(manifest: &str, self_pkg: &str, known: &BTreeSet<String>)
         if !in_deps {
             continue;
         }
+        // Split on `=` first so inline tables like `app-core = { path = "../app-core" }`
+        // do not split on dots inside the RHS.
         let dep_key = line
-            .split_once('.')
-            .map(|(k, _)| k.trim())
-            .or_else(|| line.split_once('=').map(|(k, _)| k.trim()));
+            .split_once('=')
+            .map(|(lhs, _)| lhs.trim())
+            .and_then(|lhs| lhs.split('.').next())
+            .map(str::trim);
         if let Some(key) = dep_key
             && key != self_pkg
             && known.contains(key)
@@ -247,20 +296,28 @@ fn is_definition_line(trimmed: &str, ident: &str) -> bool {
         format!("pub(crate) struct {ident}"),
         format!("pub enum {ident}"),
         format!("enum {ident}"),
+        format!("pub(crate) enum {ident}"),
         format!("pub trait {ident}"),
         format!("trait {ident}"),
+        format!("pub(crate) trait {ident}"),
         format!("pub fn {ident}"),
         format!("pub async fn {ident}"),
+        format!("pub const fn {ident}"),
         format!("pub(crate) fn {ident}"),
         format!("pub(crate) async fn {ident}"),
+        format!("pub(crate) const fn {ident}"),
         format!("async fn {ident}"),
+        format!("const fn {ident}"),
         format!("fn {ident}"),
         format!("pub type {ident}"),
         format!("type {ident}"),
+        format!("pub(crate) type {ident}"),
         format!("pub const {ident}"),
         format!("const {ident}"),
+        format!("pub(crate) const {ident}"),
         format!("pub mod {ident}"),
         format!("mod {ident}"),
+        format!("pub(crate) mod {ident}"),
     ];
     prefixes.iter().any(|p| {
         trimmed.starts_with(p)
@@ -269,6 +326,43 @@ fn is_definition_line(trimmed: &str, ident: &str) -> bool {
                 .get(p.len())
                 .is_none_or(|b| !is_ident_char(*b))
     })
+}
+
+fn is_ts_definition_line(trimmed: &str, ident: &str) -> bool {
+    let prefixes = [
+        format!("export function {ident}"),
+        format!("export async function {ident}"),
+        format!("export const {ident}"),
+        format!("export interface {ident}"),
+        format!("export type {ident}"),
+        format!("function {ident}"),
+        format!("interface {ident}"),
+        format!("type {ident}"),
+    ];
+    prefixes.iter().any(|p| {
+        trimmed.starts_with(p)
+            && trimmed
+                .as_bytes()
+                .get(p.len())
+                .is_none_or(|b| !is_ident_char(*b))
+    })
+}
+
+fn collect_ts_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n == "generated") {
+                continue;
+            }
+            collect_ts_files(&p, out);
+        } else if matches!(p.extension().and_then(|e| e.to_str()), Some("ts" | "tsx")) {
+            out.push(p);
+        }
+    }
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -316,5 +410,20 @@ mod tests {
             !report.references.is_empty(),
             "expected references to SecretString across workspace"
         );
+    }
+
+    #[test]
+    fn parse_internal_deps_supports_inline_tables_with_dots() {
+        let known: BTreeSet<String> = ["app-core", "app-db", "api-gateway"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let manifest = r#"
+[dependencies]
+app-core = { path = "../app-core" }
+app-db = { version = "1.1.0", features = ["postgres"] }
+"#;
+        let deps = parse_internal_deps(manifest, "api-gateway", &known);
+        assert_eq!(deps, vec!["app-core".to_string(), "app-db".to_string()]);
     }
 }

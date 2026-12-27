@@ -7,6 +7,7 @@ mod context;
 mod graph;
 mod mcp;
 mod migrations_lint;
+mod patch;
 mod tx;
 mod verify;
 
@@ -92,8 +93,23 @@ enum Commands {
         #[command(subcommand)]
         action: TxAction,
     },
-    /// Run zero-dependency stdio MCP v2 (JSON-RPC 2.0) server exposing 20 factory tools.
+    /// Run zero-dependency stdio MCP v3 (JSON-RPC 2.0) server exposing 21 factory tools.
     Mcp,
+    /// Apply a forgiving, atomic search-replace patch to a single file inside the workspace.
+    Patch {
+        /// Relative file path inside the workspace.
+        #[arg(long)]
+        file: String,
+        /// Exact or whitespace-trimmed text block to replace.
+        #[arg(long)]
+        find: String,
+        /// Replacement text block.
+        #[arg(long)]
+        replace: String,
+        /// Preview match strategy and line number without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Analyze SeaORM migrations (`up()`) for destructive SQL operations.
     CheckMigrations {
         /// Emit machine-readable JSON report.
@@ -406,6 +422,16 @@ fn main() -> Result<()> {
             }
         },
         Commands::Mcp => mcp::run_stdio_server(&primary_root),
+        Commands::Patch {
+            file,
+            find,
+            replace,
+            dry_run,
+        } => {
+            let res = patch::apply_search_replace(&root, &file, &find, &replace, dry_run)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+            Ok(())
+        }
         Commands::CheckMigrations { json, strict } => {
             let report = migrations_lint::lint_migrations(&root)?;
             if json {
@@ -624,7 +650,7 @@ fn cmd_verify(
     Ok(())
 }
 
-fn cmd_snapshot(root: &Path, label: Option<&str>) -> Result<()> {
+pub(crate) fn cmd_snapshot(root: &Path, label: Option<&str>) -> Result<()> {
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
     let tag = match label {
         Some(l) => format!("factory-snap-{stamp}-{}", sanitize_label(l)),
@@ -1356,7 +1382,7 @@ pub(crate) fn check_env_sync_in_process(root: &Path) -> Result<Vec<String>> {
     Ok(missing.into_iter().map(|(k, _)| k).collect())
 }
 
-fn cmd_env_sync(root: &Path, check_only: bool, require_env: bool) -> Result<()> {
+pub(crate) fn cmd_env_sync(root: &Path, check_only: bool, require_env: bool) -> Result<()> {
     let example_path = root.join(".env.example");
     let env_path = root.join(".env");
 

@@ -58,7 +58,7 @@ if [[ "${COUNT}" -gt "${MAX_FILES}" && "${POLICY_ALLOW_LARGE:-0}" != "1" ]]; the
 fi
 
 OPENAPI_CHANGED=0
-if printf '%s\n' "${CHANGED}" | grep -q '^contracts/openapi/.*\.json$'; then
+if grep -q '^contracts/openapi/.*\.json$' <<< "${CHANGED}"; then
   OPENAPI_CHANGED=1
 fi
 
@@ -87,6 +87,7 @@ while IFS= read -r f; do
       scripts/check-lifecycle.sh|scripts/check-all.sh|\
       .githooks/*|crates/arch-tests/Cargo.toml|crates/arch-tests/src/lib.rs|\
       crates/xtask/src/verify.rs|crates/xtask/src/migrations_lint.rs|\
+      crates/xtask/src/main.rs|crates/xtask/src/tx.rs|crates/xtask/Cargo.toml|\
       .github/workflows/*|infra/github/*)
         echo "[POLICY ERROR] Protected guardrail file modified without POLICY_ALLOW_PROTECTED=1: ${f}" >&2
         FAIL=1

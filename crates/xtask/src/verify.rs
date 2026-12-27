@@ -111,6 +111,13 @@ pub fn run_verify(root: &Path, max_errors: usize, fast: bool, include_ui: bool) 
                 &["deny", "check", "advisories", "bans", "licenses", "sources"],
                 max_errors,
             ));
+        } else {
+            checks.push(CheckOutcome {
+                name: "deny".to_string(),
+                ok: true,
+                summary: "skipped (cargo-deny not installed)".to_string(),
+                errors: Vec::new(),
+            });
         }
         checks.push(check_openapi_drift(root, max_errors));
     }
@@ -132,7 +139,7 @@ pub fn run_verify(root: &Path, max_errors: usize, fast: bool, include_ui: bool) 
                 "node:22-alpine",
                 "sh",
                 "-c",
-                "npm run typecheck && npm run lint",
+                "[ -d node_modules ] || npm ci --no-audit --no-fund; npm run typecheck && npm run lint",
             ],
             max_errors,
         ));
@@ -649,7 +656,28 @@ pub fn derive_repair_hints(checks: &[CheckOutcome]) -> Vec<RepairHint> {
             "TYPE_MISMATCH",
             "Expression type did not match the expected type.",
             "Align return/argument types (check `Option`/`Result`, borrows, and integer widths).",
-            None,
+            Some(".agent/cards/fix-clippy.md"),
+        ),
+        (
+            "E0599",
+            "METHOD_NOT_FOUND",
+            "Method or associated item does not exist on the receiver type.",
+            "Query `cargo factory graph --symbol <name>` to verify the real exported API and imports.",
+            Some(".agent/cards/fix-clippy.md"),
+        ),
+        (
+            "E0425",
+            "VALUE_NOT_FOUND",
+            "Identifier or value is not in scope.",
+            "Check symbol spelling, crate visibility (`pub`/`pub(crate)`), and missing `use` statements.",
+            Some(".agent/cards/fix-clippy.md"),
+        ),
+        (
+            "no_raw_env_var",
+            "RAW_ENV_VAR",
+            "Direct `std::env::var` call detected outside `crates/app-config`.",
+            "Add the field to `AppConfig` + `.env.example` and pass `&AppConfig` or hydrated field.",
+            Some(".agent/cards/add-config.md"),
         ),
         (
             "[MIGRATION ERROR]",

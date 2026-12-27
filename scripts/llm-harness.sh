@@ -11,9 +11,10 @@ Usage:
   ./scripts/llm-harness.sh [--dry-run] [--help]
 
 Environment variables:
-  LLM_BASE_URL   OpenAI-compatible endpoint (default: http://127.0.0.1:11434/v1)
+  LLM_PROVIDER   Provider shortcut (ollama, openai, openai_compatible, deepseek, openrouter, gemini)
+  LLM_BASE_URL   OpenAI-compatible endpoint (auto-derived from LLM_PROVIDER when unset)
   LLM_MODEL      Model identifier (default: qwen3:30b-a3b)
-  LLM_API_KEY    Optional bearer token for cloud providers
+  LLM_API_KEY    Optional bearer token (falls back to OPENAI_API_KEY / DEEPSEEK_API_KEY / etc.)
   PROMPT_FILE    Path to AST context / task prompt markdown (required unless --dry-run)
   FEEDBACK_FILE  Optional path to verifier JSON feedback from previous attempt
 EOF
@@ -28,13 +29,48 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-BASE_URL="${LLM_BASE_URL:-http://127.0.0.1:11434/v1}"
+PROVIDER="${LLM_PROVIDER:-ollama}"
+PROVIDER_LOWER="$(printf '%s' "${PROVIDER}" | tr '[:upper:]' '[:lower:]')"
+DEFAULT_BASE_URL="http://127.0.0.1:11434/v1"
+FALLBACK_KEY=""
+case "${PROVIDER_LOWER}" in
+  ollama|"")
+    DEFAULT_BASE_URL="http://127.0.0.1:11434/v1"
+    ;;
+  openai|openai_compatible)
+    DEFAULT_BASE_URL="https://api.openai.com/v1"
+    FALLBACK_KEY="${OPENAI_API_KEY:-}"
+    ;;
+  deepseek)
+    DEFAULT_BASE_URL="https://api.deepseek.com/v1"
+    FALLBACK_KEY="${DEEPSEEK_API_KEY:-}"
+    ;;
+  openrouter)
+    DEFAULT_BASE_URL="https://openrouter.ai/api/v1"
+    FALLBACK_KEY="${OPENROUTER_API_KEY:-}"
+    ;;
+  gemini)
+    DEFAULT_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai"
+    FALLBACK_KEY="${GEMINI_API_KEY:-}"
+    ;;
+  *)
+    echo "[LLM-HARNESS ERROR] Unsupported LLM_PROVIDER '${PROVIDER}'. Use ollama, openai, openai_compatible, deepseek, openrouter, or gemini (or set LLM_BASE_URL explicitly)." >&2
+    if [[ -z "${LLM_BASE_URL:-}" ]]; then
+      exit 1
+    fi
+    ;;
+esac
+
+BASE_URL="${LLM_BASE_URL:-${DEFAULT_BASE_URL}}"
 MODEL="${LLM_MODEL:-qwen3:30b-a3b}"
+if [[ -z "${LLM_API_KEY:-}" && -n "${FALLBACK_KEY}" ]]; then
+  export LLM_API_KEY="${FALLBACK_KEY}"
+fi
 PROMPT_PATH="${PROMPT_FILE:-}"
 FEEDBACK_PATH="${FEEDBACK_FILE:-}"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
-  echo "[LLM-HARNESS DRY-RUN] Would call ${BASE_URL}/chat/completions with model=${MODEL}"
+  echo "[LLM-HARNESS DRY-RUN] Would call ${BASE_URL}/chat/completions with provider=${PROVIDER_LOWER} model=${MODEL}"
   exit 0
 fi
 
@@ -69,8 +105,19 @@ PROTECTED_EXACT = {
     "crates/arch-tests/src/lib.rs",
     "crates/xtask/src/verify.rs",
     "crates/xtask/src/migrations_lint.rs",
+    "crates/xtask/src/main.rs",
+    "crates/xtask/src/tx.rs",
+    "crates/xtask/Cargo.toml",
 }
 PROTECTED_PREFIXES = (".githooks/", ".github/workflows/", "infra/github/")
+SECRET_NAMES = {
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "unseal-keys.json",
+}
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
 prompt = pathlib.Path(prompt_path).read_text(encoding="utf-8")
 feedback = ""
@@ -127,7 +174,13 @@ for rel_raw, body in blocks:
     if not rel or rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
         print(f"[LLM-HARNESS ERROR] Refusing unsafe path: {rel}", file=sys.stderr)
         sys.exit(1)
-    if rel in PROTECTED_EXACT or rel.startswith(PROTECTED_PREFIXES) or pathlib.PurePosixPath(rel).name.startswith(".env"):
+    name = pathlib.PurePosixPath(rel).name
+    is_secret = (
+        name in SECRET_NAMES
+        or name.endswith(SECRET_SUFFIXES)
+        or (name.startswith(".env.") and name != ".env.example")
+    )
+    if rel in PROTECTED_EXACT or rel.startswith(PROTECTED_PREFIXES) or is_secret:
         print(f"[LLM-HARNESS ERROR] Refusing protected/secret file: {rel}", file=sys.stderr)
         sys.exit(1)
     dest = (root / rel).resolve()

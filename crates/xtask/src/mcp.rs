@@ -7,6 +7,7 @@
 use crate::context::{self, ContextRequest};
 use crate::graph;
 use crate::migrations_lint;
+use crate::patch;
 use crate::tx;
 use crate::verify;
 use anyhow::Result;
@@ -15,10 +16,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use xtask::{compiler, spec};
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
+const SUBPROCESS_TIMEOUT_SECS: u64 = 300;
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 
 /// Per-session state tracking repeated verification failures for 2-strike escalation.
@@ -106,11 +110,11 @@ pub fn handle_jsonrpc_message_with_state(
             let requested = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
-                .unwrap_or("2024-11-05");
+                .unwrap_or(LATEST_PROTOCOL_VERSION);
             let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
                 requested
             } else {
-                "2024-11-05"
+                LATEST_PROTOCOL_VERSION
             };
             Some(json!({
                 "jsonrpc": "2.0",
@@ -254,6 +258,18 @@ fn resolve_safe_path(base: &Path, rel: &str) -> Result<PathBuf> {
             anyhow::bail!("path escapes workspace root: '{rel}'");
         }
         return Ok(canon_target);
+    }
+    for ancestor in joined.ancestors() {
+        if ancestor.exists() {
+            let canon_anc = ancestor.canonicalize()?;
+            if !canon_anc.starts_with(&canon_base) {
+                anyhow::bail!("path ancestor escapes workspace root: '{rel}'");
+            }
+            break;
+        }
+        if ancestor == base {
+            break;
+        }
     }
     Ok(joined)
 }
@@ -605,6 +621,21 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "label": { "type": "string" } }
             }
+        },
+        {
+            "name": "factory_patch",
+            "description": "Apply a forgiving, atomic search-replace patch to a single file inside the workspace (blocks secrets and protected guardrails).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["file", "find", "replace"],
+                "properties": {
+                    "file": { "type": "string" },
+                    "find": { "type": "string" },
+                    "replace": { "type": "string" },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "tx": { "type": "string" }
+                }
+            }
         }
     ])
 }
@@ -803,12 +834,17 @@ fn dispatch_tool(
         },
         "factory_env_sync" => {
             let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
-            let cmd_args: &[&str] = if apply {
-                &["factory", "env-sync"]
-            } else {
-                &["factory", "env-sync", "--check"]
-            };
-            run_subprocess_tool(root, "cargo", cmd_args)
+            match crate::cmd_env_sync(root, !apply, false) {
+                Ok(()) => (
+                    if apply {
+                        "[ENV-SYNC OK] Synced .env non-destructively.".to_string()
+                    } else {
+                        "[ENV-SYNC OK] Checked .env against .env.example.".to_string()
+                    },
+                    false,
+                ),
+                Err(e) => (e.to_string(), true),
+            }
         }
         "factory_openapi_export" => {
             run_subprocess_tool(&target_root, "cargo", &["factory", "openapi-export"])
@@ -948,16 +984,39 @@ fn dispatch_tool(
             }
         }
         "factory_snapshot" => {
-            let mut cmd_args = vec!["factory", "snapshot"];
-            let label_owned = args
-                .get("label")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            if let Some(ref lbl) = label_owned {
-                cmd_args.push("--label");
-                cmd_args.push(lbl.as_str());
+            let label = args.get("label").and_then(Value::as_str);
+            match crate::cmd_snapshot(root, label) {
+                Ok(()) => (
+                    format!(
+                        "[SNAPSHOT OK] Created safety snapshot{}",
+                        label.map_or_else(String::new, |l| format!(" ({l})"))
+                    ),
+                    false,
+                ),
+                Err(e) => (e.to_string(), true),
             }
-            run_subprocess_tool(root, "cargo", &cmd_args)
+        }
+        "factory_patch" => {
+            let Some(file) = args.get("file").and_then(Value::as_str) else {
+                return ("missing required argument: file".to_string(), true);
+            };
+            let Some(find) = args.get("find").and_then(Value::as_str) else {
+                return ("missing required argument: find".to_string(), true);
+            };
+            let Some(replace) = args.get("replace").and_then(Value::as_str) else {
+                return ("missing required argument: replace".to_string(), true);
+            };
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match patch::apply_search_replace(&target_root, file, find, replace, dry_run) {
+                Ok(res) => (
+                    serde_json::to_string_pretty(&res).unwrap_or_default(),
+                    false,
+                ),
+                Err(e) => (e.to_string(), true),
+            }
         }
         other => (format!("unknown tool: {other}"), true),
     }
@@ -966,14 +1025,51 @@ fn dispatch_tool(
 use compiler::GenerateOptions;
 
 fn run_subprocess_tool(root: &Path, prog: &str, args: &[&str]) -> (String, bool) {
-    match Command::new(prog).args(args).current_dir(root).output() {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let combined = format!("{stdout}{stderr}").trim().to_string();
-            (truncate_output(&combined), !out.status.success())
+    let mut cmd = Command::new(prog);
+    cmd.args(args)
+        .current_dir(root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if std::env::var_os("CARGO_TARGET_DIR").is_none()
+        && let Some(parent_target) = root
+            .parent()
+            .and_then(Path::parent)
+            .filter(|_| root.to_string_lossy().contains(".factory-tx"))
+            .map(|p| p.join("target"))
+    {
+        cmd.env("CARGO_TARGET_DIR", parent_target);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (format!("failed to run {prog}: {e}"), true),
+    };
+    let deadline = Instant::now() + Duration::from_secs(SUBPROCESS_TIMEOUT_SECS);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return match child.wait_with_output() {
+                    Ok(out) => {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let combined = format!("{stdout}{stderr}").trim().to_string();
+                        (truncate_output(&combined), !out.status.success())
+                    }
+                    Err(e) => (format!("failed to read output from {prog}: {e}"), true),
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return (
+                        format!("{prog} timed out after {SUBPROCESS_TIMEOUT_SECS}s"),
+                        true,
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return (format!("failed waiting on {prog}: {e}"), true),
         }
-        Err(e) => (format!("failed to run {prog}: {e}"), true),
     }
 }
 
@@ -1002,7 +1098,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#,
         )
         .expect("fallback init");
-        assert_eq!(fallback["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(fallback["result"]["protocolVersion"], "2025-06-18");
 
         let bad_ver = handle_jsonrpc_message(&root, r#"{"jsonrpc":"1.0","id":3,"method":"ping"}"#)
             .expect("invalid request");
@@ -1026,7 +1122,8 @@ mod tests {
         )
         .expect("list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 21);
+        assert!(tools.iter().any(|t| t["name"] == "factory_patch"));
 
         let tx_pr_tool = tools
             .iter()

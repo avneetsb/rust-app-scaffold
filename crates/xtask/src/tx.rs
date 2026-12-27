@@ -187,7 +187,7 @@ fn verify_worktree(root: &Path, name: &str, record: &TxRecord, wt_abs: &Path) ->
         );
     }
 
-    let report = verify::run_verify(wt_abs, 10, true, false);
+    let report = verify::run_verify(wt_abs, 10, false, false);
     if !report.all_ok {
         anyhow::bail!(
             "verification failed in tx '{name}' (fingerprint={})",
@@ -231,8 +231,15 @@ pub fn tx_begin_with_origin(root: &Path, raw_name: &str, from_origin: bool) -> R
         anyhow::bail!("transaction '{name}' already exists (abort or commit it first)");
     }
 
-    let base_ref = if from_origin && git_output(root, &["fetch", "origin", "main"]).is_ok() {
-        "origin/main"
+    let base_ref = if from_origin {
+        if git_output(root, &["fetch", "origin", "main"]).is_ok() {
+            "origin/main"
+        } else {
+            eprintln!(
+                "[TX WARN] Failed to fetch origin/main; falling back to local HEAD for tx '{name}'."
+            );
+            "HEAD"
+        }
     } else {
         "HEAD"
     };
@@ -377,6 +384,22 @@ pub fn tx_pr(root: &Path, raw_name: &str, opts: &TxPrOptions<'_>) -> Result<Stri
     if !status.trim().is_empty() {
         git_output(&wt_abs, &["add", "-A"])?;
         git_output(&wt_abs, &["commit", "-m", opts.title])?;
+    }
+
+    let ahead = git_output(
+        &wt_abs,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..HEAD", record.base_commit),
+        ],
+    )
+    .unwrap_or_else(|_| "1".to_string());
+    if ahead.trim() == "0" {
+        anyhow::bail!(
+            "refusing to open PR for tx '{name}': 0 commits ahead of base {}",
+            record.base_commit
+        );
     }
 
     git_output(

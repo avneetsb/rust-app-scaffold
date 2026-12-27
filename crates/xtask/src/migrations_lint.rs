@@ -142,12 +142,57 @@ fn collapse_ws(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn find_line_number(src: &str, needle: &str) -> usize {
+fn strip_sql_comments(sql: &str) -> String {
+    // Strip `/* ... */` block comments first, then `-- ...` line comments.
+    let mut no_block = String::with_capacity(sql.len());
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut in_block = false;
+    while i < bytes.len() {
+        if !in_block && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            in_block = true;
+            no_block.push(' ');
+            i += 2;
+        } else if in_block && i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            in_block = false;
+            no_block.push(' ');
+            i += 2;
+        } else if !in_block {
+            if let Some(ch) = sql[i..].chars().next() {
+                no_block.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        } else {
+            if bytes[i] == b'\n' {
+                no_block.push('\n');
+            }
+            i += 1;
+        }
+    }
+    no_block
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn find_line_number_in_up(src: &str, needle: &str) -> usize {
     let trimmed = needle.trim();
     if trimmed.is_empty() {
         return 1;
     }
     let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
+    if let Some(up_offset) = src.find("async fn up(")
+        && let Some(rel_pos) = src[up_offset..].find(first_line)
+    {
+        return src[..up_offset + rel_pos]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
+    }
     if let Some(pos) = src.find(first_line) {
         return src[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
     }
@@ -174,12 +219,7 @@ fn inspect_sql_statement(
     if stmt_allow {
         return;
     }
-    // Strip `-- ...` SQL line comments so prose inside comments never triggers rules.
-    let without_comments = stmt_raw
-        .lines()
-        .map(|l| l.split("--").next().unwrap_or(l))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let without_comments = strip_sql_comments(stmt_raw);
     let norm = collapse_ws(&without_comments);
     if norm.is_empty() {
         return;
@@ -283,7 +323,7 @@ pub fn check_migration_source(file: &str, src: &str) -> Vec<MigrationFinding> {
         }
 
         for lit in &up_visitor.sql_literals {
-            let lit_base_line = find_line_number(src, lit);
+            let lit_base_line = find_line_number_in_up(src, lit);
             let mut offset_lines = 0usize;
             for stmt in lit.split(';') {
                 let leading_newlines = stmt
@@ -300,7 +340,7 @@ pub fn check_migration_source(file: &str, src: &str) -> Vec<MigrationFinding> {
         }
 
         for call in &up_visitor.destructive_calls {
-            let line_no = find_line_number(src, call);
+            let line_no = find_line_number_in_up(src, call);
             if line_has_nearby_allow(&lines, line_no) {
                 continue;
             }
@@ -461,6 +501,35 @@ mod tests {
                 .count()
                 == 2
         );
+    }
+
+    #[test]
+    fn ignores_block_comments_and_prefers_up_line_span() {
+        let commented = r#"
+            impl MigrationTrait for Migration {
+                async fn up(&self) {
+                    let _ = "/* DROP TABLE ignored_comment; */ CREATE TABLE IF NOT EXISTS items (id UUID);";
+                }
+                async fn down(&self) {}
+            }
+        "#;
+        let findings = check_migration_source("m0098_block_comment.rs", commented);
+        assert!(
+            findings.is_empty(),
+            "expected block comment to be ignored: {findings:?}"
+        );
+
+        let src = "\
+async fn down() {
+    let _ = \"DROP TABLE items;\";
+}
+async fn up() {
+    let _ = \"DROP TABLE items;\";
+}
+";
+        let span_findings = check_migration_source("m0097_line_span.rs", src);
+        assert_eq!(span_findings.len(), 1);
+        assert_eq!(span_findings[0].line, 5);
     }
 
     #[test]
