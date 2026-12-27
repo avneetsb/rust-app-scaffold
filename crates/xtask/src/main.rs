@@ -93,8 +93,17 @@ enum Commands {
         #[command(subcommand)]
         action: TxAction,
     },
-    /// Run zero-dependency stdio MCP v3 (JSON-RPC 2.0) server exposing 21 factory tools.
+    /// Run zero-dependency stdio MCP v3 (JSON-RPC 2.0) server exposing 22 factory tools.
     Mcp,
+    /// Remove a previously compiled FeatureSpec's generated files and anchor blocks.
+    Uncompile {
+        /// Path to the `FeatureSpec` YAML file.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Actually delete generated files and strip anchor blocks (dry-run otherwise).
+        #[arg(long)]
+        apply: bool,
+    },
     /// Apply a forgiving, atomic search-replace patch to a single file inside the workspace.
     Patch {
         /// Relative file path inside the workspace.
@@ -422,6 +431,18 @@ fn main() -> Result<()> {
             }
         },
         Commands::Mcp => mcp::run_stdio_server(&primary_root),
+        Commands::Uncompile {
+            spec: spec_path,
+            apply,
+        } => {
+            let parsed = spec::parse_spec_file(&spec_path)?;
+            spec::validate_spec(&parsed)?;
+            let actions = compiler::uncompile_entity_spec(&root, &parsed, !apply)?;
+            for line in actions {
+                println!("{line}");
+            }
+            Ok(())
+        }
         Commands::Patch {
             file,
             find,

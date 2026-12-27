@@ -44,9 +44,38 @@ describe("requestJson", () => {
     vi.stubGlobal("fetch", mockFetch);
     try {
       await expect(requestJson<{ ok: boolean }>("/api/v1/test")).resolves.toEqual({ ok: true });
+      const getCallHeaders = (mockFetch.mock.calls[0]?.[1]?.headers ?? {}) as Record<
+        string,
+        string
+      >;
+      expect(getCallHeaders["Content-Type"]).toBeUndefined();
       await expect(requestJson("/api/v1/bad")).rejects.toThrow("Validation failed");
       await expect(requestJson<void>("/api/v1/del", { method: "DELETE" })).resolves.toBeUndefined();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("dispatches app:unauthorized event on 401 outside auth endpoints", async () => {
+    const mockFetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: "expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const events: Event[] = [];
+    const handler = (e: Event) => events.push(e);
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const target = new EventTarget();
+    (globalThis as { window?: unknown }).window = target;
+    target.addEventListener("app:unauthorized", handler);
+    vi.stubGlobal("fetch", mockFetch);
+    try {
+      await expect(requestJson("/api/v1/items")).rejects.toThrow("expired");
+      expect(events).toHaveLength(1);
+    } finally {
+      target.removeEventListener("app:unauthorized", handler);
+      (globalThis as { window?: unknown }).window = prevWindow;
       vi.unstubAllGlobals();
     }
   });

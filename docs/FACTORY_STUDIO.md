@@ -52,13 +52,14 @@ Endpoints exposed under `/api/v1/studio/*` (OpenAPI 3.1 at `/openapi/studio.json
 - `GET /doctor` — plain-English workspace & dependency doctor checklist (`.env` key sync count without values, OpenBao, backups, snapshots, active worktrees, write gate)
 - `GET /blueprints` — Blueprint Gallery parsed from `specs/examples/*.yaml`
 - `POST /specs/draft` — plain-English AI spec drafter (`app-llm` with sanitized deterministic fallback)
-- `POST /specs/preview` — validates YAML and returns both raw lines and structured `file_previews` (`CREATE` / `PATCH`)
+- `POST /specs/preview` — validates YAML and returns both raw lines and structured `file_previews` (`CREATE` / `PATCH`) with truncated `content_preview` for existing files
 - `POST /specs/apply` — compiles spec into workspace when `FACTORY_ALLOW_WRITE=true` (gated behind a confirmation dialog in the UI)
+- `POST /specs/uncompile` — reverses a compiled spec's generated files and anchored blocks when `FACTORY_ALLOW_WRITE=true` (gated behind a confirmation dialog in the UI)
 - `GET /timemachine` — lists `factory-snap-*` tags, `backups/` archives, and `.factory-tx/` worktrees
 - `GET /health/incidents` — plain-English health, stuck-job (>10m), & failed-job incident report with one-click action hints
-- `POST /self-heal` — `recover_stale_jobs`, `retry_job`, `cancel_job`, `test_notification`, `test_llm`
+- `POST /self-heal` — `recover_stale_jobs`, `retry_job`, `cancel_job`, `test_notification`, `test_llm`, `create_snapshot` (pure-Rust lightweight `factory-snap-<ts>-studio` tag when `FACTORY_ALLOW_WRITE=true`)
 - `GET /integrations` — redacted OpenBao, LLM, notification, and blob-storage status
 
-The Factory Studio UI also ships a **Visual Field Builder** (no raw YAML required) supporting all 10 field types, `nullable`/`indexed`/`unique` toggles, enum values, optional workflow states, and an expandable advanced YAML editor. `compose.studio.yaml` hardens the sidecar with `read_only: true` + `tmpfs: [/tmp]`, and `factory-control` uses `hydrate_and_validate_config`, `require_auth_with_revocation`, `/readyz`, and standalone `check_openbao_health`.
+The Factory Studio UI also ships a dismissible **Guided Solo Onboarding Checklist**, expandable file previews, a **One-Click Snapshot** button, an **Uncompile Spec** confirmation flow, and a **Visual Field Builder** (no raw YAML required) supporting all 10 field types, `nullable`/`indexed`/`unique` toggles, enum values, optional workflow states, and an expandable advanced YAML editor. `compose.studio.yaml` hardens the sidecar with `read_only: true` + `tmpfs: [/tmp]`, and `factory-control` uses `hydrate_and_validate_config`, `require_auth_with_revocation`, `/readyz`, and standalone `check_openbao_health`. The API client enforces 30s fetch timeouts (`130s` for `studioDraftSpec`), omits `Content-Type` on bodyless requests, and broadcasts `"app:unauthorized"` on `401` responses while `App.tsx` updates `<meta name="theme-color">` dynamically with theme changes.
 
 See also [Spec Compiler](SPEC_COMPILER.md), [Production Operations](PRODUCTION_OPS.md), and [Cognitive Engine](COGNITIVE_ENGINE.md).

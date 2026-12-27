@@ -139,6 +139,9 @@ pub struct ApiSpec {
     /// Whether mutations publish JetStream events via `app_events::publish_event`.
     #[serde(default = "default_true")]
     pub publish_events: bool,
+    /// Whether `POST` create sends a best-effort owner notification via `app-notify`.
+    #[serde(default)]
+    pub notify_on_create: bool,
     /// Route subset (`list`, `get`, `create`, `update`, `delete`).
     #[serde(default = "default_routes")]
     pub routes: Vec<String>,
@@ -150,6 +153,7 @@ impl Default for ApiSpec {
             enabled: true,
             cached: true,
             publish_events: true,
+            notify_on_create: false,
             routes: default_routes(),
         }
     }
@@ -592,6 +596,28 @@ pub fn validate_spec(spec: &FeatureSpec) -> Result<Vec<String>> {
     validate_workflow(spec.workflow.as_ref(), &mut errors);
     validate_routes(&spec.api, &mut errors);
     validate_jobs(&spec.jobs, &mut errors);
+
+    if let Some(icon) = spec.ui.icon.as_deref()
+        && !icon.trim().is_empty()
+        && !matches!(
+            icon.trim(),
+            "Receipt"
+                | "StickyNote"
+                | "FileText"
+                | "Package"
+                | "Folder"
+                | "Layers"
+                | "Database"
+                | "CheckSquare"
+                | "Calendar"
+                | "Tag"
+        )
+    {
+        warnings.push(format!(
+            "ui.icon '{}' is not in the supported Lucide allowlist (Receipt, StickyNote, FileText, Package, Folder, Layers, Database, CheckSquare, Calendar, Tag); it will be omitted.",
+            icon.trim()
+        ));
+    }
 
     for col in &spec.ui.columns {
         let is_implicit = IMPLICIT_COLUMNS.contains(&col.as_str())

@@ -125,6 +125,7 @@
         "enabled": { "type": "boolean", "default": true },
         "cached": { "type": "boolean", "default": true },
         "publish_events": { "type": "boolean", "default": true },
+        "notify_on_create": { "type": "boolean", "default": false },
         "routes": {
           "type": "array",
           "items": {

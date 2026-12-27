@@ -93,12 +93,25 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", dark ? "#09090b" : "#ffffff");
+    }
     try {
       localStorage.setItem("theme", dark ? "dark" : "light");
     } catch {
       // Ignore storage errors (private browsing / strict policies).
     }
   }, [dark]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setAuthedUser(null);
+      setError("Your session expired. Please sign in again.");
+    };
+    window.addEventListener("app:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("app:unauthorized", onUnauthorized);
+  }, []);
 
   const refresh = useCallback(async () => {
     setLoading(true);

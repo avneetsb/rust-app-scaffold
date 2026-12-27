@@ -35,9 +35,9 @@ flowchart LR
 | `searchable` | No | Adds generated `tsvector` column + GIN index across `string`/`text` fields |
 | `embeddable` | No | Adds `pgvector` `vector(16)` column + HNSW cosine index |
 | `workflow` | No | Compiles `initial`, `states`, and `transitions` into a Rust typestate enum + `POST /api/v1/<table>/{id}/transition` |
-| `api` | No | Controls `enabled`, `cached` (`get_or_load_json`), `publish_events` (JetStream), and `routes` |
+| `api` | No | Controls `enabled`, `cached` (`get_or_load_json`), `publish_events` (JetStream), `notify_on_create` (`state.notifier.send`), and `routes` |
 | `jobs` | No | Generates `JobHandler` stubs in `crates/app-jobs/src/job_<name>.rs` |
-| `ui` | No | Controls `enabled`, `title`, `icon`, displayed `columns`, KPI summary cards (`kpis`: `count`/`sum`/`avg`), and formula-safe client-side `csv_export` |
+| `ui` | No | Controls `enabled`, `title`, `icon` (validated against the 10 supported Lucide icons incl. `FileText` and `Package`), displayed `columns`, KPI summary cards (`kpis`: `count`/`sum`/`avg`), and formula-safe client-side `csv_export` |
 
 ## Commands
 
@@ -50,6 +50,10 @@ cargo factory generate --spec specs/examples/expense.yaml
 
 # Apply across all layers (re-running is idempotent and preserves FACTORY_FILL blocks)
 cargo factory generate --spec specs/examples/expense.yaml --apply
+
+# Safely reverse a compiled spec (dry-run by default; removes generated files & anchor blocks)
+cargo factory uncompile --spec specs/examples/expense.yaml
+cargo factory uncompile --spec specs/examples/expense.yaml --apply
 
 # Scaffold individual building blocks
 cargo factory scaffold-service --name billing --port 3005 --route /billing --apply

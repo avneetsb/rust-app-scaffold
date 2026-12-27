@@ -51,17 +51,43 @@ export type DemoAlertResponse = DemoComponents["schemas"]["DemoAlertResponse"];
 // DEMO_END
 // FACTORY_ANCHOR:api_types
 
-export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(
+  url: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
+  const { timeoutMs = 30_000, headers: customHeaders, body, signal, ...rest } = init ?? {};
+  const headers: Record<string, string> = {};
+  if (body !== undefined && body !== null) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (customHeaders) {
+    new Headers(customHeaders).forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+  const effectiveSignal =
+    signal ?? (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(timeoutMs) : undefined);
+
   const res = await fetch(url, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    ...init,
+    headers,
+    body,
+    signal: effectiveSignal,
+    ...rest,
   });
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      typeof window !== "undefined" &&
+      !url.startsWith("/api/v1/auth/me") &&
+      !url.startsWith("/api/v1/auth/login")
+    ) {
+      window.dispatchEvent(new CustomEvent("app:unauthorized"));
+    }
     let message = `Request failed (${res.status})`;
     try {
-      const body = (await res.json()) as { message?: string };
-      if (body.message) message = body.message;
+      const errBody = (await res.json()) as { message?: string };
+      if (errBody.message) message = errBody.message;
     } catch {
       // keep default status message
     }
@@ -191,6 +217,7 @@ export const api = {
   studioDraftSpec: (prompt: string) =>
     requestJson<SpecDraftResponse>("/studio-api/api/v1/studio/specs/draft", {
       method: "POST",
+      timeoutMs: 130_000,
       body: JSON.stringify({ prompt }),
     }),
   studioPreviewSpec: (yaml: string, layers: string[] = []) =>
@@ -202,6 +229,11 @@ export const api = {
     requestJson<SpecApplyResponse>("/studio-api/api/v1/studio/specs/apply", {
       method: "POST",
       body: JSON.stringify({ yaml, save_spec_file: saveSpecFile, layers }),
+    }),
+  studioUncompileSpec: (yaml: string) =>
+    requestJson<SpecApplyResponse>("/studio-api/api/v1/studio/specs/uncompile", {
+      method: "POST",
+      body: JSON.stringify({ yaml, save_spec_file: false, layers: [] }),
     }),
   studioTimeMachine: () => requestJson<TimeMachineDto>("/studio-api/api/v1/studio/timemachine"),
   studioIncidents: () =>

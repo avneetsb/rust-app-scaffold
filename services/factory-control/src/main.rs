@@ -33,8 +33,9 @@ use studio::{
     IntegrationsDto, SelfHealRequest, SelfHealResponse, SnapshotTagDto, SpecApplyRequest,
     SpecApplyResponse, SpecDraftRequest, SpecDraftResponse, SpecFilePreviewDto, SpecPreviewRequest,
     SpecPreviewResponse, StudioDoctorDto, StudioStatusDto, TimeMachineDto, WorktreeTxDto,
-    apply_spec_yaml, build_studio_doctor, discover_blueprints, draft_spec_deterministic,
-    extract_yaml_block, preview_spec_yaml, scan_timemachine, translate_incidents,
+    apply_spec_yaml, build_studio_doctor, create_snapshot_tag, discover_blueprints,
+    draft_spec_deterministic, extract_yaml_block, preview_spec_yaml, scan_timemachine,
+    translate_incidents, uncompile_spec_yaml,
 };
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -101,6 +102,7 @@ fn studio_router() -> OpenApiRouter<StudioState> {
         .routes(routes!(draft_spec))
         .routes(routes!(preview_spec))
         .routes(routes!(apply_spec))
+        .routes(routes!(uncompile_spec))
         .routes(routes!(get_timemachine))
         .routes(routes!(get_incidents))
         .routes(routes!(run_self_heal))
@@ -525,6 +527,30 @@ async fn apply_spec(
 }
 
 #[utoipa::path(
+    post,
+    path = "/api/v1/studio/specs/uncompile",
+    request_body = SpecApplyRequest,
+    responses(
+        (status = 200, description = "FeatureSpec uncompiled from workspace", body = SpecApplyResponse),
+        (status = 403, description = "Workspace writes disabled", body = ErrorBody),
+        (status = 400, description = "Invalid spec", body = ErrorBody)
+    )
+)]
+async fn uncompile_spec(
+    State(state): State<StudioState>,
+    Json(req): Json<SpecApplyRequest>,
+) -> Result<Json<SpecApplyResponse>, ApiError> {
+    let _guard = state.apply_lock.lock().await;
+    let workspace = state.workspace_dir.clone();
+    let allow_write = state.config.factory_allow_write;
+    let res =
+        tokio::task::spawn_blocking(move || uncompile_spec_yaml(&workspace, allow_write, &req))
+            .await
+            .map_err(|e| AppError::Internal(format!("uncompile spec task failed: {e}")))??;
+    Ok(Json(res))
+}
+
+#[utoipa::path(
     get,
     path = "/api/v1/studio/timemachine",
     responses((status = 200, description = "Snapshots, backups, and worktree transactions", body = TimeMachineDto))
@@ -658,6 +684,19 @@ async fn run_self_heal(
                     client.default_model()
                 )
             }
+        }
+        "create_snapshot" => {
+            let _guard = state.apply_lock.lock().await;
+            let workspace = state.workspace_dir.clone();
+            let allow_write = state.config.factory_allow_write;
+            let snap =
+                tokio::task::spawn_blocking(move || create_snapshot_tag(&workspace, allow_write))
+                    .await
+                    .map_err(|e| AppError::Internal(format!("snapshot task failed: {e}")))??;
+            format!(
+                "Created snapshot tag '{}' at commit {}.",
+                snap.tag, snap.commit
+            )
         }
         other => {
             return Err(ApiError::new(AppError::Validation(format!(

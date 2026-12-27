@@ -10,7 +10,9 @@
 //! All injections into shared files use idempotent `FACTORY_ANCHOR` markers, and all custom
 //! code inside `FACTORY_FILL_BEGIN/END` blocks is preserved across regenerations.
 
-use crate::anchors::{CommentStyle, preserve_fill_slots, upsert_anchored_block};
+use crate::anchors::{
+    CommentStyle, preserve_fill_slots, remove_anchored_block, upsert_anchored_block,
+};
 use crate::spec::{FeatureSpec, FieldSpec, FieldType, JobDef, WorkflowSpec, validate_snake_ident};
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
@@ -1067,6 +1069,15 @@ fn emit_api(ctx: &mut EmitCtx<'_>) -> Result<()> {
     } else {
         ""
     };
+    let use_notify = if spec.api.notify_on_create && want_create {
+        "use app_notify::{Notification, NotifySeverity};\n"
+    } else {
+        ""
+    };
+    let need_dto = want_list || want_get || want_create || want_update || has_wf;
+    let need_json = need_dto;
+    let need_chrono = need_dto;
+    let need_to_schema = need_dto;
     let need_query = want_list;
     let need_path = want_get || want_update || want_delete || has_wf;
     let need_status = want_create || want_delete;
@@ -1152,15 +1163,29 @@ fn emit_api(ctx: &mut EmitCtx<'_>) -> Result<()> {
         String::new()
     };
 
-    let emit_created_event = if spec.api.publish_events {
-        format!(
-            r#"    if let Err(err) = publish_event(&*state.events, "events.{table}.created", Uuid::now_v7(), &dto).await {{
+    let emit_created_event = {
+        let mut s = String::new();
+        if spec.api.publish_events {
+            s.push_str(&format!(
+                r#"    if let Err(err) = publish_event(&*state.events, "events.{table}.created", Uuid::now_v7(), &dto).await {{
         tracing::warn!(error = %err, "{entity} event publish failed");
     }}
 "#
-        )
-    } else {
-        String::new()
+            ));
+        }
+        if spec.api.notify_on_create {
+            s.push_str(&format!(
+                r#"    if let Err(err) = state.notifier.send(&Notification {{
+        title: "New {entity} created".to_string(),
+        message: format!("Created {entity} {{}}", dto.id),
+        severity: NotifySeverity::Info,
+    }}).await {{
+        tracing::warn!(error = %err, "{entity} create notification failed");
+    }}
+"#
+            ));
+        }
+        s
     };
 
     let mut router_lines = String::new();
@@ -1441,27 +1466,37 @@ async fn transition_{entity}(
     } else {
         "ApiError"
     };
-    let mut openapi_schemas = vec![format!("crate::gen_{entity}::{pascal}Dto")];
+    let mut openapi_schemas = Vec::new();
+    if need_dto {
+        openapi_schemas.push(format!("crate::gen_{entity}::{pascal}Dto"));
+    }
     openapi_schemas.extend(extra_schemas);
     let openapi_schema_list = openapi_schemas.join(", ");
 
-    let code = format!(
-        r#"//! Generated OpenAPI 3.1 CRUD routes for `{entity}` in `api-gateway`.
-
-use crate::AppState;
-{use_cache}{core_import_line}use app_db::{{{db_imports}}};
-{use_events}use app_http::{error_body_import};
-use axum::{{
-    Json,
-    extract::{{{extract_imports}}}{status_import},
-}};
-use chrono::{{DateTime, Utc}};
-use serde::{{Deserialize, Serialize}};
-use utoipa::ToSchema;
-use utoipa_axum::{{router::OpenApiRouter, routes}};
-use uuid::Uuid;
-
-{create_req_def}{update_req_def}#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+    let extract_imports_str = extract_imports.join(", ");
+    let axum_imports = if need_json {
+        format!("    Json,\n    extract::{{{extract_imports_str}}}{status_import},")
+    } else {
+        format!("    extract::{{{extract_imports_str}}}{status_import},")
+    };
+    let chrono_import = if need_chrono {
+        "use chrono::{DateTime, Utc};\n"
+    } else {
+        ""
+    };
+    let serde_import = if need_dto {
+        "use serde::{Deserialize, Serialize};\n"
+    } else {
+        ""
+    };
+    let to_schema_import = if need_to_schema {
+        "use utoipa::ToSchema;\n"
+    } else {
+        ""
+    };
+    let dto_block = if need_dto {
+        format!(
+            r#"#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub(crate) struct {pascal}Dto {{
     pub id: Uuid,
 {dto_fields}{wf_dto_field}    pub created_at: DateTime<Utc>,
@@ -1478,14 +1513,31 @@ pub(crate) struct {pascal}Dto {{
     }}
 }}
 
-/// Mount generated `{table}` routes onto the gateway `OpenApiRouter`.
+"#
+        )
+    } else {
+        format!("{list_query_def}{wf_schema_def}")
+    };
+
+    let code = format!(
+        r#"//! Generated OpenAPI 3.1 CRUD routes for `{entity}` in `api-gateway`.
+
+use crate::AppState;
+{use_cache}{core_import_line}use app_db::{{{db_imports}}};
+{use_events}{use_notify}use app_http::{error_body_import};
+use axum::{{
+{axum_imports}
+}};
+{chrono_import}{serde_import}{to_schema_import}use utoipa_axum::{{router::OpenApiRouter, routes}};
+use uuid::Uuid;
+
+{create_req_def}{update_req_def}{dto_block}/// Mount generated `{table}` routes onto the gateway `OpenApiRouter`.
 pub(crate) fn router() -> OpenApiRouter<AppState> {{
     OpenApiRouter::new()
 {router_lines}}}
 
 {list_handler}{create_handler}{get_handler}{update_handler}{delete_handler}{wf_handler}"#,
         db_imports = db_imports.join(", "),
-        extract_imports = extract_imports.join(", "),
     );
 
     let dest = root.join(format!("services/api-gateway/src/gen_{entity}.rs"));
@@ -1736,6 +1788,8 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
                     f.values.first().map_or("", String::as_str)
                 } else if f.field_type == FieldType::Date {
                     "2026-01-15"
+                } else if f.field_type == FieldType::Timestamp {
+                    "2026-01-15T12:00"
                 } else {
                     ts_initial_value(f)
                 };
@@ -1743,8 +1797,13 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
                     form_states,
                     "  const [{state_var}, {setter}] = useState(\"{init}\");"
                 );
-                let input_type = if f.field_type == FieldType::Date {
-                    " type=\"date\""
+                let input_type = match f.field_type {
+                    FieldType::Date => " type=\"date\"",
+                    FieldType::Timestamp => " type=\"datetime-local\"",
+                    _ => "",
+                };
+                let placeholder = if f.field_type == FieldType::Uuid {
+                    " placeholder=\"00000000-0000-0000-0000-000000000000\""
                 } else {
                     ""
                 };
@@ -1764,12 +1823,26 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
                 } else {
                     let _ = writeln!(
                         form_inputs,
-                        "            <div className=\"space-y-1.5\">\n              <Label htmlFor=\"{entity}-{n}\">{label}</Label>\n              <Input id=\"{entity}-{n}\"{input_type} value={{{state_var}}} onChange={{(e) => {setter}(e.target.value)}} />\n            </div>",
+                        "            <div className=\"space-y-1.5\">\n              <Label htmlFor=\"{entity}-{n}\">{label}</Label>\n              <Input id=\"{entity}-{n}\"{input_type}{placeholder} value={{{state_var}}} onChange={{(e) => {setter}(e.target.value)}} />\n            </div>",
                         n = f.name,
                         label = to_pascal(&f.name),
                     );
                 }
-                if f.nullable {
+                if f.field_type == FieldType::Timestamp {
+                    if f.nullable {
+                        let _ = writeln!(
+                            payload_fields,
+                            "        {n}: {state_var}.trim() ? new Date({state_var}).toISOString() : null,",
+                            n = f.name
+                        );
+                    } else {
+                        let _ = writeln!(
+                            payload_fields,
+                            "        {n}: {state_var}.trim() ? new Date({state_var}).toISOString() : new Date().toISOString(),",
+                            n = f.name
+                        );
+                    }
+                } else if f.nullable {
                     let _ = writeln!(
                         payload_fields,
                         "        {n}: {state_var}.trim() ? {state_var} : null,",
@@ -1796,7 +1869,7 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
         } else {
             let _ = writeln!(
                 table_cells,
-                "              <TableCell className=\"text-sm\">{{String(row.{col} ?? \"—\")}}</TableCell>"
+                "              <TableCell className=\"text-sm\">{{typeof row.{col} === \"object\" && row.{col} !== null ? JSON.stringify(row.{col}) : String(row.{col} ?? \"—\")}}</TableCell>"
             );
         }
     }
@@ -1840,9 +1913,18 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
         ""
     };
 
+    let wants_route = |r: &str| {
+        spec.api.enabled && (spec.api.routes.is_empty() || spec.api.routes.iter().any(|x| x == r))
+    };
+    let ui_list = wants_route("list");
+    let ui_create = wants_route("create");
+    let ui_update = wants_route("update");
+    let ui_delete = wants_route("delete");
+    let ui_has_wf = spec.api.enabled && spec.workflow.is_some();
+
     let safe_icon = spec.ui.icon.as_deref().and_then(|raw| match raw.trim() {
-        "Receipt" | "StickyNote" | "Folder" | "Layers" | "Database" | "CheckSquare"
-        | "Calendar" | "Tag" => Some(raw.trim()),
+        "Receipt" | "StickyNote" | "FileText" | "Package" | "Folder" | "Layers" | "Database"
+        | "CheckSquare" | "Calendar" | "Tag" => Some(raw.trim()),
         _ => None,
     });
     let mut icon_list = Vec::new();
@@ -1852,8 +1934,21 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
     if spec.ui.csv_export {
         icon_list.push("Download");
     }
-    icon_list.extend(["Plus", "RefreshCw", "Trash2"]);
+    if ui_create {
+        icon_list.push("Plus");
+    }
+    if ui_list {
+        icon_list.push("RefreshCw");
+    }
+    if ui_delete {
+        icon_list.push("Trash2");
+    }
     let lucide_icons = icon_list.join(", ");
+    let lucide_import = if lucide_icons.is_empty() {
+        String::new()
+    } else {
+        format!("import {{ {lucide_icons} }} from \"lucide-react\";\n")
+    };
 
     let kpi_section = if spec.ui.kpis.is_empty() {
         String::new()
@@ -1862,7 +1957,12 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
         for kpi in &spec.ui.kpis {
             let label = kpi.label.replace('"', "'");
             let value_expr = match (kpi.agg.as_str(), kpi.field.as_deref()) {
-                ("count", _) => "rows.length".to_string(),
+                ("count", None) => "totalRows".to_string(),
+                ("count", Some(col)) => {
+                    format!(
+                        "rows.filter((r) => r.{col} !== null && r.{col} !== undefined && r.{col} !== \"\").length"
+                    )
+                }
                 ("sum", Some(col)) => {
                     format!("rows.reduce((acc, r) => acc + (Number(r.{col}) || 0), 0)")
                 }
@@ -1871,7 +1971,7 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
                         "(rows.length === 0 ? 0 : (rows.reduce((acc, r) => acc + (Number(r.{col}) || 0), 0) / rows.length).toFixed(2))"
                     )
                 }
-                _ => "rows.length".to_string(),
+                _ => "totalRows".to_string(),
             };
             let _ = writeln!(
                 cards,
@@ -1897,7 +1997,7 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
         (
             format!(
                 r#"  const safeCsvCell = (raw: unknown): string => {{
-    const s = String(raw ?? "");
+    const s = typeof raw === "object" && raw !== null ? JSON.stringify(raw) : String(raw ?? "");
     const safe = /^[=+\-@\t\r]/.test(s) ? `'${{s}}` : s;
     return /[",\n\r]/.test(safe) ? `"${{safe.replace(/"/g, "\"\"")}}"` : safe;
   }};
@@ -1924,50 +2024,28 @@ fn emit_ui(ctx: &mut EmitCtx<'_>) -> Result<()> {
     let card_title_inner = match safe_icon {
         Some(ic) => {
             format!(
-                "<span className=\"inline-flex items-center gap-2\"><{ic} className=\"h-4 w-4\" />{title} ({{rows.length}})</span>"
+                "<span className=\"inline-flex items-center gap-2\"><{ic} className=\"h-4 w-4\" />{title} ({{totalRows}})</span>"
             )
         }
-        None => format!("{title} ({{rows.length}})"),
+        None => format!("{title} ({{totalRows}})"),
     };
 
-    let tsx = format!(
-        r#"import {{ useCallback, useEffect, useState }} from "react";
-import {{ {lucide_icons} }} from "lucide-react";
-import {{ Alert, AlertDescription, AlertTitle }} from "@/components/ui/alert";
-{badge_import}import {{ Button }} from "@/components/ui/button";
-import {{ Card, CardContent, CardDescription, CardHeader, CardTitle }} from "@/components/ui/card";
-import {{ Input }} from "@/components/ui/input";
-import {{ Label }} from "@/components/ui/label";
-import {{
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-}} from "@/components/ui/table";
-import {{ api, type Create{pascal}Request, type {pascal}Dto }} from "@/lib/api";
+    let mut api_import_types = vec![format!("type {pascal}Dto")];
+    if ui_create {
+        api_import_types.push(format!("type Create{pascal}Request"));
+    }
+    let api_import_line = if spec.api.enabled {
+        format!(
+            "import {{ api, {} }} from \"@/lib/api\";\n",
+            api_import_types.join(", ")
+        )
+    } else {
+        String::new()
+    };
 
-/** Generated management view for `{title}`. Custom JSX inside FACTORY_FILL is preserved. */
-export function {pascal}View() {{
-  const [rows, setRows] = useState<{pascal}Dto[]>([]);
-  const [error, setError] = useState<string | null>(null);
-{form_states}
-  const load = useCallback(async () => {{
-    setError(null);
-    try {{
-      const page = await api.list{pascal}s(1, 50);
-      setRows(page.items);
-    }} catch (err) {{
-      setError(err instanceof Error ? err.message : "Failed to load {title}");
-    }}
-  }}, []);
-
-  useEffect(() => {{
-    void load();
-  }}, [load]);
-
-  const handleCreate = async (e: React.FormEvent) => {{
+    let create_handler_ts = if ui_create {
+        format!(
+            r#"  const handleCreate = async (e: React.FormEvent) => {{
     e.preventDefault();
     setError(null);
     try {{
@@ -1980,7 +2058,14 @@ export function {pascal}View() {{
     }}
   }};
 
-  const handleDelete = async (id: string) => {{
+"#
+        )
+    } else {
+        String::new()
+    };
+    let delete_handler_ts = if ui_delete {
+        format!(
+            r#"  const handleDelete = async (id: string) => {{
     setError(null);
     try {{
       await api.delete{pascal}(id);
@@ -1990,15 +2075,14 @@ export function {pascal}View() {{
     }}
   }};
 
-{wf_handler}{csv_handler}  return (
-    <div className="space-y-6">
-      {{error && (
-        <Alert variant="destructive">
-          <AlertTitle>{title} Error</AlertTitle>
-          <AlertDescription>{{error}}</AlertDescription>
-        </Alert>
-      )}}
-{kpi_section}      <Card>
+"#
+        )
+    } else {
+        String::new()
+    };
+    let create_card_jsx = if ui_create {
+        format!(
+            r#"      <Card>
         <CardHeader>
           <CardTitle>Create {pascal}</CardTitle>
           <CardDescription>Persists via typed OpenAPI client into PostgreSQL.</CardDescription>
@@ -2013,14 +2097,109 @@ export function {pascal}View() {{
           </form>
         </CardContent>
       </Card>
-      <Card>
+"#
+        )
+    } else {
+        String::new()
+    };
+    let delete_btn_jsx = if ui_delete {
+        format!(
+            "                    <Button size=\"sm\" variant=\"ghost\" aria-label={{`Delete {entity} ${{row.id}}`}} onClick={{() => void handleDelete(row.id)}}>\n                      <Trash2 className=\"h-4 w-4 text-destructive\" />\n                    </Button>\n"
+        )
+    } else {
+        String::new()
+    };
+    let refresh_btn_jsx = if ui_list {
+        "\n              <Button size=\"sm\" variant=\"outline\" onClick={() => void load()}>\n                <RefreshCw className=\"h-3.5 w-3.5\" /> Refresh\n              </Button>"
+    } else {
+        ""
+    };
+    let search_state = if spec.searchable {
+        "  const [searchQuery, setSearchQuery] = useState(\"\");\n"
+    } else {
+        ""
+    };
+    let search_input_jsx = if spec.searchable {
+        "\n              <Input\n                aria-label=\"Search records\"\n                value={searchQuery}\n                onChange={(e) => setSearchQuery(e.target.value)}\n                placeholder=\"Filter loaded rows...\"\n                className=\"h-8 w-44\"\n              />"
+    } else {
+        ""
+    };
+    let visible_rows_expr = if spec.searchable {
+        "  const visibleRows = searchQuery.trim()\n    ? rows.filter((row) => JSON.stringify(row).toLowerCase().includes(searchQuery.trim().toLowerCase()))\n    : rows;\n"
+    } else {
+        "  const visibleRows = rows;\n"
+    };
+    let load_body = if ui_list {
+        format!(
+            "      const page = await api.list{pascal}s(1, 50);\n      setRows(page.items);\n      setTotalRows(page.total);"
+        )
+    } else {
+        "      setRows([]);\n      setTotalRows(0);".to_string()
+    };
+    let form_imports = if ui_create || spec.searchable {
+        "import { Input } from \"@/components/ui/input\";\n"
+    } else {
+        ""
+    };
+    let label_import = if ui_create {
+        "import { Label } from \"@/components/ui/label\";\n"
+    } else {
+        ""
+    };
+    let form_state_block = if ui_create { form_states.as_str() } else { "" };
+
+    let rows_type = if spec.api.enabled {
+        format!("{pascal}Dto[]")
+    } else {
+        "Array<{ id: string } & Record<string, unknown>>".to_string()
+    };
+
+    let tsx = format!(
+        r#"import {{ useCallback, useEffect, useState }} from "react";
+{lucide_import}import {{ Alert, AlertDescription, AlertTitle }} from "@/components/ui/alert";
+{badge_import}import {{ Button }} from "@/components/ui/button";
+import {{ Card, CardContent, CardDescription, CardHeader, CardTitle }} from "@/components/ui/card";
+{form_imports}{label_import}import {{
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+}} from "@/components/ui/table";
+{api_import_line}
+/** Generated management view for `{title}`. Custom JSX inside FACTORY_FILL is preserved. */
+export function {pascal}View() {{
+  const [rows, setRows] = useState<{rows_type}>([]);
+  const [totalRows, setTotalRows] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+{search_state}{form_state_block}
+  const load = useCallback(async () => {{
+    setError(null);
+    try {{
+{load_body}
+    }} catch (err) {{
+      setError(err instanceof Error ? err.message : "Failed to load {title}");
+    }}
+  }}, []);
+
+  useEffect(() => {{
+    void load();
+  }}, [load]);
+
+{visible_rows_expr}{create_handler_ts}{delete_handler_ts}{wf_handler}{csv_handler}  return (
+    <div className="space-y-6">
+      {{error && (
+        <Alert variant="destructive">
+          <AlertTitle>{title} Error</AlertTitle>
+          <AlertDescription>{{error}}</AlertDescription>
+        </Alert>
+      )}}
+{kpi_section}{create_card_jsx}      <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle>{card_title_inner}</CardTitle>
-            <div className="flex items-center gap-2">{csv_button}
-              <Button size="sm" variant="outline" onClick={{() => void load()}}>
-                <RefreshCw className="h-3.5 w-3.5" /> Refresh
-              </Button>
+            <div className="flex items-center gap-2">{search_input_jsx}{csv_button}{refresh_btn_jsx}
             </div>
           </div>
         </CardHeader>
@@ -2032,16 +2211,13 @@ export function {pascal}View() {{
               </TableRow>
             </TableHeader>
             <TableBody>
-              {{rows.map((row) => (
+              {{visibleRows.map((row) => (
                 <TableRow key={{row.id}}>
 {table_cells}                  <TableCell className="space-x-2 text-right">
-{wf_action_btns}                    <Button size="sm" variant="ghost" aria-label={{`Delete {entity} ${{row.id}}`}} onClick={{() => void handleDelete(row.id)}}>
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                    </Button>
-                  </TableCell>
+{wf_action_btns}{delete_btn_jsx}                  </TableCell>
                 </TableRow>
               ))}}
-              {{rows.length === 0 && (
+              {{visibleRows.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={{{colspan}}} className="text-center text-muted-foreground">
                     No records yet.
@@ -2064,33 +2240,75 @@ export function {pascal}View() {{
     let dest = root.join(format!("ui/src/components/gen/{pascal}View.tsx"));
     write_or_preview(&dest, &tsx, dry_run, report)?;
 
-    let api_ts = root.join("ui/src/lib/api.ts");
-    patch_anchor(
-        &api_ts,
-        &AnchorPatch {
-            anchor: "// FACTORY_ANCHOR:api_types",
-            marker_id: &format!("api_types_{entity}"),
-            style: CommentStyle::Slash,
-            block: &format!(
-                "export type {pascal}Dto = ApiComponents[\"schemas\"][\"{pascal}Dto\"];\nexport type {pascal}PageDto = ApiComponents[\"schemas\"][\"{pascal}PageDto\"];\nexport type Create{pascal}Request = ApiComponents[\"schemas\"][\"Create{pascal}Request\"];\nexport type Update{pascal}Request = ApiComponents[\"schemas\"][\"Update{pascal}Request\"];"
-            ),
-        },
-        dry_run,
-        report,
-    )?;
-    patch_anchor(
-        &api_ts,
-        &AnchorPatch {
-            anchor: "// FACTORY_ANCHOR:api_methods",
-            marker_id: &format!("api_methods_{entity}"),
-            style: CommentStyle::Slash,
-            block: &format!(
-                "  list{pascal}s: (page = 1, perPage = 20) => requestJson<{pascal}PageDto>(`/api/v1/{table}?page=${{page}}&per_page=${{perPage}}`),\n  create{pascal}: (payload: Create{pascal}Request) => requestJson<{pascal}Dto>(\"/api/v1/{table}\", {{ method: \"POST\", body: JSON.stringify(payload) }}),\n  update{pascal}: (id: string, payload: Update{pascal}Request) => requestJson<{pascal}Dto>(`/api/v1/{table}/${{encodeURIComponent(id)}}`, {{ method: \"PUT\", body: JSON.stringify(payload) }}),\n  delete{pascal}: (id: string) => requestJson<void>(`/api/v1/{table}/${{encodeURIComponent(id)}}`, {{ method: \"DELETE\" }}),{wf_api_method}"
-            ),
-        },
-        dry_run,
-        report,
-    )?;
+    if spec.api.enabled {
+        let mut api_type_lines = vec![format!(
+            "export type {pascal}Dto = ApiComponents[\"schemas\"][\"{pascal}Dto\"];"
+        )];
+        if ui_list {
+            api_type_lines.push(format!(
+                "export type {pascal}PageDto = ApiComponents[\"schemas\"][\"{pascal}PageDto\"];"
+            ));
+        }
+        if ui_create {
+            api_type_lines.push(format!(
+                "export type Create{pascal}Request = ApiComponents[\"schemas\"][\"Create{pascal}Request\"];"
+            ));
+        }
+        if ui_update {
+            api_type_lines.push(format!(
+                "export type Update{pascal}Request = ApiComponents[\"schemas\"][\"Update{pascal}Request\"];"
+            ));
+        }
+        let api_ts = root.join("ui/src/lib/api.ts");
+        patch_anchor(
+            &api_ts,
+            &AnchorPatch {
+                anchor: "// FACTORY_ANCHOR:api_types",
+                marker_id: &format!("api_types_{entity}"),
+                style: CommentStyle::Slash,
+                block: &api_type_lines.join("\n"),
+            },
+            dry_run,
+            report,
+        )?;
+        let mut method_lines = Vec::new();
+        if ui_list {
+            method_lines.push(format!(
+                "  list{pascal}s: (page = 1, perPage = 20) => requestJson<{pascal}PageDto>(`/api/v1/{table}?page=${{page}}&per_page=${{perPage}}`),"
+            ));
+        }
+        if ui_create {
+            method_lines.push(format!(
+                "  create{pascal}: (payload: Create{pascal}Request) => requestJson<{pascal}Dto>(\"/api/v1/{table}\", {{ method: \"POST\", body: JSON.stringify(payload) }}),"
+            ));
+        }
+        if ui_update {
+            method_lines.push(format!(
+                "  update{pascal}: (id: string, payload: Update{pascal}Request) => requestJson<{pascal}Dto>(`/api/v1/{table}/${{encodeURIComponent(id)}}`, {{ method: \"PUT\", body: JSON.stringify(payload) }}),"
+            ));
+        }
+        if ui_delete {
+            method_lines.push(format!(
+                "  delete{pascal}: (id: string) => requestJson<void>(`/api/v1/{table}/${{encodeURIComponent(id)}}`, {{ method: \"DELETE\" }}),"
+            ));
+        }
+        if ui_has_wf {
+            method_lines.push(wf_api_method.trim_start().to_string());
+        }
+        if !method_lines.is_empty() {
+            patch_anchor(
+                &api_ts,
+                &AnchorPatch {
+                    anchor: "// FACTORY_ANCHOR:api_methods",
+                    marker_id: &format!("api_methods_{entity}"),
+                    style: CommentStyle::Slash,
+                    block: &method_lines.join("\n"),
+                },
+                dry_run,
+                report,
+            )?;
+        }
+    }
 
     let app_tsx = root.join("ui/src/App.tsx");
     patch_anchor(
@@ -2129,6 +2347,147 @@ export function {pascal}View() {{
         report,
     )?;
     Ok(())
+}
+
+/// Remove a compiled [`FeatureSpec`]'s generated files and anchored blocks across the workspace.
+pub fn uncompile_entity_spec(
+    root: &Path,
+    spec: &FeatureSpec,
+    dry_run: bool,
+) -> Result<Vec<String>> {
+    let entity = &spec.entity;
+    let table = table_name(spec);
+    let pascal = to_pascal(entity);
+    let mut actions = Vec::new();
+
+    let mut standalone_files = vec![
+        root.join(format!("crates/app-db/src/gen_{entity}.rs")),
+        root.join(format!("services/api-gateway/src/gen_{entity}.rs")),
+        root.join(format!("ui/src/components/gen/{pascal}View.tsx")),
+    ];
+    let mig_dir = root.join("crates/app-migrations/src");
+    let mig_suffix = format!("_create_{table}.rs");
+    let mut mig_mod_stem = None;
+    if let Ok(entries) = fs::read_dir(&mig_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('m') && name.ends_with(&mig_suffix) {
+                mig_mod_stem = Some(name.trim_end_matches(".rs").to_string());
+                standalone_files.push(entry.path());
+            }
+        }
+    }
+    for job in &spec.jobs {
+        standalone_files.push(root.join(format!("crates/app-jobs/src/job_{}.rs", job.name)));
+    }
+
+    for path in standalone_files {
+        if path.is_file() {
+            let rel = path.strip_prefix(root).unwrap_or(&path).display();
+            if dry_run {
+                actions.push(format!("[DRY-RUN] remove {rel}"));
+            } else {
+                fs::remove_file(&path)?;
+                actions.push(format!("[REMOVED] {rel}"));
+            }
+        }
+    }
+
+    let mut anchor_targets: Vec<(PathBuf, String, CommentStyle)> = vec![
+        (
+            root.join("crates/app-db/src/lib.rs"),
+            format!("db_mod_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("crates/app-db/src/lib.rs"),
+            format!("db_reexport_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("services/api-gateway/src/main.rs"),
+            format!("gw_mod_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("services/api-gateway/src/main.rs"),
+            format!("gw_route_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("services/api-gateway/src/main.rs"),
+            format!("gw_schema_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("ui/src/lib/api.ts"),
+            format!("api_types_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("ui/src/lib/api.ts"),
+            format!("api_methods_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("ui/src/App.tsx"),
+            format!("ui_import_{entity}"),
+            CommentStyle::Slash,
+        ),
+        (
+            root.join("ui/src/App.tsx"),
+            format!("ui_tab_{entity}"),
+            CommentStyle::Jsx,
+        ),
+        (
+            root.join("ui/src/App.tsx"),
+            format!("ui_content_{entity}"),
+            CommentStyle::Jsx,
+        ),
+    ];
+    if let Some(stem) = mig_mod_stem {
+        anchor_targets.push((
+            root.join("crates/app-migrations/src/lib.rs"),
+            format!("mig_mod_{stem}"),
+            CommentStyle::Slash,
+        ));
+        anchor_targets.push((
+            root.join("crates/app-migrations/src/lib.rs"),
+            format!("mig_reg_{stem}"),
+            CommentStyle::Slash,
+        ));
+    }
+    for job in &spec.jobs {
+        anchor_targets.push((
+            root.join("services/event-worker/src/main.rs"),
+            format!("worker_job_{}", job.name),
+            CommentStyle::Slash,
+        ));
+        anchor_targets.push((
+            root.join("services/event-worker/src/main.rs"),
+            format!("worker_sched_{}", job.name),
+            CommentStyle::Slash,
+        ));
+    }
+
+    for (path, marker_id, style) in anchor_targets {
+        if !path.is_file() {
+            continue;
+        }
+        let existing = fs::read_to_string(&path)?;
+        let (updated, removed) = remove_anchored_block(&existing, &marker_id, style)?;
+        if removed {
+            let rel = path.strip_prefix(root).unwrap_or(&path).display();
+            if dry_run {
+                actions.push(format!("[DRY-RUN] remove anchor {marker_id} in {rel}"));
+            } else {
+                fs::write(&path, updated)?;
+                actions.push(format!("[UNANCHORED] {marker_id} in {rel}"));
+            }
+        }
+    }
+
+    Ok(actions)
 }
 
 /// Scaffold a thin, observable, OpenAPI 3.1 microservice wired into Compose, Caddy, and Prometheus.
@@ -2895,6 +3254,7 @@ mod tests {
                 enabled: true,
                 cached: false,
                 publish_events: false,
+                notify_on_create: false,
                 routes: vec!["list".into(), "get".into()],
             },
             jobs: vec![JobDef {
@@ -2948,12 +3308,19 @@ mod tests {
 
         let view = fs::read_to_string(root.join("ui/src/components/gen/TicketView.tsx"))
             .expect("read view");
-        assert!(view.contains("aria-label={`Delete ticket ${row.id}`}"));
+        assert!(!view.contains("aria-label={`Delete ticket ${row.id}`}"));
+        assert!(!view.contains("CreateTicketRequest"));
         assert!(view.contains("<Tag className=\"h-4 w-4\" />"));
         assert!(view.contains("Total Tickets"));
+        assert!(view.contains("totalRows"));
         assert!(view.contains("Total Points"));
         assert!(view.contains("handleExportCsv"));
         assert!(view.contains("safeCsvCell"));
+
+        let api_ts = fs::read_to_string(root.join("ui/src/lib/api.ts")).expect("read api.ts");
+        assert!(api_ts.contains("TicketPageDto"));
+        assert!(!api_ts.contains("CreateTicketRequest"));
+        assert!(!api_ts.contains("deleteTicket"));
 
         let mig =
             fs::read_to_string(root.join("crates/app-migrations/src/m0001_create_tickets.rs"))
@@ -2962,6 +3329,13 @@ mod tests {
         assert!(mig.contains("REFERENCES items(id) ON DELETE SET NULL"));
         assert!(mig.contains("CREATE INDEX IF NOT EXISTS idx_tickets_item_id"));
         assert!(mig.contains("CREATE INDEX IF NOT EXISTS idx_tickets_parent_id"));
+
+        let uncompile_dry = uncompile_entity_spec(&root, &s, true).expect("uncompile dry run");
+        assert!(uncompile_dry.iter().any(|l| l.contains("TicketView.tsx")));
+        let uncompile_apply = uncompile_entity_spec(&root, &s, false).expect("uncompile apply");
+        assert!(!uncompile_apply.is_empty());
+        assert!(!root.join("ui/src/components/gen/TicketView.tsx").exists());
+        assert!(!root.join("services/api-gateway/src/gen_ticket.rs").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

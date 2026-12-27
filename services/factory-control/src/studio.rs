@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use utoipa::ToSchema;
-use xtask::compiler::{GenerateOptions, compile_entity_spec};
+use xtask::compiler::{GenerateOptions, compile_entity_spec, uncompile_entity_spec};
 use xtask::spec::{parse_spec_yaml, validate_spec};
 
 /// Overall control plane status summary.
@@ -322,6 +322,9 @@ pub struct SpecFilePreviewDto {
     pub action: String,
     /// Human-readable summary (e.g. byte count or anchor marker).
     pub summary: String,
+    /// Optional truncated text preview of existing file content (max 4,000 chars).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_preview: Option<String>,
 }
 
 /// Result of validating and dry-run compiling a `FeatureSpec`.
@@ -598,6 +601,19 @@ pub fn discover_blueprints(workspace: &Path) -> Vec<BlueprintDto> {
     blueprints
 }
 
+fn read_truncated_preview(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let content = fs::read_to_string(path).ok()?;
+    let truncated: String = content.chars().take(4_000).collect();
+    if content.chars().count() > 4_000 {
+        Some(format!("{truncated}\n... [truncated at 4,000 chars]"))
+    } else {
+        Some(truncated)
+    }
+}
+
 fn parse_file_previews(workspace: &Path, lines: &[String]) -> Vec<SpecFilePreviewDto> {
     let prefix = workspace.display().to_string();
     let relativize = |raw: &str| -> String {
@@ -616,24 +632,31 @@ fn parse_file_previews(workspace: &Path, lines: &[String]) -> Vec<SpecFilePrevie
                     .map_or((rest, "create/update file".to_string()), |(p, sz)| {
                         (p, sz.trim_end_matches(')').to_string())
                     });
+                let rel_path = relativize(path_raw.trim());
+                let content_preview = read_truncated_preview(&workspace.join(&rel_path));
                 SpecFilePreviewDto {
-                    path: relativize(path_raw.trim()),
+                    path: rel_path,
                     action: "write".to_string(),
                     summary: size_info,
+                    content_preview,
                 }
             } else if let Some(rest) = trimmed.strip_prefix("[DRY-RUN] anchor ")
                 && let Some((marker, path_raw)) = rest.split_once(" in ")
             {
+                let rel_path = relativize(path_raw.trim());
+                let content_preview = read_truncated_preview(&workspace.join(&rel_path));
                 SpecFilePreviewDto {
-                    path: relativize(path_raw.trim()),
+                    path: rel_path,
                     action: "anchor".to_string(),
                     summary: format!("patch anchor {}", marker.trim()),
+                    content_preview,
                 }
             } else {
                 SpecFilePreviewDto {
                     path: relativize(trimmed),
                     action: "other".to_string(),
                     summary: trimmed.to_string(),
+                    content_preview: None,
                 }
             }
         })
@@ -935,6 +958,92 @@ pub fn apply_spec_yaml(
     })
 }
 
+/// Remove a compiled `FeatureSpec`'s generated files and anchored blocks when `allow_write` is enabled.
+pub fn uncompile_spec_yaml(
+    workspace: &Path,
+    allow_write: bool,
+    req: &SpecApplyRequest,
+) -> AppResult<SpecApplyResponse> {
+    if !allow_write {
+        return Err(AppError::Forbidden(
+            "FACTORY_ALLOW_WRITE=false; enable it in .env to uncompile specs from Factory Studio"
+                .to_string(),
+        ));
+    }
+    let spec = parse_spec_yaml(&req.yaml)
+        .map_err(|e| AppError::Validation(format!("invalid yaml: {e}")))?;
+    let actions = uncompile_entity_spec(workspace, &spec, false)
+        .map_err(|e| AppError::Internal(format!("uncompile spec failed: {e}")))?;
+
+    Ok(SpecApplyResponse {
+        applied: true,
+        entity: spec.entity,
+        spec_path: None,
+        written_files: actions,
+        next_steps: vec![
+            "cargo factory openapi-export && cargo factory codegen-ts".to_string(),
+            "./scripts/policy-proxy.sh && cargo factory verify --json".to_string(),
+        ],
+    })
+}
+
+/// Create a lightweight `factory-snap-<timestamp>-studio` Git tag using pure filesystem I/O.
+///
+/// Works inside minimal containers without invoking a `git` subprocess.
+pub fn create_snapshot_tag(workspace: &Path, allow_write: bool) -> AppResult<SnapshotTagDto> {
+    if !allow_write {
+        return Err(AppError::Forbidden(
+            "FACTORY_ALLOW_WRITE=false; enable it in .env to create snapshots from Factory Studio"
+                .to_string(),
+        ));
+    }
+    let git_dir = workspace.join(".git");
+    let head_raw = fs::read_to_string(git_dir.join("HEAD"))
+        .map_err(|e| AppError::Unavailable(format!("cannot read .git/HEAD: {e}")))?;
+    let head = head_raw.trim();
+    let full_sha = if let Some(ref_name) = head.strip_prefix("ref: ") {
+        let ref_path = git_dir.join(ref_name.trim());
+        if let Ok(sha) = fs::read_to_string(&ref_path) {
+            sha.trim().to_string()
+        } else {
+            let packed = fs::read_to_string(git_dir.join("packed-refs"))
+                .map_err(|e| AppError::Unavailable(format!("cannot resolve {ref_name}: {e}")))?;
+            packed
+                .lines()
+                .filter_map(|line| {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with('#') || t.starts_with('^') {
+                        return None;
+                    }
+                    let (sha, r) = t.split_once(' ')?;
+                    (r.trim() == ref_name.trim()).then(|| sha.trim().to_string())
+                })
+                .next()
+                .ok_or_else(|| {
+                    AppError::Unavailable(format!("ref '{ref_name}' not found in packed-refs"))
+                })?
+        }
+    } else {
+        head.to_string()
+    };
+    if full_sha.len() < 7 || !full_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(AppError::Internal(
+            "resolved HEAD is not a valid commit hash".to_string(),
+        ));
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let tag = format!("factory-snap-{stamp}-studio");
+    let tags_dir = git_dir.join("refs/tags");
+    fs::create_dir_all(&tags_dir)
+        .map_err(|e| AppError::Internal(format!("create .git/refs/tags failed: {e}")))?;
+    fs::write(tags_dir.join(&tag), format!("{full_sha}\n"))
+        .map_err(|e| AppError::Internal(format!("write snapshot tag failed: {e}")))?;
+    Ok(SnapshotTagDto {
+        tag,
+        commit: short_sha(&full_sha),
+    })
+}
+
 fn short_sha(raw: &str) -> String {
     raw.trim().chars().take(12).collect()
 }
@@ -1184,6 +1293,45 @@ mod tests {
         );
         assert!(!bad.valid);
         assert!(!bad.errors.is_empty());
+    }
+
+    #[test]
+    fn create_snapshot_tag_writes_loose_tag_from_head() {
+        let tmp = std::env::temp_dir().join(format!("studio-snap-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(tmp.join(".git/refs/heads")).expect("heads dir");
+        fs::write(tmp.join(".git/HEAD"), "ref: refs/heads/main\n").expect("head");
+        fs::write(
+            tmp.join(".git/refs/heads/main"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("main ref");
+
+        let denied = create_snapshot_tag(&tmp, false).expect_err("write must be blocked");
+        assert!(matches!(denied, AppError::Forbidden(_)));
+
+        let snap = create_snapshot_tag(&tmp, true).expect("snapshot created");
+        assert!(snap.tag.starts_with("factory-snap-"));
+        assert!(snap.tag.ends_with("-studio"));
+        assert_eq!(snap.commit, "0123456789ab");
+        assert!(tmp.join(".git/refs/tags").join(&snap.tag).is_file());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn uncompile_spec_rejects_when_write_disabled() {
+        let root = repo_root();
+        let yaml = fs::read_to_string(root.join("specs/examples/note.yaml")).expect("read note");
+        let err = uncompile_spec_yaml(
+            &root,
+            false,
+            &SpecApplyRequest {
+                yaml,
+                save_spec_file: false,
+                layers: Vec::new(),
+            },
+        )
+        .expect_err("write must be blocked");
+        assert!(matches!(err, AppError::Forbidden(_)));
     }
 
     #[test]
