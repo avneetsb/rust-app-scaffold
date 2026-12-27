@@ -41,12 +41,44 @@ else
 fi
 
 cp -f .env.example "${WORK_DIR}/env.example"
+
+ENV_STATUS="excluded"
+if [[ "${BACKUP_INCLUDE_ENV:-0}" == "1" && -f .env ]]; then
+  if [[ -z "${BACKUP_PASSPHRASE:-}" ]]; then
+    echo "[BACKUP ERROR] BACKUP_INCLUDE_ENV=1 strictly requires BACKUP_PASSPHRASE so secrets are never backed up in plaintext." >&2
+    exit 1
+  fi
+  cp -f .env "${WORK_DIR}/dot.env"
+  chmod 600 "${WORK_DIR}/dot.env"
+  ENV_STATUS="included_encrypted"
+fi
+
+# Best-effort OpenBao Raft snapshot when prod OpenBao is running & unsealed.
+OPENBAO_STATUS="skipped_not_running"
+if docker compose -f compose.yaml -f compose.prod.yaml ps --status running -q openbao >/dev/null 2>&1 \
+  && [[ -n "$(docker compose -f compose.yaml -f compose.prod.yaml ps --status running -q openbao 2>/dev/null || true)" ]]; then
+  if docker compose -f compose.yaml -f compose.prod.yaml exec -T openbao bao operator raft snapshot save /tmp/openbao.snap >/dev/null 2>&1; then
+    docker compose -f compose.yaml -f compose.prod.yaml cp openbao:/tmp/openbao.snap "${WORK_DIR}/openbao.snap" >/dev/null 2>&1 || true
+    docker compose -f compose.yaml -f compose.prod.yaml exec -T openbao rm -f /tmp/openbao.snap >/dev/null 2>&1 || true
+    if [[ -s "${WORK_DIR}/openbao.snap" ]]; then
+      OPENBAO_STATUS="included_raft_snapshot"
+    else
+      OPENBAO_STATUS="skipped_copy_empty"
+    fi
+  else
+    echo "[BACKUP WARN] OpenBao Raft snapshot skipped (likely dev mode or sealed)." >&2
+    OPENBAO_STATUS="skipped_dev_or_sealed"
+  fi
+fi
+
 {
   echo "timestamp=${STAMP}"
   echo "project_name=${PROJ}"
   echo "postgres_db=${POSTGRES_DB:-appdb}"
   echo "blobs_volume=${BLOBS_VOL}"
   echo "blobs_status=${BLOBS_STATUS}"
+  echo "env_status=${ENV_STATUS}"
+  echo "openbao_status=${OPENBAO_STATUS}"
 } > "${WORK_DIR}/manifest.txt"
 
 ARCHIVE="${OUT_DIR}/backup_${STAMP}.tar.gz"
@@ -85,12 +117,12 @@ if [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]]; then
   docker run --rm \
     -v "${RCLONE_CFG}:/config/rclone/rclone.conf:ro" \
     -v "${OUT_DIR}:/backups:ro" \
-    rclone/rclone:latest \
+    rclone/rclone:1.76.1 \
     copy "/backups/$(basename "${FINAL_ARCHIVE}")" "${BACKUP_RCLONE_REMOTE}"
   docker run --rm \
     -v "${RCLONE_CFG}:/config/rclone/rclone.conf:ro" \
     -v "${OUT_DIR}:/backups:ro" \
-    rclone/rclone:latest \
+    rclone/rclone:1.76.1 \
     copy "/backups/$(basename "${CHECKSUM_FILE}")" "${BACKUP_RCLONE_REMOTE}"
   echo "[BACKUP OK] Off-machine sync completed to ${BACKUP_RCLONE_REMOTE}"
 fi

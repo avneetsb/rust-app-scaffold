@@ -1,0 +1,102 @@
+# Opt-in scheduled off-site backup overlay (`--profile backup`).
+# Supports BOTH Restic (deduplicated encrypted snapshots) and rclone (object/cloud sync).
+# Usage:
+#   Restic: docker compose -f compose.yaml -f compose.backup.yaml --profile backup up -d backup-restic
+#   rclone: docker compose -f compose.yaml -f compose.backup.yaml --profile backup up -d backup-rclone
+#   Both:   docker compose -f compose.yaml -f compose.backup.yaml --profile backup up -d
+
+x-backup-logging: &backup-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+volumes:
+  restic_cache:
+
+services:
+  # Option A: Deduplicated encrypted backups via Restic (BSD-2-Clause)
+  backup-restic:
+    profiles: ["backup"]
+    image: restic/restic:0.19.0
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-backup-restic
+    restart: unless-stopped
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+      RESTIC_KEEP_DAILY: ${RESTIC_KEEP_DAILY:-7}
+      RESTIC_KEEP_WEEKLY: ${RESTIC_KEEP_WEEKLY:-4}
+      RESTIC_KEEP_MONTHLY: ${RESTIC_KEEP_MONTHLY:-6}
+      BACKUP_INTERVAL_SECS: ${BACKUP_INTERVAL_SECS:-86400}
+    volumes:
+      - ./backups:/backups:ro
+      - blobs_data:/data/blobs:ro
+      - restic_cache:/root/.cache/restic
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        if [ -z "$${RESTIC_REPOSITORY:-}" ] || [ -z "$${RESTIC_PASSWORD:-}" ]; then
+          echo "[BACKUP-RESTIC] RESTIC_REPOSITORY and RESTIC_PASSWORD must be set; idling."
+          exec sleep infinity
+        fi
+        restic snapshots >/dev/null 2>&1 || restic init
+        while true; do
+          echo "[BACKUP-RESTIC] Running snapshot..."
+          restic backup /backups /data/blobs --tag "${PROJECT_NAME:-rust-app-scaffold}"
+          restic forget --prune \
+            --keep-daily "$${RESTIC_KEEP_DAILY}" \
+            --keep-weekly "$${RESTIC_KEEP_WEEKLY}" \
+            --keep-monthly "$${RESTIC_KEEP_MONTHLY}"
+          sleep "$${BACKUP_INTERVAL_SECS}"
+        done
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *backup-logging
+    networks:
+      - internal
+      - egress_net
+
+  # Option B: Cloud/S3/B2/Drive encrypted archive sync via rclone (MIT)
+  backup-rclone:
+    profiles: ["backup"]
+    image: rclone/rclone:1.76.1
+    container_name: ${PROJECT_NAME:-rust-app-scaffold}-backup-rclone
+    restart: unless-stopped
+    environment:
+      BACKUP_RCLONE_REMOTE: ${BACKUP_RCLONE_REMOTE:-}
+      BACKUP_ALLOW_UNENCRYPTED_REMOTE: ${BACKUP_ALLOW_UNENCRYPTED_REMOTE:-0}
+      BACKUP_INTERVAL_SECS: ${BACKUP_INTERVAL_SECS:-86400}
+    volumes:
+      - ./backups:/backups:ro
+      - ${BACKUP_RCLONE_CONFIG_DIR:-./infra/backup}:/config/rclone:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        if [ -z "$${BACKUP_RCLONE_REMOTE:-}" ] || [ ! -f /config/rclone/rclone.conf ]; then
+          echo "[BACKUP-RCLONE] BACKUP_RCLONE_REMOTE and rclone.conf required; idling."
+          exec sleep infinity
+        fi
+        while true; do
+          if [ "$${BACKUP_ALLOW_UNENCRYPTED_REMOTE}" = "1" ]; then
+            echo "[BACKUP-RCLONE] Syncing all backup archives to $${BACKUP_RCLONE_REMOTE}..."
+            rclone copy /backups "$${BACKUP_RCLONE_REMOTE}" --include "backup_*.tar.gz*"
+          else
+            echo "[BACKUP-RCLONE] Syncing encrypted (.enc) backups + checksums to $${BACKUP_RCLONE_REMOTE}..."
+            rclone copy /backups "$${BACKUP_RCLONE_REMOTE}" --include "backup_*.enc*"
+          fi
+          sleep "$${BACKUP_INTERVAL_SECS}"
+        done
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *backup-logging
+    networks:
+      - internal
+      - egress_net

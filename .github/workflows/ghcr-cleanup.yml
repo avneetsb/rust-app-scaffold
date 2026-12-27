@@ -28,9 +28,20 @@ jobs:
           - db
           - tools
     steps:
+      - name: Detect repository account type
+        id: acct
+        env:
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+        run: |
+          if [[ "${OWNER_TYPE}" == "Organization" ]]; then
+            echo "type=organization" >> "${GITHUB_OUTPUT}"
+          else
+            echo "type=personal" >> "${GITHUB_OUTPUT}"
+          fi
+
       - uses: snok/container-retention-policy@v3.1.0
         with:
-          account-type: personal
+          account-type: ${{ steps.acct.outputs.type }}
           image-names: ${{ github.event.repository.name }}/${{ matrix.service }}
           cut-off: 30 days ago
           untagged-only: true

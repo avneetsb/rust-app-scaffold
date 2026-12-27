@@ -4,7 +4,7 @@ TOOLS   := $(COMPOSE) -f compose.yaml -f compose.tools.yaml --profile tools run 
 FACTORY := $(shell if command -v cargo >/dev/null 2>&1; then echo "cargo factory"; else echo "$(TOOLS) cargo factory"; fi)
 
 .PHONY: help bootstrap bootstrap-github install-hooks init-project up up-obs up-llm up-dev up-studio up-ghcr up-prod-tailnet up-prod-public down logs ps build cut-release \
-        fmt clippy test test-integration load-smoke deny check arch docs bench benchmark-models export-db backup restore restore-drill deploy-solo \
+        fmt clippy test test-integration load-smoke deny check arch docs bench benchmark-models export-db backup restore restore-drill deploy-solo doctor-prod \
         env-sync verify graph doctor snapshot undo contracts refresh-context visual-qa \
         validate-spec generate mcp tx-status tx-pr tx-sync tx-gc check-migrations new-app-instance \
         codegraph-init codegraph-status beads-ready beads-prime shell ui-check remove-demo
@@ -47,6 +47,7 @@ help:
 	@echo "  make restore          Restore DB + blob-storage archive (ARCHIVE=backups/...)"
 	@echo "  make restore-drill    Verify backup integrity in ephemeral tmpfs PostgreSQL"
 	@echo "  make deploy-solo      Zero-downtime deploy with snapshot, health gate & auto-rollback"
+	@echo "  make doctor-prod      Check production readiness (CA cert, secrets, disk, backups)"
 	@echo "  make export-db        Export DB CSVs & pg_dump inside DB container"
 	@echo "  make remove-demo      Dry-run removal of throwaway Scaffold Demo (APPLY=1 to apply)"
 	@echo "  make fmt              Check Rust formatting inside tools container"
@@ -184,6 +185,9 @@ restore-drill:
 
 deploy-solo:
 	./scripts/deploy-solo.sh $(ARGS)
+
+doctor-prod:
+	./scripts/doctor-prod.sh
 
 remove-demo:
 	./scripts/remove-demo.sh $(if $(filter 1 true yes,$(APPLY)),--apply,--dry-run)

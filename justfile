@@ -138,6 +138,9 @@ restore-drill archive="":
 deploy-solo *args:
     ./scripts/deploy-solo.sh {{args}}
 
+doctor-prod:
+    ./scripts/doctor-prod.sh
+
 remove-demo apply="false":
     if [[ "{{apply}}" == "true" ]]; then ./scripts/remove-demo.sh --apply; else ./scripts/remove-demo.sh --dry-run; fi
 

@@ -1,0 +1,77 @@
+name: Rollback GHCR Latest
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing release tag to promote back to :latest (e.g. v1.1.0)"
+        required: true
+        type: string
+      confirm:
+        description: "Type ROLLBACK to confirm re-tagging :latest"
+        required: true
+        type: string
+
+permissions:
+  packages: write
+
+jobs:
+  rollback:
+    name: Re-tag :latest -> ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate inputs
+        env:
+          VER: ${{ inputs.version }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [[ "${CONFIRM}" != "ROLLBACK" ]]; then
+            echo "[ROLLBACK ERROR] Confirmation must be exactly 'ROLLBACK'." >&2
+            exit 1
+          fi
+          if [[ ! "${VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "[ROLLBACK ERROR] Invalid SemVer tag '${VER}' (expected vX.Y.Z)." >&2
+            exit 1
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify target digests & re-tag :latest
+        env:
+          REPO: ${{ github.repository }}
+          VER: ${{ inputs.version }}
+        run: |
+          PKGS=(
+            api-gateway
+            event-worker
+            ml-service
+            migrator
+            factory-control
+            # DEMO_BEGIN
+            scaffold-demo
+            # DEMO_END
+            ui
+            db
+            tools
+          )
+          for pkg in "${PKGS[@]}"; do
+            [[ "${pkg}" == \#* ]] && continue
+            IMG="ghcr.io/${REPO}/${pkg}"
+            echo "Checking ${IMG}:${VER}..."
+            DIGEST="$(docker buildx imagetools inspect "${IMG}:${VER}" --format '{{json .Manifest.Digest}}' | tr -d '"[:space:]')"
+            if [[ -z "${DIGEST}" ]]; then
+              echo "[ROLLBACK ERROR] Tag ${IMG}:${VER} not found!" >&2
+              exit 1
+            fi
+            echo "Re-tagging ${IMG}:latest -> ${DIGEST}"
+            docker buildx imagetools create -t "${IMG}:latest" "${IMG}@${DIGEST}"
+          done
+          echo "[ROLLBACK OK] Re-tagged :latest across all packages to ${VER}."

@@ -225,7 +225,7 @@ services:
   # Opt-in private Tailnet HTTPS access (Tailscale Serve, zero open router ports).
   tailscale:
     profiles: ["tailnet"]
-    image: tailscale/tailscale:stable
+    image: tailscale/tailscale:v1.106.6
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-tailscale
     restart: always
     cap_drop:
@@ -258,7 +258,7 @@ services:
   # Opt-in public HTTPS edge with automatic Let's Encrypt TLS and HSTS.
   ingress-public:
     profiles: ["public"]
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-ingress-public
     restart: always
     read_only: true
