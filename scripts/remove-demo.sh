@@ -44,7 +44,10 @@ if [[ "${APPLY}" -eq 0 ]]; then
   echo "  - ui/src/lib/api.ts"
   echo "  - .github/workflows/ci.yml"
   echo "  - .github/workflows/release.yml"
+  echo "  - .github/workflows/rollback.yml"
   echo "  - .github/workflows/ghcr-cleanup.yml"
+  echo "  - scripts/bootstrap.sh"
+  echo "  - .env.example"
   echo "Run './scripts/remove-demo.sh --apply' to execute."
   exit 0
 fi
@@ -74,9 +77,15 @@ done
 tmp="$(mktemp)"
 grep -v '"services/scaffold-demo",' Cargo.toml > "${tmp}" && mv "${tmp}" Cargo.toml
 
-# Strip scaffold-demo from CI matrix
-if [[ -f .github/workflows/ci.yml ]]; then
-  sed -i.bak 's/, scaffold-demo//' .github/workflows/ci.yml && rm -f .github/workflows/ci.yml.bak
+# Strip scaffold-demo references in bootstrap.sh & .env.example
+if [[ -f scripts/bootstrap.sh ]]; then
+  tmp="$(mktemp)"
+  grep -v 'Scaffold Demo' scripts/bootstrap.sh > "${tmp}" && mv "${tmp}" scripts/bootstrap.sh
+  chmod +x scripts/bootstrap.sh
+fi
+if [[ -f .env.example ]]; then
+  tmp="$(mktemp)"
+  grep -v '^SCAFFOLD_DEMO_NAME=' .env.example > "${tmp}" && mv "${tmp}" .env.example
 fi
 
 for target in \
@@ -88,7 +97,9 @@ for target in \
   services/api-gateway/src/main.rs \
   ui/src/App.tsx \
   ui/src/lib/api.ts \
+  .github/workflows/ci.yml \
   .github/workflows/release.yml \
+  .github/workflows/rollback.yml \
   .github/workflows/ghcr-cleanup.yml; do
   strip_markers "${target}"
 done

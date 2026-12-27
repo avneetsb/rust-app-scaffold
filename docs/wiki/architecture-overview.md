@@ -30,8 +30,8 @@ flowchart TB
     Http["app-http (observe_router + shutdown)"]
   end
   subgraph Tooling["Factory Tooling & Fitness"]
-    Xtask["xtask (cargo factory + 14-tool MCP)"]
-    Arch["arch-tests (30 executable tests)"]
+    Xtask["xtask (cargo factory + 22-tool MCP v3)"]
+    Arch["arch-tests (32 executable tests)"]
     Testkit["app-testkit (fakes + fixtures)"]
   end
   subgraph Services["Thin Driving Microservices (no cross-imports)"]

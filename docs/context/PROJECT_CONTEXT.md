@@ -27,8 +27,8 @@
 | `app-audit` | Immutable audit & trash bin | `AuditStore`, `SeaOrmAuditStore`, `InMemoryAuditStore`, `AuditEntry`, `TrashRecord` |
 | `app-webhooks` | Signed webhook connectors | `sign_webhook_payload`, `verify_webhook_signature`, `WebhookDispatcher`, `PooledWebhookDispatcher`, `RecordingWebhookDispatcher` |
 | `app-resilience` | Rate limit, breaker, idempotency | `RateLimiter` (login 10/min), `CircuitBreaker`, `check_or_store_idempotency` |
-| `xtask` (`factory`) | Deterministic Software Factory CLI & lib | `anchors`, `compiler`, `spec` lib exports + `verify` (v4, 12 checks), `context` (AST v4), `graph`, `tx` (`begin --from-origin`, `pr`, `sync`, `gc`), `mcp` (20 tools + resources + prompts), `check-migrations` (`syn` AST), `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `scaffold-*` |
-| `arch-tests` | Executable fitness tests | **31 `syn` AST fitness tests**: hexagonal DAG, SQL-taint/`env::var`/`utoipa::path`, `env_example_covers_all_app_config_fields`, OpenBao Raft+TLS, toolchain pin sync, rulesets (`code_scanning` CodeQL + Trivy `exit-code: "1"`), `justfile`/`Makefile` parity, 20-tool MCP, 9-image GHCR `DEMO` markers & 22 behavioral evals |
+| `xtask` (`factory`) | Deterministic Software Factory CLI & lib | `anchors`, `compiler` (v3 + `uncompile`), `spec` lib exports + `verify` (v4, 12 checks), `context` (AST v4), `graph`, `patch`, `tx` (`begin --from-origin`, `pr`, `sync`, `gc`), `mcp` (**22 tools** + resources + prompts), `check-migrations` (`syn` AST), `env-sync`, `snapshot`, `undo`, `doctor`, `openapi-export`, `codegen-ts`, `validate-spec`, `generate`, `uncompile`, `scaffold-*` |
+| `arch-tests` | Executable fitness tests | **32 `syn` AST fitness tests**: hexagonal DAG, SQL-taint/`env::var`/`utoipa::path`, `env_example_covers_all_app_config_fields`, OpenBao Raft+TLS, toolchain pin sync, rulesets (`code_scanning` CodeQL + Trivy `exit-code: "1"`), `justfile`/`Makefile` parity, 22-tool MCP, 9-image GHCR `DEMO` markers, v1.2.0 pinned-tag/guardrail/healthcheck invariants & 22 behavioral evals |
 | `app-testkit` | Shared test fixtures/fakes | `test_config`, `test_ml_registry`, re-exported fakes |
 
 ## Microservices (`services/*`)
@@ -48,6 +48,8 @@
 - **Opt-in `--profile obs` (`make up-obs`):** `prometheus` · `alertmanager` · `tempo` · `grafana`
 - **Opt-in `--profile llm` (`make up-llm`):** `ollama` (`compose.llm.yaml`)
 - **Opt-in `--profile studio` (`make up-studio`):** `factory-control` (`compose.studio.yaml`, `127.0.0.1:3099`, disabled in production)
+- **Opt-in `--profile backup` (`compose.backup.yaml`):** `backup-restic` (`restic/restic:0.19.0`) & `backup-rclone` (`rclone/rclone:1.76.1`)
+- **Opt-in `--profile demo` (enabled automatically in dev `make up*`):** `scaffold-demo` (excluded in production)
 - **Zero-compile pull overlay (`compose.ghcr.yaml`):** pulls signed multi-arch `ghcr.io` images (`make up-ghcr`, `scripts/deploy-solo.sh --pull --version <tag>`)
 - **Production overlay (`compose.prod.yaml`):** OpenBao persistent Raft+TLS (`prod-config.hcl`, `init-openbao-prod.sh`), resource limits (incl. `obs`), `shm_size: 256mb` on `db`, `read_only`, `cap_drop: [ALL]`, `APP_ENV=production`, opt-in `--profile tailnet` (`tailscale`) & `--profile public` (`ingress-public` + `Caddyfile.prod`)
 - **Tooling `--profile tools`:** `tools` (`compose.tools.yaml`)

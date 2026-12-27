@@ -11,7 +11,8 @@ Security is layered across authentication, secret management, egress isolation, 
 - **Automated Supply-Chain Security:**
   - `cargo-deny` (100% free OSS licenses & advisories, `--all-features`)
   - UI `npm audit --omit=dev --audit-level=high`
-  - **Blocking Trivy filesystem/IaC scan** (`exit-code: "1"`, `aquasecurity/trivy-action@v0.36.0`) uploading SARIF via `upload-sarif@v4`
+  - **Blocking Trivy filesystem/IaC AND container image scans** (`exit-code: "1"`, `ignore-unfixed: true`, `aquasecurity/trivy-action@v0.36.0`) before SLSA attestation & Cosign signing
   - **Native GitHub CodeQL `code_scanning` ruleset gate** blocking `high_or_higher` security alerts and `errors`
   - Multi-arch GHCR images (9 out-of-the-box) with **SPDX SBOM**, **SLSA `provenance: mode=max`**, and **keyless Cosign OIDC signing**
-  - Encrypted backups (`scripts/backup.sh` + `.sha256` + `rclone` + retention) verified by `scripts/restore-drill.sh`
+  - Pinned immutable infra image tags (zero `:latest`/`:stable` tags enforced by `arch-tests`)
+  - Encrypted backups (`scripts/backup.sh` + OpenBao Raft snapshot + `.sha256` + `--profile backup` Restic & rclone) verified by `scripts/restore-drill.sh`

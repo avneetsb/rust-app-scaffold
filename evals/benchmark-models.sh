@@ -18,7 +18,7 @@ Usage: ./evals/benchmark-models.sh [options]
 
 Options:
   --models "<spec1,spec2,...>"  Comma-separated <provider>:<model> list (default: ollama:qwen3:30b-a3b)
-  --tier <tier>                 Filter eval tasks by tier (e.g. trap, tier1, tier2)
+  --tier <tier>                 Filter eval tasks by tier (fast, standard, trap)
   --task <id>                   Run a single eval task id
   --out <dir>                   Output directory for reports (default: .context/benchmarks)
   --dry-run                     Preview model matrix and output files without running models

@@ -29,14 +29,18 @@ flowchart LR
 # Zero-compile pull start
 make up-ghcr
 
-# Zero-downtime production update with CA preflight, health gate & GHCR :rollback
-./scripts/deploy-solo.sh --prod --pull --version v1.0.0 --profile tailnet
+# Zero-downtime production update with CA preflight, Cosign verify, pre-deploy backup & GHCR :rollback
+./scripts/deploy-solo.sh --prod --pull --verify-signatures --version v1.2.0 --profile tailnet
+
+# Production readiness doctor (zero secret values printed)
+make doctor-prod
 ```
 
-## Encrypted Backups & Restore Drills
+## Encrypted Backups, `--profile backup` & Restore Drills
 
-- `scripts/backup.sh` archives verified non-empty PostgreSQL `pg_dump` + `blobs_data` with `.sha256` manifests, optional AES-256 encryption, `BACKUP_RETENTION_DAYS` pruning, and optional containerized `rclone` off-machine sync.
-- `scripts/restore.sh` validates archive existence, verifies `.sha256` checksums, restores with `--no-owner --no-privileges`, and replaces `blobs_data` including dotfiles.
+- `scripts/backup.sh` archives verified non-empty PostgreSQL `pg_dump` + `blobs_data` + best-effort OpenBao Raft snapshot + optional encrypted `.env` (`BACKUP_INCLUDE_ENV=1`) with `.sha256` manifests, optional AES-256 encryption, `BACKUP_RETENTION_DAYS` pruning, and optional containerized `rclone:1.76.1` sync.
+- Opt-in **`compose.backup.yaml` (`--profile backup`)** supports scheduled off-site backups using **both Restic (`0.19.0`) and rclone (`1.76.1`)**.
+- `scripts/restore.sh` requires `.sha256` checksums by default (`--skip-checksum` to override), stops active app writers during `pg_restore` and restarts them afterwards, and replaces `blobs_data` including dotfiles.
 - `scripts/restore-drill.sh` (`make restore-drill`) restores your backup into an isolated ephemeral `tmpfs` PostgreSQL container and verifies schema + row counts without touching production data.
 
 See also [[Day-2 Solo Runbooks|Day-2-Solo-Runbooks]].

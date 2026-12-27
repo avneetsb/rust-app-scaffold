@@ -1412,9 +1412,80 @@ mod tests {
         assert!(
             remove_demo.contains("compose.ghcr.yaml")
                 && remove_demo.contains(".github/workflows/release.yml")
+                && remove_demo.contains(".github/workflows/rollback.yml")
                 && remove_demo.contains(".github/workflows/ghcr-cleanup.yml"),
-            "scripts/remove-demo.sh must strip scaffold-demo markers from compose.ghcr.yaml, release.yml, and ghcr-cleanup.yml"
+            "scripts/remove-demo.sh must strip scaffold-demo markers from compose.ghcr.yaml, release.yml, rollback.yml, and ghcr-cleanup.yml"
         );
+    }
+
+    #[test]
+    fn v12_security_guardrail_and_infra_invariants() {
+        let root = workspace_root();
+
+        let policy_sh =
+            fs::read_to_string(root.join("scripts/policy-proxy.sh")).expect("read policy-proxy.sh");
+        let hygiene = fs::read_to_string(root.join(".github/workflows/pr-hygiene.yml"))
+            .expect("read pr-hygiene.yml");
+        for protected in [
+            "crates/xtask/src/main.rs",
+            "crates/xtask/src/tx.rs",
+            "crates/xtask/Cargo.toml",
+        ] {
+            assert!(
+                policy_sh.contains(protected),
+                "policy-proxy.sh must protect {protected}"
+            );
+            assert!(
+                hygiene.contains(protected),
+                "pr-hygiene.yml must protect {protected}"
+            );
+        }
+
+        let caddy_prod = fs::read_to_string(root.join("infra/ingress/Caddyfile.prod"))
+            .expect("read Caddyfile.prod");
+        assert!(
+            caddy_prod.contains("# FACTORY_ANCHOR:caddy_routes") && caddy_prod.contains(":8080"),
+            "Caddyfile.prod must include FACTORY_ANCHOR:caddy_routes and :8080 health listener"
+        );
+
+        let ui_caddy = fs::read_to_string(root.join("ui/Caddyfile")).expect("read ui/Caddyfile");
+        assert!(
+            ui_caddy.contains("persist_config off"),
+            "ui/Caddyfile must disable persist_config for read_only containers"
+        );
+
+        let alerts = fs::read_to_string(root.join("infra/observability/prometheus/alerts.yml"))
+            .expect("read alerts.yml");
+        assert!(
+            alerts.contains(r#"tier!="studio""#),
+            "alerts.yml must exclude tier=\"studio\" from ServiceDown"
+        );
+
+        let compose = fs::read_to_string(root.join("compose.yaml")).expect("read compose.yaml");
+        assert!(
+            compose.contains("http://127.0.0.1:3200/ready"),
+            "compose.yaml tempo service must carry a /ready healthcheck"
+        );
+
+        for name in [
+            "compose.yaml",
+            "compose.prod.yaml",
+            "compose.llm.yaml",
+            "compose.backup.yaml",
+            "compose.test.yaml",
+        ] {
+            let content = fs::read_to_string(root.join(name)).expect("read compose file");
+            for (idx, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("image:") {
+                    assert!(
+                        !trimmed.ends_with(":latest") && !trimmed.ends_with(":stable"),
+                        "{name}:{} must pin an immutable version tag instead of floating tag: {trimmed}",
+                        idx + 1
+                    );
+                }
+            }
+        }
     }
 
     fn visit_rs(dir: &Path, f: &mut impl FnMut(&Path)) {

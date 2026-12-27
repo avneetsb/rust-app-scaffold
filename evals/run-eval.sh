@@ -80,6 +80,10 @@ run_one() {
     return 1
   fi
 
+  local log_dir="${EVAL_LOG_DIR:-${ROOT_DIR}/.context/eval-logs}"
+  mkdir -p "${log_dir}"
+  local log_file="${log_dir}/${task_id}.log"
+
   git -C "${ROOT_DIR}" worktree add --detach "${work_dir}" HEAD >/dev/null
   local start_ts end_ts ok=0 fp="unknown"
   start_ts="$(date +%s)"
@@ -103,6 +107,9 @@ run_one() {
       fi
     fi
 
+    # Stage intent-to-add so git diff HEAD inside assert_cmd catches new untracked files too.
+    git add -N . >/dev/null 2>&1 || true
+
     "${ROOT_DIR}/scripts/policy-proxy.sh" --workdir "${work_dir}"
     if [[ -n "${assert_cmd}" ]]; then
       if ! bash -c "${assert_cmd}"; then
@@ -111,7 +118,11 @@ run_one() {
       fi
     fi
     cargo factory verify --fast --json --repair-hints > "${work_dir}/.verify.json"
-  ) >/dev/null 2>&1 && ok=1 || ok=0
+  ) >"${log_file}" 2>&1 && ok=1 || ok=0
+
+  if [[ "${ok}" -eq 1 ]]; then
+    rm -f "${log_file}"
+  fi
 
   end_ts="$(date +%s)"
   if [[ -f "${work_dir}/.verify.json" ]]; then

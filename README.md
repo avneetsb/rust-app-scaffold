@@ -126,10 +126,10 @@ make check
 | **Audit, Trash Bin & Data Bridge** | `app-audit` (immutable `audit_logs` + 30-day `trash_bin` restore + daily purge job) & `app-io` (RFC 4180 CSV/JSON/NDJSON, paginated export up to 10,000 rows) |
 | **Background & Scheduled Jobs** | `app-jobs` (SeaORM `FOR UPDATE SKIP LOCKED`, interval/cron, cancellation, retries, stale-lock recovery, graceful shutdown) |
 | **Hexagonal LLM & Studio** | `app-llm` (Ollama / OpenAI-compatible / Anthropic / InMemory) + `factory-control` (`--profile studio`, disabled in production, Plain-English AI Spec Drafter + deterministic fallback) |
-| **Software Factory v4** | AST Context v4, Verifier v4 (12 checks + Clippy JSON + read-only OpenAPI drift + `cargo-deny`), `cargo factory graph`, **20-tool stdio MCP v2 server** (`resources/*`, `prompts/*`), `agent-loop.sh` v3, `llm-harness.sh`, `FeatureSpec` compiler, **22 behavioral eval tasks**, **31 `syn` AST `arch-tests`** |
-| **Strict Git Governance** | Zero-bypass GitHub Rulesets (`main-strict-pr-only` + native **CodeQL `code_scanning`** + `immutable-release-tags`), squash-only linear history, `pr-hygiene.yml`, `pr-automerge.yml`, blocking Trivy `exit-code: "1"`, `.githooks/pre-commit` + `.githooks/pre-push`, PR-native `cargo factory tx pr/sync/gc` |
-| **Multi-Arch GHCR & Releases** | `.github/workflows/release.yml` publishes **9 native `amd64`/`arm64` images** (8 after `remove-demo.sh`) to `ghcr.io` with SPDX SBOM, SLSA provenance, keyless Cosign signatures, templated release notes, and `compose.ghcr.yaml` (`make up-ghcr`) |
-| **Production Solo Ops** | `compose.prod.yaml` (OpenBao Raft+TLS, `--profile tailnet` & `--profile public`, resource limits, `read_only`), `scripts/deploy-solo.sh` (`--pull` + GHCR `:rollback`), `scripts/backup.sh` (`rclone` + SHA-256 + retention), `scripts/restore-drill.sh`, **6 Solo Day-2 Runbooks** |
+| **Software Factory v5** | AST Context v4, Verifier v4 (12 checks + Clippy JSON + read-only OpenAPI drift + `cargo-deny`), `cargo factory graph`, `cargo factory patch`, `cargo factory uncompile`, **22-tool stdio MCP v3 server** (`resources/*`, `prompts/*`), hardened `agent-loop.sh --sandbox --tx`, multi-provider `llm-harness.sh`, **Spec Compiler v3**, **22 behavioral eval tasks**, **32 `syn` AST `arch-tests`** |
+| **Strict Git Governance** | Zero-bypass GitHub Rulesets (`main-strict-pr-only` + native **CodeQL `code_scanning`** + `immutable-release-tags`), squash-only linear history, `pr-hygiene.yml`, `pr-automerge.yml`, blocking Trivy FS + **image** scans (`exit-code: "1"`, `ignore-unfixed: true`), `.githooks/pre-commit` + `.githooks/pre-push`, PR-native `cargo factory tx pr/sync/gc` |
+| **Multi-Arch GHCR & Releases** | `.github/workflows/release.yml` publishes **9 native `amd64`/`arm64` images** (8 after `remove-demo.sh`) to `ghcr.io` with blocking Trivy image scans, SPDX SBOM, SLSA provenance, keyless Cosign signatures, templated release notes, `rollback.yml`, and `compose.ghcr.yaml` (`make up-ghcr`) |
+| **Production Solo Ops** | `compose.prod.yaml` (OpenBao Raft+TLS, `--profile tailnet` & `--profile public`, pinned infra tags, resource limits, `read_only`), `--profile backup` (**Restic + rclone**), `scripts/doctor-prod.sh`, `scripts/deploy-solo.sh` (`--pull`, `--verify-signatures`, GHCR `:rollback`), `scripts/backup.sh` (OpenBao Raft snapshot + encrypted `.env` + `.sha256`), `scripts/restore-drill.sh`, **6 Solo Day-2 Runbooks** |
 | **UI & Offline PWA Shell** | React 19 + Vite 6 + Tailwind v4 + [shadcn/ui](https://github.com/shadcn-ui/ui) + [AllShadcn](https://allshadcn.com/), dark-mode default, PWA v2 shell bypassing `/api/*`, production `ItemsView`/`JobsView`/`StorageView`, zero-CLI Visual Field Builder, `ErrorBoundary`, Vitest unit tests |
 | **Throwaway E2E Demo** | **`Scaffold Demo`** (`services/scaffold-demo`) — remove cleanly via `./scripts/remove-demo.sh --apply` |
 | **Multi-Agent Lifecycle** | `AGENTS.md` + 5 mirrors (`CLAUDE.md`, `.github/copilot-instructions.md`, `.pi/rules.md`, `.codex/instructions.md`, `.antigravity/rules.md`) + `.harnesses/*` + `.agent/cards/*` |
@@ -146,8 +146,9 @@ make doctor             # Plain-English stack, .env, contract & transaction heal
 make snapshot           # Reversible Git + DB safety snapshot
 make restore-drill      # Verify backup archive integrity inside ephemeral tmpfs Postgres
 make deploy-solo        # Zero-downtime deploy with :rollback tags, health gate & rollback
-make cut-release        # Prepare SemVer release (VERSION=1.1.0, syncs Cargo.lock & package-lock)
-make mcp                # Launch 20-tool stdio MCP v2 server for agent harnesses
+make doctor-prod        # Zero-secret-leak production readiness audit
+make cut-release        # Prepare SemVer release (VERSION=1.2.0, syncs Cargo.lock & package-lock)
+make mcp                # Launch 22-tool stdio MCP v3 server for agent harnesses
 ```
 
 ## Documentation Suite
