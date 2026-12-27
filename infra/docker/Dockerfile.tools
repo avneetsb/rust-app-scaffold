@@ -7,7 +7,9 @@ LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 WORKDIR /workspace
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# hadolint ignore=DL3005
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git jq nodejs npm python3 python3-pip shellcheck \
       pkg-config libssl-dev unzip \
     && rm -rf /var/lib/apt/lists/*
