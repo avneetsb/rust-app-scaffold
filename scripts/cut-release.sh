@@ -154,6 +154,12 @@ PY
 
 echo "[RELEASE OK] Bumped workspace version and verified templated CHANGELOG notes for ${TAG}."
 if [[ "${PUSH_TAG}" -eq 1 ]]; then
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "[RELEASE ERROR] Refusing --push on a dirty working tree (immutable v* tags must point to a merged commit on main)." >&2
+    echo "Commit and merge these version bumps via PR to main first, then run:" >&2
+    echo "  git tag -a ${TAG} -m \"Release ${TAG}\" && git push origin ${TAG}" >&2
+    exit 1
+  fi
   git tag -a "${TAG}" -m "Release ${TAG}"
   git push origin "${TAG}"
   echo "[RELEASE OK] Pushed tag ${TAG}; release workflow will publish multi-arch GHCR images and release notes."

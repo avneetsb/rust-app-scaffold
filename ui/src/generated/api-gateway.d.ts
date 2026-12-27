@@ -528,7 +528,10 @@ export interface operations {
     };
     list_audit_logs: {
         parameters: {
-            query?: never;
+            query?: {
+                entity_type?: string | null;
+                limit?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -741,7 +744,10 @@ export interface operations {
     };
     list_items: {
         parameters: {
-            query?: never;
+            query?: {
+                page?: number | null;
+                per_page?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -794,7 +800,9 @@ export interface operations {
     };
     export_items: {
         parameters: {
-            query?: never;
+            query?: {
+                format?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1038,7 +1046,10 @@ export interface operations {
     };
     list_trash_entries: {
         parameters: {
-            query?: never;
+            query?: {
+                include_restored?: boolean | null;
+                limit?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;

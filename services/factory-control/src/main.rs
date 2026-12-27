@@ -15,7 +15,7 @@ use app_http::{
     render_metrics,
 };
 use app_jobs::{JobEngine, JobRegistry, SeaOrmJobStore};
-use app_llm::build_llm_client;
+use app_llm::{LlmClient, build_llm_client};
 use app_notify::{Notification, Notifier, NotifySeverity, build_notifier};
 use app_pools::{AsyncTaskPool, DbPool, HttpClientPool, QueuePool, RedisPool};
 use app_secrets::check_openbao_health;
@@ -37,7 +37,7 @@ use studio::{
     extract_yaml_block, preview_spec_yaml, scan_timemachine, translate_incidents,
 };
 use tokio::net::TcpListener;
-use tower_http::trace::TraceLayer;
+use tokio::sync::Mutex;
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -52,7 +52,9 @@ struct StudioState {
     events: Arc<dyn EventPublisher>,
     jobs: JobEngine,
     http: HttpClientPool,
+    llm: Option<Arc<dyn LlmClient>>,
     notifier: Arc<dyn Notifier>,
+    apply_lock: Arc<Mutex<()>>,
     metrics: PrometheusHandle,
 }
 
@@ -147,26 +149,38 @@ fn to_status(name: &str, res: app_core::AppResult<()>) -> DependencyStatus {
 }
 
 async fn dependency_statuses(state: &StudioState) -> Vec<DependencyStatus> {
-    vec![
-        to_status("db", state.db.ping().await),
-        to_status("redis", state.cache.ping().await),
-        DependencyStatus {
-            name: "nats".to_string(),
-            ok: state.events.is_healthy(),
-            detail: if state.events.is_healthy() {
-                None
-            } else {
-                Some("disconnected".to_string())
-            },
-        },
-        to_status(
-            "openbao",
+    let dep_timeout = Duration::from_secs(2);
+    let (db_res, redis_res, openbao_res) = tokio::join!(
+        tokio::time::timeout(dep_timeout, state.db.ping()),
+        tokio::time::timeout(dep_timeout, state.cache.ping()),
+        tokio::time::timeout(
+            dep_timeout,
             check_openbao_health(
                 &state.http,
                 &state.config.openbao_addr,
                 state.config.is_production(),
-            )
-            .await,
+            ),
+        ),
+    );
+    let nats_ok = state.events.is_healthy();
+    vec![
+        to_status(
+            "db",
+            db_res.unwrap_or_else(|_| Err(AppError::Unavailable("db timeout".to_string()))),
+        ),
+        to_status(
+            "redis",
+            redis_res.unwrap_or_else(|_| Err(AppError::Unavailable("redis timeout".to_string()))),
+        ),
+        DependencyStatus {
+            name: "nats".to_string(),
+            ok: nats_ok,
+            detail: (!nats_ok).then(|| "disconnected".to_string()),
+        },
+        to_status(
+            "openbao",
+            openbao_res
+                .unwrap_or_else(|_| Err(AppError::Unavailable("openbao timeout".to_string()))),
         ),
     ]
 }
@@ -205,6 +219,21 @@ async fn main() -> anyhow::Result<()> {
         auth,
         revocation_cache: Some(Arc::clone(&cache)),
     };
+    let llm: Option<Arc<dyn LlmClient>> = if config
+        .llm_provider
+        .trim()
+        .eq_ignore_ascii_case("memory")
+    {
+        None
+    } else {
+        match build_llm_client(&config, http.clone()) {
+            Ok(client) => Some(client),
+            Err(err) => {
+                tracing::warn!(error = %err, "LLM client init failed at startup; using deterministic fallback");
+                None
+            }
+        }
+    };
     let state = StudioState {
         workspace_dir: PathBuf::from(&config.factory_workspace_dir),
         config: Arc::clone(&config),
@@ -214,7 +243,9 @@ async fn main() -> anyhow::Result<()> {
         events: Arc::new(publisher),
         jobs,
         http,
+        llm,
         notifier,
+        apply_lock: Arc::new(Mutex::new(())),
         metrics: _log_guard.metrics.clone(),
     };
 
@@ -239,9 +270,13 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
-        .layer(TraceLayer::new_for_http())
         .with_state(state);
-    let app = app_http::observe_router(app, service_name.clone());
+    let server_timeout = Duration::from_secs(
+        config
+            .http_server_timeout_secs
+            .max(config.llm_request_timeout_secs.saturating_add(5)),
+    );
+    let app = app_http::observe_router_with_timeout(app, service_name.clone(), server_timeout);
 
     let listener = TcpListener::bind(&config.factory_control_bind).await?;
     tracing::info!(
@@ -290,13 +325,15 @@ async fn metrics_handler(State(state): State<StudioState>) -> impl IntoResponse 
     path = "/api/v1/studio/doctor",
     responses((status = 200, description = "Plain-English workspace and dependency doctor checklist", body = StudioDoctorDto))
 )]
-async fn get_doctor(State(state): State<StudioState>) -> Json<StudioDoctorDto> {
+async fn get_doctor(State(state): State<StudioState>) -> Result<Json<StudioDoctorDto>, ApiError> {
     let deps = dependency_statuses(&state).await;
-    Json(build_studio_doctor(
-        &state.workspace_dir,
-        state.config.factory_allow_write,
-        &deps,
-    ))
+    let workspace = state.workspace_dir.clone();
+    let allow_write = state.config.factory_allow_write;
+    let doctor =
+        tokio::task::spawn_blocking(move || build_studio_doctor(&workspace, allow_write, &deps))
+            .await
+            .map_err(|e| AppError::Internal(format!("doctor task failed: {e}")))?;
+    Ok(Json(doctor))
 }
 
 #[utoipa::path(
@@ -335,8 +372,14 @@ async fn get_status(State(state): State<StudioState>) -> Json<StudioStatusDto> {
     path = "/api/v1/studio/blueprints",
     responses((status = 200, description = "Pre-built FeatureSpec blueprints", body = Vec<BlueprintDto>))
 )]
-async fn list_blueprints(State(state): State<StudioState>) -> Json<Vec<BlueprintDto>> {
-    Json(discover_blueprints(&state.workspace_dir))
+async fn list_blueprints(
+    State(state): State<StudioState>,
+) -> Result<Json<Vec<BlueprintDto>>, ApiError> {
+    let workspace = state.workspace_dir.clone();
+    let bps = tokio::task::spawn_blocking(move || discover_blueprints(&workspace))
+        .await
+        .map_err(|e| AppError::Internal(format!("list blueprints task failed: {e}")))?;
+    Ok(Json(bps))
 }
 
 #[utoipa::path(
@@ -362,52 +405,48 @@ async fn draft_spec(
     let mut warnings = Vec::new();
     let provider_cfg = state.config.llm_provider.trim().to_ascii_lowercase();
     if provider_cfg != "memory" {
-        match build_llm_client(&state.config, state.http.clone()) {
-            Ok(client) => {
-                let llm_prompt = format!(
-                    "Return ONLY valid FeatureSpec YAML (version: 1, lowercase snake_case entity, \
-                     fields with types from string/text/i64/f64/bool/uuid/date/timestamp/json, \
-                     api/ui blocks) for this personal app request:\n{prompt}"
-                );
-                match client.complete(&llm_prompt).await {
-                    Ok(resp) => {
-                        let yaml = extract_yaml_block(&resp.content);
-                        match xtask::spec::parse_spec_yaml(&yaml)
-                            .and_then(|s| xtask::spec::validate_spec(&s))
-                        {
-                            Ok(spec_warnings) => {
-                                return Ok(Json(SpecDraftResponse {
-                                    yaml,
-                                    valid: true,
-                                    provider: resp.provider,
-                                    model: resp.model,
-                                    used_fallback: false,
-                                    warnings: spec_warnings,
-                                    errors: Vec::new(),
-                                }));
-                            }
-                            Err(err) => {
-                                warnings.push(format!(
-                                    "LLM output failed spec validation ({err}); used deterministic fallback."
-                                ));
-                            }
+        if let Some(client) = state.llm.as_ref() {
+            let llm_prompt = format!(
+                "Return ONLY valid FeatureSpec YAML (version: 1, lowercase snake_case entity, \
+                 fields with types from string/text/i64/f64/bool/uuid/date/timestamp/json, \
+                 api/ui blocks) for this personal app request:\n{prompt}"
+            );
+            match client.complete(&llm_prompt).await {
+                Ok(resp) => {
+                    let yaml = extract_yaml_block(&resp.content);
+                    match xtask::spec::parse_spec_yaml(&yaml)
+                        .and_then(|s| xtask::spec::validate_spec(&s))
+                    {
+                        Ok(spec_warnings) => {
+                            return Ok(Json(SpecDraftResponse {
+                                yaml,
+                                valid: true,
+                                provider: resp.provider,
+                                model: resp.model,
+                                used_fallback: false,
+                                warnings: spec_warnings,
+                                errors: Vec::new(),
+                            }));
+                        }
+                        Err(err) => {
+                            warnings.push(format!(
+                                "LLM output failed spec validation ({err}); used deterministic fallback."
+                            ));
                         }
                     }
-                    Err(err) => {
-                        warnings.push(format!(
-                            "LLM provider '{}' unavailable ({}); used deterministic fallback.",
-                            client.provider_name(),
-                            err.public_message()
-                        ));
-                    }
+                }
+                Err(err) => {
+                    warnings.push(format!(
+                        "LLM provider '{}' unavailable ({}); used deterministic fallback.",
+                        client.provider_name(),
+                        err.public_message()
+                    ));
                 }
             }
-            Err(err) => {
-                warnings.push(format!(
-                    "LLM client config invalid ({}); used deterministic fallback.",
-                    err.public_message()
-                ));
-            }
+        } else {
+            warnings.push(
+                "LLM client was unavailable at startup; used deterministic fallback.".to_string(),
+            );
         }
     } else {
         warnings.push(
@@ -454,8 +493,12 @@ async fn draft_spec(
 async fn preview_spec(
     State(state): State<StudioState>,
     Json(req): Json<SpecPreviewRequest>,
-) -> Json<SpecPreviewResponse> {
-    Json(preview_spec_yaml(&state.workspace_dir, &req))
+) -> Result<Json<SpecPreviewResponse>, ApiError> {
+    let workspace = state.workspace_dir.clone();
+    let res = tokio::task::spawn_blocking(move || preview_spec_yaml(&workspace, &req))
+        .await
+        .map_err(|e| AppError::Internal(format!("preview spec task failed: {e}")))?;
+    Ok(Json(res))
 }
 
 #[utoipa::path(
@@ -472,7 +515,12 @@ async fn apply_spec(
     State(state): State<StudioState>,
     Json(req): Json<SpecApplyRequest>,
 ) -> Result<Json<SpecApplyResponse>, ApiError> {
-    let res = apply_spec_yaml(&state.workspace_dir, state.config.factory_allow_write, &req)?;
+    let _guard = state.apply_lock.lock().await;
+    let workspace = state.workspace_dir.clone();
+    let allow_write = state.config.factory_allow_write;
+    let res = tokio::task::spawn_blocking(move || apply_spec_yaml(&workspace, allow_write, &req))
+        .await
+        .map_err(|e| AppError::Internal(format!("apply spec task failed: {e}")))??;
     Ok(Json(res))
 }
 
@@ -481,8 +529,14 @@ async fn apply_spec(
     path = "/api/v1/studio/timemachine",
     responses((status = 200, description = "Snapshots, backups, and worktree transactions", body = TimeMachineDto))
 )]
-async fn get_timemachine(State(state): State<StudioState>) -> Json<TimeMachineDto> {
-    Json(scan_timemachine(&state.workspace_dir))
+async fn get_timemachine(
+    State(state): State<StudioState>,
+) -> Result<Json<TimeMachineDto>, ApiError> {
+    let workspace = state.workspace_dir.clone();
+    let tm = tokio::task::spawn_blocking(move || scan_timemachine(&workspace))
+        .await
+        .map_err(|e| AppError::Internal(format!("timemachine task failed: {e}")))?;
+    Ok(Json(tm))
 }
 
 #[utoipa::path(
@@ -491,8 +545,19 @@ async fn get_timemachine(State(state): State<StudioState>) -> Json<TimeMachineDt
     responses((status = 200, description = "Plain-English health and job incident report", body = IncidentsResponse))
 )]
 async fn get_incidents(State(state): State<StudioState>) -> Json<IncidentsResponse> {
-    let deps = dependency_statuses(&state).await;
-    let jobs = state.jobs.list(200).await.unwrap_or_default();
+    let mut deps = dependency_statuses(&state).await;
+    let jobs = match state.jobs.list(200).await {
+        Ok(list) => list,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load jobs for incident report");
+            deps.push(DependencyStatus {
+                name: "jobs".to_string(),
+                ok: false,
+                detail: Some(err.public_message()),
+            });
+            Vec::new()
+        }
+    };
     Json(translate_incidents(&deps, &jobs))
 }
 
@@ -568,7 +633,10 @@ async fn run_self_heal(
             )
         }
         "test_llm" => {
-            let client = build_llm_client(&state.config, state.http.clone())?;
+            let client = match state.llm.as_ref() {
+                Some(c) => Arc::clone(c),
+                None => build_llm_client(&state.config, state.http.clone())?,
+            };
             if client.provider_name() == "memory" || client.provider_name() == "ollama" {
                 match client.complete("Reply with OK").await {
                     Ok(resp) => format!(

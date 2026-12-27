@@ -56,6 +56,7 @@ services:
       # DEMO_BEGIN
       scaffold-demo:
         condition: service_healthy
+        required: false
       # DEMO_END
       ui:
         condition: service_healthy
@@ -339,6 +340,7 @@ services:
   # DEMO_BEGIN
   # THROWAWAY End-to-End Microservice ("Scaffold Demo") — remove via ./scripts/remove-demo.sh
   scaffold-demo:
+    profiles: ["demo"]
     image: ${PROJECT_NAME:-rust-app-scaffold}/${SCAFFOLD_DEMO_NAME:-scaffold-demo}:local
     container_name: ${PROJECT_NAME:-rust-app-scaffold}-${SCAFFOLD_DEMO_NAME:-scaffold-demo}
     build:

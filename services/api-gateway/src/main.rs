@@ -30,7 +30,7 @@ use app_storage::{BlobStore, LocalFsBlobStore};
 use app_webhooks::verify_webhook_signature;
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
     middleware,
     response::IntoResponse,
@@ -40,9 +40,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use utoipa::{OpenApi, ToSchema};
+use utoipa::{IntoParams, OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
@@ -86,7 +87,7 @@ struct ItemDto {
     updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
 struct ListQuery {
     page: Option<u64>,
     per_page: Option<u64>,
@@ -273,7 +274,7 @@ struct AlertWebhookAckDto {
     status: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
 struct AuditQuery {
     entity_type: Option<String>,
     limit: Option<u64>,
@@ -304,7 +305,7 @@ impl From<AuditEntry> for AuditEntryDto {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
 struct TrashQuery {
     include_restored: Option<bool>,
     limit: Option<u64>,
@@ -344,7 +345,7 @@ struct RestoreTrashResponse {
     restored_entity_id: Option<Uuid>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
 struct ExportQuery {
     format: Option<String>,
 }
@@ -532,9 +533,12 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = TcpListener::bind(&config.api_gateway_bind).await?;
     tracing::info!(bind = %config.api_gateway_bind, "api-gateway listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(app_http::shutdown_signal(service_name.clone()))
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(app_http::shutdown_signal(service_name.clone()))
+    .await?;
     Ok(())
 }
 
@@ -599,15 +603,24 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
-fn client_ip_key(headers: &HeaderMap) -> &str {
-    // Use the rightmost proxy-appended entry so clients cannot spoof leftmost X-Forwarded-For values.
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.split(',').next_back())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("local")
+fn client_ip_key(
+    headers: &HeaderMap,
+    peer: Option<&SocketAddr>,
+    trust_proxy_headers: bool,
+) -> String {
+    if trust_proxy_headers {
+        // Use the rightmost proxy-appended entry so clients cannot spoof leftmost X-Forwarded-For values.
+        if let Some(ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| raw.split(',').next_back())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ip.to_string();
+        }
+    }
+    peer.map_or_else(|| "local".to_string(), |addr| addr.ip().to_string())
 }
 
 #[utoipa::path(
@@ -622,10 +635,16 @@ fn client_ip_key(headers: &HeaderMap) -> &str {
 )]
 async fn login(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     req_headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let limit_key = format!("{}:{}", client_ip_key(&req_headers), req.username);
+    let ip_key = client_ip_key(
+        &req_headers,
+        peer.as_ref().map(|Extension(ConnectInfo(addr))| addr),
+        state.config.trust_proxy_headers,
+    );
+    let limit_key = format!("{ip_key}:{}", req.username);
     state.login_limiter.check(&limit_key).await?;
     let (token, principal) = state.auth.login_async(&req.username, &req.password).await?;
     let secure = if state.config.session_cookie_secure() {
@@ -736,6 +755,7 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
 #[utoipa::path(
     get,
     path = "/api/v1/items",
+    params(ListQuery),
     responses((status = 200, description = "Paginated items", body = ItemPageDto))
 )]
 async fn list_items(
@@ -1228,6 +1248,7 @@ async fn receive_alertmanager_webhook(
 #[utoipa::path(
     get,
     path = "/api/v1/items/export",
+    params(ExportQuery),
     responses(
         (status = 200, description = "Exported items in csv, json, or ndjson format", content_type = "text/plain"),
         (status = 400, description = "Unsupported format", body = ErrorBody)
@@ -1237,26 +1258,14 @@ async fn export_items(
     State(state): State<AppState>,
     Query(q): Query<ExportQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
+    const MAX_EXPORT_ROWS: u64 = 10_000;
     let raw_fmt = q.format.as_deref().unwrap_or("json");
     let fmt = TabularFormat::parse(raw_fmt)?;
-    let mut all_dtos: Vec<ItemDto> = Vec::new();
-    for page_num in 1..=100_u64 {
-        let page = state
-            .async_pool
-            .run_bounded(state.items.list(PageRequest {
-                page: page_num,
-                per_page: 100,
-            }))
-            .await??;
-        let total = page.total;
-        if page.items.is_empty() {
-            break;
-        }
-        all_dtos.extend(page.items.into_iter().map(ItemDto::from));
-        if (all_dtos.len() as u64) >= total {
-            break;
-        }
-    }
+    let (rows, truncated) = state
+        .async_pool
+        .run_bounded(state.items.list_for_export(MAX_EXPORT_ROWS))
+        .await??;
+    let all_dtos: Vec<ItemDto> = rows.into_iter().map(ItemDto::from).collect();
     let exported_count = all_dtos.len();
     let body = export_records(fmt, &all_dtos)?;
     let ext = match fmt {
@@ -1271,6 +1280,12 @@ async fn export_items(
     if let Ok(val) = HeaderValue::from_str(&exported_count.to_string()) {
         headers.insert("x-exported-rows", val);
     }
+    if truncated {
+        headers.insert("x-export-truncated", HeaderValue::from_static("true"));
+        if let Ok(val) = HeaderValue::from_str(&MAX_EXPORT_ROWS.to_string()) {
+            headers.insert("x-export-limit", val);
+        }
+    }
     if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"items.{ext}\"")) {
         headers.insert(axum::http::header::CONTENT_DISPOSITION, val);
     }
@@ -1280,6 +1295,7 @@ async fn export_items(
 #[utoipa::path(
     get,
     path = "/api/v1/audit",
+    params(AuditQuery),
     responses((status = 200, description = "Immutable audit log entries", body = Vec<AuditEntryDto>))
 )]
 async fn list_audit_logs(
@@ -1296,6 +1312,7 @@ async fn list_audit_logs(
 #[utoipa::path(
     get,
     path = "/api/v1/trash",
+    params(TrashQuery),
     responses((status = 200, description = "Soft-deleted records in trash bin", body = Vec<TrashRecordDto>))
 )]
 async fn list_trash_entries(

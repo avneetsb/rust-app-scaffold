@@ -14,6 +14,8 @@ x-prod-logging: &prod-logging
 volumes:
   caddy_data:
   caddy_config:
+  caddy_public_data:
+  caddy_public_config:
   tailscale_state:
 
 services:
@@ -211,6 +213,8 @@ services:
 
   grafana:
     restart: always
+    environment:
+      GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:-%(protocol)s://%(domain)s/grafana/}"
     deploy:
       resources:
         limits:
@@ -274,10 +278,10 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
     volumes:
       - ./infra/ingress/Caddyfile.prod:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - caddy_public_data:/data
+      - caddy_public_config:/config
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/healthz"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 3s
       retries: 5

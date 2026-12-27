@@ -2,7 +2,7 @@ groups:
   - name: platform_provisional_alerts
     rules:
       - alert: ServiceDown
-        expr: up == 0
+        expr: up{tier!="studio"} == 0
         for: 30s
         labels:
           severity: critical

@@ -1193,6 +1193,16 @@ impl JobStore for SeaOrmJobStore {
             .await
             .map_err(|e| AppError::Database(format!("fail job run failed: {e}")))?;
 
+        let next_attempts = if !live_cancelled
+            && effective_retry.is_some()
+            && !matches!(job.schedule, JobSchedule::Once)
+            && job.attempts + 1 >= job.max_attempts
+        {
+            0
+        } else {
+            job.attempts + 1
+        };
+
         let job_stmt = Statement::from_sql_and_values(
             backend,
             r#"
@@ -1202,7 +1212,7 @@ impl JobStore for SeaOrmJobStore {
             "#,
             [
                 next_status.into(),
-                (job.attempts + 1).into(),
+                next_attempts.into(),
                 error.to_string().into(),
                 effective_retry.into(),
                 now.into(),
@@ -1270,13 +1280,19 @@ impl JobStore for SeaOrmJobStore {
             UPDATE background_jobs
             SET status = CASE
                     WHEN cancel_requested = TRUE THEN 'cancelled'
+                    WHEN schedule_type <> 'once' THEN 'pending'
                     WHEN attempts + 1 < max_attempts THEN 'pending'
                     ELSE 'failed'
                 END,
-                attempts = attempts + 1,
+                attempts = CASE
+                    WHEN cancel_requested = TRUE THEN attempts + 1
+                    WHEN schedule_type <> 'once' AND attempts + 1 >= max_attempts THEN 0
+                    ELSE attempts + 1
+                END,
                 last_error = 'recovered stale running job after worker restart',
                 next_run_at = CASE
                     WHEN cancel_requested = TRUE THEN NULL
+                    WHEN schedule_type <> 'once' THEN NOW()
                     WHEN attempts + 1 < max_attempts THEN NOW()
                     ELSE NULL
                 END,
@@ -1467,7 +1483,15 @@ impl JobStore for InMemoryJobStore {
         let mut live_cancelled = false;
         if let Some(j) = self.jobs.write().await.get_mut(&job.id) {
             live_cancelled = j.cancel_requested;
-            j.attempts += 1;
+            let reset_for_next_cadence = !live_cancelled
+                && retry_at.is_some()
+                && !matches!(j.schedule, JobSchedule::Once)
+                && j.attempts + 1 >= j.max_attempts;
+            j.attempts = if reset_for_next_cadence {
+                0
+            } else {
+                j.attempts + 1
+            };
             j.last_error = Some(error.to_string());
             j.status = if live_cancelled {
                 JobStatus::Cancelled
@@ -1520,6 +1544,12 @@ impl JobStore for InMemoryJobStore {
                 if job.cancel_requested {
                     job.status = JobStatus::Cancelled;
                     job.next_run_at = None;
+                } else if !matches!(job.schedule, JobSchedule::Once) {
+                    if job.attempts >= job.max_attempts {
+                        job.attempts = 0;
+                    }
+                    job.status = JobStatus::Pending;
+                    job.next_run_at = Some(now);
                 } else if job.attempts < job.max_attempts {
                     job.status = JobStatus::Pending;
                     job.next_run_at = Some(now);
@@ -1732,5 +1762,60 @@ mod tests {
         let final_job = engine.get(job.id).await.ok().flatten().expect("exists");
         assert_eq!(final_job.status, JobStatus::Cancelled);
         assert!(final_job.next_run_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn recurring_job_resets_attempts_on_cadence_reschedule_and_stale_recovery() {
+        let store = Arc::new(InMemoryJobStore::default());
+        let mut registry = JobRegistry::new();
+        registry.register(Arc::new(DummyHandler));
+        let engine = JobEngine::new(store.clone(), Arc::new(registry), AsyncTaskPool::new(2));
+
+        let job = engine
+            .enqueue(JobSpec {
+                name: "recurring-resilient".into(),
+                kind: "demo.echo".into(),
+                schedule: JobSchedule::Interval { seconds: 300 },
+                payload: serde_json::json!({}),
+                max_attempts: 2,
+            })
+            .await
+            .expect("enqueue");
+
+        // Exhausting retries on a recurring job resets attempts to 0 for next cadence.
+        {
+            let mut guard = store.jobs.write().await;
+            let j = guard.get_mut(&job.id).expect("job exists");
+            j.attempts = 1;
+        }
+        let current = store.get(job.id).await.expect("get").expect("exists");
+        let run_id = store.start_run(job.id, 2).await.expect("start_run");
+        let next_cadence = Utc::now() + ChronoDuration::seconds(300);
+        store
+            .mark_failed(&current, run_id, "transient failure", Some(next_cadence))
+            .await
+            .expect("mark_failed");
+        let after_fail = store.get(job.id).await.expect("get").expect("exists");
+        assert_eq!(after_fail.status, JobStatus::Pending);
+        assert_eq!(after_fail.attempts, 0);
+        assert!(after_fail.next_run_at.is_some());
+
+        // Stale recovery never permanently kills a recurring job even at max_attempts.
+        {
+            let mut guard = store.jobs.write().await;
+            let j = guard.get_mut(&job.id).expect("job exists");
+            j.status = JobStatus::Running;
+            j.attempts = 2;
+            j.updated_at = Utc::now() - ChronoDuration::seconds(600);
+        }
+        let recovered = store
+            .recover_stale_running(Utc::now() - ChronoDuration::seconds(60))
+            .await
+            .expect("recover_stale_running");
+        assert_eq!(recovered, 1);
+        let after_recover = store.get(job.id).await.expect("get").expect("exists");
+        assert_eq!(after_recover.status, JobStatus::Pending);
+        assert_eq!(after_recover.attempts, 0);
+        assert!(after_recover.next_run_at.is_some());
     }
 }
