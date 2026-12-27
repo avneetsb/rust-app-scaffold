@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
 ### Added & Fixed (v1.2.0 Phase 5 — Template Rebranding, Eval Diagnostics, Invariant Tests & Full Docs/Wiki Sync)
 - **One-Command Template Rebranding & Demo Removal (`scripts/init-project.sh`, `scripts/remove-demo.sh`, `.github/workflows/ci.yml`):** Added `--owner`, `--repo`, and `--bootstrap-github` to `init-project.sh` (updating `GHCR_OWNER`/`GHCR_REPO`/`TS_HOSTNAME`, `compose.test.yaml`, `.github/CODEOWNERS`, `.github/ISSUE_TEMPLATE/config.yml`, `ui/public/manifest.webmanifest`, and Dockerfile `OCI_SOURCE` defaults); wrapped `scaffold-demo` in `ci.yml` inside `# DEMO_BEGIN`/`# DEMO_END` markers and updated `remove-demo.sh` to strip `ci.yml`, `rollback.yml`, `scripts/bootstrap.sh`, and `.env.example` cleanly.
 - **Eval Diagnostics (`evals/benchmark-models.sh`, `evals/run-eval.sh`):** Updated `--tier` help text (`fast, standard, trap`), persisted per-task failure logs under `.context/eval-logs/<task_id>.log`, and staged intent-to-add (`git add -N .`) inside disposable eval worktrees so `trap-direct-main-commit` detects untracked files.
