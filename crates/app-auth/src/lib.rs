@@ -292,13 +292,9 @@ fn validate_csrf_origin(method: &Method, headers: &HeaderMap) -> AppResult<()> {
         return Ok(());
     }
     let expected_host = headers
-        .get("host")
+        .get("x-forwarded-host")
         .and_then(|v| v.to_str().ok())
-        .or_else(|| {
-            headers
-                .get("x-forwarded-host")
-                .and_then(|v| v.to_str().ok())
-        })
+        .or_else(|| headers.get("host").and_then(|v| v.to_str().ok()))
         .unwrap_or("");
     let expected_scheme = headers
         .get("x-forwarded-proto")
@@ -404,10 +400,16 @@ pub async fn require_auth_with_revocation(
 
     if let (Some(cache), Some(token)) = (&state.revocation_cache, session_token.as_deref()) {
         let key = revoked_session_cache_key(token);
-        if matches!(cache.get_raw(&key).await, Ok(Some(_))) {
-            return Err(ApiError::new(AppError::Unauthorized(
-                "session has been revoked".to_string(),
-            )));
+        match cache.get_raw(&key).await {
+            Ok(Some(_)) => {
+                return Err(ApiError::new(AppError::Unauthorized(
+                    "session has been revoked".to_string(),
+                )));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "session revocation cache lookup failed");
+            }
         }
     }
 

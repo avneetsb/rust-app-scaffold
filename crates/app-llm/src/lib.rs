@@ -9,11 +9,16 @@ use app_core::{AppError, AppResult, SecretString};
 use app_pools::HttpClientPool;
 use app_resilience::{CircuitBreaker, RateLimiter};
 use async_trait::async_trait;
+use futures::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
+
+/// Boxed asynchronous stream of text chunks returned by [`LlmClient::chat_stream`].
+pub type LlmTextStream = Pin<Box<dyn Stream<Item = AppResult<String>> + Send>>;
 
 /// Role of a message in a chat completion request.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -25,6 +30,32 @@ pub enum ChatRole {
     User,
     /// Assistant response message.
     Assistant,
+    /// Tool execution output message.
+    Tool,
+}
+
+/// Declarative tool definition passed to tool-calling-capable LLM providers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LlmToolDef {
+    /// Tool function name.
+    pub name: String,
+    /// Human-readable description guiding model invocation.
+    pub description: String,
+    /// JSON Schema describing the tool's input parameters.
+    pub parameters: Value,
+}
+
+/// Structured tool invocation returned by an LLM provider.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LlmToolCall {
+    /// Provider call identifier (empty if omitted).
+    #[serde(default)]
+    pub id: String,
+    /// Invoked tool function name.
+    pub name: String,
+    /// Raw JSON string arguments.
+    #[serde(default)]
+    pub arguments: String,
 }
 
 /// A single chat turn sent to an LLM provider.
@@ -87,6 +118,15 @@ pub struct LlmRequest {
     pub temperature: Option<f32>,
     /// Optional maximum generated tokens.
     pub max_tokens: Option<u32>,
+    /// Optional declarative tools for function/tool calling.
+    #[serde(default)]
+    pub tools: Vec<LlmToolDef>,
+    /// Optional tool selection directive (e.g. `"auto"`, `"none"`).
+    #[serde(default)]
+    pub tool_choice: Option<String>,
+    /// Optional structured-output JSON Schema `response_format` payload.
+    #[serde(default)]
+    pub response_format: Option<Value>,
 }
 
 impl LlmRequest {
@@ -98,6 +138,9 @@ impl LlmRequest {
             model: None,
             temperature: None,
             max_tokens: None,
+            tools: Vec::new(),
+            tool_choice: None,
+            response_format: None,
         }
     }
 
@@ -109,6 +152,9 @@ impl LlmRequest {
             model: None,
             temperature: None,
             max_tokens: None,
+            tools: Vec::new(),
+            tool_choice: None,
+            response_format: None,
         }
     }
 }
@@ -124,6 +170,9 @@ pub struct LlmResponse {
     pub provider: String,
     /// Reported token usage.
     pub usage: TokenUsage,
+    /// Optional tool calls requested by the model.
+    #[serde(default)]
+    pub tool_calls: Vec<LlmToolCall>,
 }
 
 /// Hexagonal port for text and chat generation across local and cloud LLM providers.
@@ -141,6 +190,14 @@ pub trait LlmClient: Send + Sync {
     /// Execute a single-turn text completion request.
     async fn complete(&self, prompt: &str) -> AppResult<LlmResponse> {
         self.chat(LlmRequest::prompt(prompt)).await
+    }
+
+    /// Stream text chunks for `req` (default implementation emits the full response as one chunk).
+    async fn chat_stream(&self, req: LlmRequest) -> AppResult<LlmTextStream> {
+        let resp = self.chat(req).await?;
+        Ok(Box::pin(futures::stream::once(
+            async move { Ok(resp.content) },
+        )))
     }
 }
 
@@ -201,6 +258,7 @@ pub fn parse_ollama_response(val: &Value, fallback_model: &str) -> AppResult<Llm
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),
         },
+        tool_calls: Vec::new(),
     })
 }
 
@@ -218,22 +276,74 @@ pub fn build_openai_payload(req: &LlmRequest, default_model: &str) -> Value {
     if let Some(max_tokens) = req.max_tokens {
         body["max_tokens"] = json!(max_tokens);
     }
+    if !req.tools.is_empty() {
+        let tools_json: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(tools_json);
+    }
+    if let Some(choice) = &req.tool_choice {
+        body["tool_choice"] = json!(choice);
+    }
+    if let Some(fmt) = &req.response_format {
+        body["response_format"] = fmt.clone();
+    }
     body
 }
 
 /// Parse an OpenAI-compatible `/chat/completions` JSON response into [`LlmResponse`].
 pub fn parse_openai_response(val: &Value, fallback_model: &str) -> AppResult<LlmResponse> {
-    let content = val
+    let msg = val
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
+        .ok_or_else(|| {
+            AppError::Upstream("openai response missing choices[0].message".to_string())
+        })?;
+    let tool_calls: Vec<LlmToolCall> = msg
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|tc| {
+                    let func = tc.get("function")?;
+                    Some(LlmToolCall {
+                        id: tc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        name: func.get("name").and_then(Value::as_str)?.to_string(),
+                        arguments: func
+                            .get("arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let content = msg
+        .get("content")
         .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .or_else(|| (!tool_calls.is_empty()).then(String::new))
         .ok_or_else(|| {
             AppError::Upstream("openai response missing choices[0].message.content".to_string())
-        })?
-        .to_string();
+        })?;
     let model = val
         .get("model")
         .and_then(Value::as_str)
@@ -256,6 +366,7 @@ pub fn parse_openai_response(val: &Value, fallback_model: &str) -> AppResult<Llm
             completion_tokens,
             total_tokens,
         },
+        tool_calls,
     })
 }
 
@@ -286,21 +397,25 @@ pub fn build_anthropic_payload(req: &LlmRequest, default_model: &str) -> Value {
     body
 }
 
-/// Parse an Anthropic `/v1/messages` JSON response into [`LlmResponse`], skipping non-text blocks
-/// such as extended-thinking blocks.
+/// Parse an Anthropic `/v1/messages` JSON response into [`LlmResponse`], joining all text blocks
+/// and skipping non-text blocks such as extended-thinking blocks.
 pub fn parse_anthropic_response(val: &Value, fallback_model: &str) -> AppResult<LlmResponse> {
-    let content = val
+    let parts: Vec<&str> = val
         .get("content")
         .and_then(Value::as_array)
-        .and_then(|arr| {
+        .map(|arr| {
             arr.iter()
                 .filter(|c| c.get("type").and_then(Value::as_str).unwrap_or("text") == "text")
-                .find_map(|c| c.get("text").and_then(Value::as_str))
+                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                .collect()
         })
-        .ok_or_else(|| {
-            AppError::Upstream("anthropic response missing text content block".to_string())
-        })?
-        .to_string();
+        .unwrap_or_default();
+    if parts.is_empty() {
+        return Err(AppError::Upstream(
+            "anthropic response missing text content block".to_string(),
+        ));
+    }
+    let content = parts.join("\n");
     let model = val
         .get("model")
         .and_then(Value::as_str)
@@ -318,6 +433,7 @@ pub fn parse_anthropic_response(val: &Value, fallback_model: &str) -> AppResult<
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),
         },
+        tool_calls: Vec::new(),
     })
 }
 
@@ -621,9 +737,7 @@ impl LlmClient for ResilientLlmClient {
                 metrics::counter!("llm_requests_total", "provider" => provider.clone(), "result" => "error").increment(1);
                 metrics::histogram!("llm_request_duration_seconds", "provider" => provider.clone())
                     .record(elapsed);
-                let msg = err.to_string();
-                let is_client_err =
-                    matches!(err, AppError::Validation(_)) || msg.contains("returned HTTP 4");
+                let is_client_err = is_non_tripping_llm_error(&err);
                 if !is_client_err {
                     self.breaker.record_failure().await;
                     tracing::warn!(
@@ -636,6 +750,17 @@ impl LlmClient for ResilientLlmClient {
             }
         }
     }
+}
+
+fn is_non_tripping_llm_error(err: &AppError) -> bool {
+    if matches!(err, AppError::Validation(_)) {
+        return true;
+    }
+    let msg = err.to_string();
+    // 408 Request Timeout and 429 Too Many Requests MUST trip the circuit breaker.
+    ["HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 422"]
+        .iter()
+        .any(|code| msg.contains(code))
 }
 
 /// Deterministic in-memory fake implementing [`LlmClient`] for offline tests and dev.
@@ -697,6 +822,7 @@ impl LlmClient for InMemoryLlmClient {
                 completion_tokens: 2,
                 total_tokens: 6,
             },
+            tool_calls: Vec::new(),
         })
     }
 }
@@ -849,6 +975,13 @@ mod tests {
             model: None,
             temperature: Some(0.2),
             max_tokens: Some(64),
+            tools: vec![LlmToolDef {
+                name: "lookup".to_string(),
+                description: "lookup item".to_string(),
+                parameters: json!({ "type": "object" }),
+            }],
+            tool_choice: Some("auto".to_string()),
+            response_format: Some(json!({ "type": "json_object" })),
         };
         let ollama_body = build_ollama_payload(&req, "qwen3:30b-a3b");
         assert_eq!(ollama_body["stream"], json!(false));
@@ -894,5 +1027,47 @@ mod tests {
         .expect("anthropic parse");
         assert_eq!(anthropic_resp.content, "greetings");
         assert_eq!(anthropic_resp.usage.total_tokens, 12);
+
+        let multi_block = parse_anthropic_response(
+            &json!({
+                "model": "claude-haiku-4-5",
+                "content": [
+                    { "type": "thinking", "thinking": "hmm" },
+                    { "type": "text", "text": "part one" },
+                    { "type": "text", "text": "part two" }
+                ],
+                "usage": { "input_tokens": 1, "output_tokens": 2 }
+            }),
+            "fallback",
+        )
+        .expect("multi-block parse");
+        assert_eq!(multi_block.content, "part one\npart two");
+        assert_eq!(openai_body["tool_choice"], json!("auto"));
+        assert_eq!(openai_body["response_format"]["type"], json!("json_object"));
+        assert_eq!(openai_body["tools"][0]["function"]["name"], json!("lookup"));
+        assert!(!is_non_tripping_llm_error(&AppError::Upstream(
+            "returned HTTP 429 Too Many Requests".to_string()
+        )));
+        assert!(!is_non_tripping_llm_error(&AppError::Upstream(
+            "returned HTTP 408 Request Timeout".to_string()
+        )));
+        assert!(is_non_tripping_llm_error(&AppError::Upstream(
+            "returned HTTP 400 Bad Request".to_string()
+        )));
+    }
+
+    #[tokio::test]
+    async fn chat_stream_default_yields_full_content() {
+        use futures::StreamExt;
+        let client = InMemoryLlmClient::new("m", "streamed-reply");
+        let mut stream = client
+            .chat_stream(LlmRequest::prompt("go"))
+            .await
+            .expect("stream ok");
+        let mut chunks = Vec::new();
+        while let Some(item) = stream.next().await {
+            chunks.push(item.expect("chunk ok"));
+        }
+        assert_eq!(chunks, vec!["streamed-reply".to_string()]);
     }
 }

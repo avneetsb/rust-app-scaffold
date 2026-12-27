@@ -240,7 +240,12 @@ impl ItemRepository {
             .begin()
             .await
             .map_err(|e| AppError::Database(format!("begin update item tx failed: {e}")))?;
-        let Some(existing) = Self::find_by_id_with_conn(&tx, id).await? else {
+        let Some(existing) = item::Entity::find_by_id(id)
+            .lock_exclusive()
+            .one(&tx)
+            .await
+            .map_err(|e| AppError::Database(format!("lock item for update failed: {e}")))?
+        else {
             return Ok(None);
         };
         let mut active: item::ActiveModel = existing.into();

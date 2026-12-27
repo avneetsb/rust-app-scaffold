@@ -94,10 +94,42 @@ pub enum BreakerState {
 struct BreakerInner {
     failures: u32,
     opened_at: Option<Instant>,
-    half_open_probe_in_flight: bool,
+    half_open_probe_started_at: Option<Instant>,
 }
 
-/// Simple thread-safe circuit breaker with single-probe Half-Open gating.
+/// RAII guard for a Half-Open probe call; clears the in-flight flag on drop if the caller
+/// is cancelled or panics before calling `record_success`/`record_failure`.
+pub struct CircuitProbeGuard {
+    inner: Arc<Mutex<BreakerInner>>,
+    disarmed: bool,
+}
+
+impl CircuitProbeGuard {
+    /// Prevent Drop from clearing the probe flag (call after recording success/failure).
+    pub fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for CircuitProbeGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        if let Ok(mut guard) = self.inner.try_lock() {
+            guard.half_open_probe_started_at = None;
+        } else {
+            let inner = Arc::clone(&self.inner);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    inner.lock().await.half_open_probe_started_at = None;
+                });
+            }
+        }
+    }
+}
+
+/// Simple thread-safe circuit breaker with single-probe Half-Open gating and timeout self-healing.
 #[derive(Clone)]
 pub struct CircuitBreaker {
     threshold: u32,
@@ -115,7 +147,7 @@ impl CircuitBreaker {
             inner: Arc::new(Mutex::new(BreakerInner {
                 failures: 0,
                 opened_at: None,
-                half_open_probe_in_flight: false,
+                half_open_probe_started_at: None,
             })),
         }
     }
@@ -137,18 +169,51 @@ impl CircuitBreaker {
     }
 
     /// Verify whether a call is currently allowed (permits only one probe while Half-Open).
+    /// Automatically expires abandoned probes after `cooldown` so cancelled futures never deadlock.
     pub async fn allow(&self) -> AppResult<()> {
         let mut guard = self.inner.lock().await;
         match guard.opened_at {
             None => Ok(()),
             Some(ts) if ts.elapsed() >= self.cooldown => {
-                if guard.half_open_probe_in_flight {
+                if guard
+                    .half_open_probe_started_at
+                    .is_some_and(|started| started.elapsed() < self.cooldown)
+                {
                     Err(AppError::Unavailable(
                         "circuit breaker half-open probe in flight".to_string(),
                     ))
                 } else {
-                    guard.half_open_probe_in_flight = true;
+                    guard.half_open_probe_started_at = Some(Instant::now());
                     Ok(())
+                }
+            }
+            Some(_) => Err(AppError::Unavailable("circuit breaker open".to_string())),
+        }
+    }
+
+    /// Verify whether a call is allowed and return an RAII [`CircuitProbeGuard`] that clears
+    /// the Half-Open probe flag if the caller exits early without recording success or failure.
+    pub async fn allow_guard(&self) -> AppResult<CircuitProbeGuard> {
+        let mut guard = self.inner.lock().await;
+        match guard.opened_at {
+            None => Ok(CircuitProbeGuard {
+                inner: Arc::clone(&self.inner),
+                disarmed: true,
+            }),
+            Some(ts) if ts.elapsed() >= self.cooldown => {
+                if guard
+                    .half_open_probe_started_at
+                    .is_some_and(|started| started.elapsed() < self.cooldown)
+                {
+                    Err(AppError::Unavailable(
+                        "circuit breaker half-open probe in flight".to_string(),
+                    ))
+                } else {
+                    guard.half_open_probe_started_at = Some(Instant::now());
+                    Ok(CircuitProbeGuard {
+                        inner: Arc::clone(&self.inner),
+                        disarmed: false,
+                    })
                 }
             }
             Some(_) => Err(AppError::Unavailable("circuit breaker open".to_string())),
@@ -160,18 +225,63 @@ impl CircuitBreaker {
         let mut guard = self.inner.lock().await;
         guard.failures = 0;
         guard.opened_at = None;
-        guard.half_open_probe_in_flight = false;
+        guard.half_open_probe_started_at = None;
     }
 
     /// Record a failure, tripping the breaker once `threshold` is reached.
     pub async fn record_failure(&self) {
         let mut guard = self.inner.lock().await;
         guard.failures = guard.failures.saturating_add(1);
-        guard.half_open_probe_in_flight = false;
+        guard.half_open_probe_started_at = None;
         if guard.failures >= self.threshold {
             guard.opened_at = Some(Instant::now());
         }
     }
+}
+
+/// Sentinel stored during Phase 1 of two-phase idempotency claims.
+pub const IDEMPOTENCY_IN_PROGRESS: &str = "__in_progress__";
+
+/// Outcome of claiming an `Idempotency-Key` before executing side effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdempotencyClaim {
+    /// Caller owns the key and must call [`complete_idempotency`] after finishing.
+    Claimed,
+    /// Another request already holds the in-flight claim.
+    InProgress,
+    /// Request already completed; replay this stored JSON body.
+    Completed(String),
+}
+
+/// Phase 1 of two-phase idempotency: atomically claim `key` before performing side effects.
+pub async fn claim_idempotency(
+    cache: &dyn CacheStore,
+    key: &str,
+    ttl_secs: u64,
+) -> AppResult<IdempotencyClaim> {
+    let namespaced = format!("idemp:{key}");
+    if cache
+        .set_nx(&namespaced, IDEMPOTENCY_IN_PROGRESS, ttl_secs)
+        .await?
+    {
+        return Ok(IdempotencyClaim::Claimed);
+    }
+    match cache.get_raw(&namespaced).await? {
+        Some(raw) if raw == IDEMPOTENCY_IN_PROGRESS => Ok(IdempotencyClaim::InProgress),
+        Some(raw) => Ok(IdempotencyClaim::Completed(raw)),
+        None => Ok(IdempotencyClaim::InProgress),
+    }
+}
+
+/// Phase 2 of two-phase idempotency: store the final response JSON for future replays.
+pub async fn complete_idempotency(
+    cache: &dyn CacheStore,
+    key: &str,
+    response_json: &str,
+    ttl_secs: u64,
+) -> AppResult<()> {
+    let namespaced = format!("idemp:{key}");
+    cache.set_raw(&namespaced, response_json, ttl_secs).await
 }
 
 /// Atomically claim or replay an `Idempotency-Key` via `SET NX EX` on any [`CacheStore`].
@@ -223,6 +333,47 @@ mod tests {
         assert_eq!(cb.state().await, BreakerState::HalfOpen);
         cb.record_success().await;
         assert_eq!(cb.state().await, BreakerState::Closed);
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_half_open_probe_recovers_on_guard_drop_and_timeout() {
+        let cb = CircuitBreaker::new(1, Duration::from_millis(30));
+        cb.record_failure().await;
+        tokio::time::sleep(Duration::from_millis(35)).await;
+
+        // Guard drop releases Half-Open immediately so cancelled probes never deadlock.
+        {
+            let _guard = cb.allow_guard().await.expect("first probe allowed");
+            assert!(cb.allow().await.is_err());
+        }
+        assert!(cb.allow().await.is_ok());
+
+        // Even without a guard, an abandoned probe expires after cooldown.
+        assert!(cb.allow().await.is_err());
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        assert!(cb.allow().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn two_phase_idempotency_transitions_cleanly() {
+        let cache = InMemoryCache::default();
+        assert_eq!(
+            claim_idempotency(&cache, "k2", 60).await.expect("claim"),
+            IdempotencyClaim::Claimed
+        );
+        assert_eq!(
+            claim_idempotency(&cache, "k2", 60)
+                .await
+                .expect("in-progress"),
+            IdempotencyClaim::InProgress
+        );
+        complete_idempotency(&cache, "k2", r#"{"ok":true}"#, 60)
+            .await
+            .expect("complete");
+        assert_eq!(
+            claim_idempotency(&cache, "k2", 60).await.expect("replay"),
+            IdempotencyClaim::Completed(r#"{"ok":true}"#.to_string())
+        );
     }
 
     #[tokio::test]

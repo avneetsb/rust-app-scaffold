@@ -27,7 +27,26 @@ struct KvV2Envelope {
 
 #[derive(Debug, Deserialize)]
 struct KvV2Data {
-    data: HashMap<String, String>,
+    data: HashMap<String, serde_json::Value>,
+}
+
+fn flatten_kv_v2_data(raw: HashMap<String, serde_json::Value>) -> HashMap<String, String> {
+    let mut out = HashMap::with_capacity(raw.len());
+    for (k, v) in raw {
+        match v {
+            serde_json::Value::String(s) => {
+                out.insert(k, s);
+            }
+            serde_json::Value::Number(n) => {
+                out.insert(k, n.to_string());
+            }
+            serde_json::Value::Bool(b) => {
+                out.insert(k, b.to_string());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 struct CachedSecrets {
@@ -153,7 +172,7 @@ impl OpenBaoClient {
             .await
             .map_err(|e| AppError::Secret(format!("invalid openbao payload: {e}")))?;
 
-        let values = envelope.data.data;
+        let values = flatten_kv_v2_data(envelope.data.data);
         let now = Instant::now();
         let mut guard = self.cache.write().await;
         if guard.len() >= MAX_CACHED_PATHS && !guard.contains_key(path) {
@@ -166,6 +185,11 @@ impl OpenBaoClient {
             {
                 guard.remove(&oldest);
             }
+            drop(guard);
+            let mut locks = self.refresh_locks.lock().await;
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+            drop(locks);
+            guard = self.cache.write().await;
         }
         guard.insert(
             path.to_string(),
@@ -182,6 +206,27 @@ impl OpenBaoClient {
     pub async fn health(&self) -> AppResult<()> {
         self.ensure_transport_allowed()?;
         check_openbao_health(&self.http, &self.addr, self.require_tls).await
+    }
+
+    /// Renew the configured OpenBao token via `POST /v1/auth/token/renew-self`.
+    pub async fn renew_self(&self) -> AppResult<()> {
+        self.ensure_transport_allowed()?;
+        let url = format!("{}/v1/auth/token/renew-self", self.addr);
+        let resp = self
+            .http
+            .client()
+            .post(url)
+            .header("X-Vault-Token", self.token.expose())
+            .send()
+            .await
+            .map_err(|e| AppError::Secret(format!("openbao token renew failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Secret(format!(
+                "openbao token renew returned status {}",
+                resp.status()
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -391,5 +436,21 @@ mod tests {
         assert!(OpenBaoClient::validate_path_segment("../sys/seal").is_err());
         assert!(OpenBaoClient::validate_path_segment("auth?foo=1").is_err());
         assert!(OpenBaoClient::validate_path_segment("auth").is_ok());
+    }
+
+    #[test]
+    fn flatten_kv_v2_data_handles_non_string_scalars_and_skips_null() {
+        let mut raw = HashMap::new();
+        raw.insert("str".to_string(), serde_json::json!("abc"));
+        raw.insert("num".to_string(), serde_json::json!(42));
+        raw.insert("flag".to_string(), serde_json::json!(true));
+        raw.insert("nil".to_string(), serde_json::Value::Null);
+        raw.insert("obj".to_string(), serde_json::json!({ "nested": 1 }));
+        let flat = flatten_kv_v2_data(raw);
+        assert_eq!(flat.get("str").map(String::as_str), Some("abc"));
+        assert_eq!(flat.get("num").map(String::as_str), Some("42"));
+        assert_eq!(flat.get("flag").map(String::as_str), Some("true"));
+        assert!(!flat.contains_key("nil"));
+        assert!(!flat.contains_key("obj"));
     }
 }

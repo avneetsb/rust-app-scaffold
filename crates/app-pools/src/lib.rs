@@ -561,10 +561,15 @@ impl AsyncTaskPool {
     where
         F: Future<Output = T>,
     {
-        struct GaugeGuard<'a>(&'a AsyncTaskPool);
+        struct GaugeGuard<'a> {
+            pool: &'a AsyncTaskPool,
+            permit: Option<tokio::sync::SemaphorePermit<'a>>,
+        }
         impl Drop for GaugeGuard<'_> {
             fn drop(&mut self) {
-                metrics::gauge!("app_async_pool_available").set(self.0.available() as f64);
+                // Drop the permit before reading `available()` so cancellation never leaves a stale gauge.
+                drop(self.permit.take());
+                metrics::gauge!("app_async_pool_available").set(self.pool.available() as f64);
             }
         }
         let permit = self
@@ -573,10 +578,11 @@ impl AsyncTaskPool {
             .await
             .map_err(|_| AppError::Unavailable("async task pool closed".to_string()))?;
         metrics::gauge!("app_async_pool_available").set(self.available() as f64);
-        let _guard = GaugeGuard(self);
-        let out = fut.await;
-        drop(permit);
-        Ok(out)
+        let _guard = GaugeGuard {
+            pool: self,
+            permit: Some(permit),
+        };
+        Ok(fut.await)
     }
 
     /// Execute `fut` with a bounded concurrency permit AND wall-clock timeout.

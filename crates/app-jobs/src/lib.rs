@@ -428,6 +428,15 @@ pub trait JobHandler: Send + Sync {
     ) -> AppResult<serde_json::Value>;
 }
 
+/// Canonical allowlist of built-in job kinds registered by `event-worker` / `scaffold-demo`.
+pub const BUILTIN_SYSTEM_JOB_KINDS: &[&str] = &[
+    "sys.ensure_partitions",
+    "sys.refresh_olap_views",
+    "sys.purge_expired_trash",
+    "sys.weekly_maintenance",
+    "demo.long_task",
+];
+
 /// Persistence port decoupling job scheduling from any specific database.
 #[async_trait]
 pub trait JobStore: Send + Sync {
@@ -448,6 +457,11 @@ pub trait JobStore: Send + Sync {
     ) -> AppResult<Vec<JobRecord>>;
     /// Update progress percentage and message.
     async fn update_progress(&self, id: Uuid, pct: i16, message: &str) -> AppResult<()>;
+    /// Refresh a running job's lease timestamp (`updated_at`) without overwriting progress fields.
+    async fn touch_lease(&self, id: Uuid) -> AppResult<()> {
+        let _ = id;
+        Ok(())
+    }
     /// Mark a run complete; recurring jobs are rescheduled back to `pending`.
     async fn mark_completed(
         &self,
@@ -655,19 +669,18 @@ impl JobEngine {
                         if kinds.is_empty() {
                             continue;
                         }
-                        let available = self.async_pool.available();
-                        let in_flight = active_tasks.len();
-                        let free_slots = available.saturating_sub(in_flight);
+                        let free_slots = self.async_pool.available();
                         if free_slots == 0 {
                             continue;
                         }
                         let bounded = max_batch.min(u64::try_from(free_slots).unwrap_or(1).max(1));
+                        let hb_interval = (stale_timeout / 3).max(Duration::from_secs(5));
                         match self.store.claim_due(Utc::now(), &kinds, bounded).await {
                             Ok(claimed) => {
                                 for job in claimed {
                                     let engine = self.clone();
                                     active_tasks.spawn(async move {
-                                        engine.run_job(job).await;
+                                        engine.run_job_with_heartbeat(job, hb_interval).await;
                                     });
                                 }
                             }
@@ -693,6 +706,11 @@ impl JobEngine {
     }
 
     async fn run_job(&self, job: JobRecord) {
+        self.run_job_with_heartbeat(job, Duration::from_secs(60))
+            .await;
+    }
+
+    async fn run_job_with_heartbeat(&self, job: JobRecord, heartbeat_interval: Duration) {
         struct ActiveJobGuard;
         impl Drop for ActiveJobGuard {
             fn drop(&mut self) {
@@ -738,13 +756,14 @@ impl JobEngine {
                 store: Arc::clone(&self.store),
             };
 
-            // Lease heartbeat keeps `updated_at` fresh for long-running jobs so stale recovery
-            // never double-executes an actively running task.
+            // Lease heartbeat keeps `updated_at` fresh for long-running jobs without overwriting
+            // progress reported concurrently by the handler.
             let (hb_tx, mut hb_rx) = tokio::sync::watch::channel(false);
             let hb_store = Arc::clone(&self.store);
             let hb_job_id = job.id;
+            let hb_every = heartbeat_interval.max(Duration::from_secs(5));
             let hb_task = tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_secs(60));
+                let mut ticker = tokio::time::interval(hb_every);
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 ticker.tick().await;
                 loop {
@@ -753,13 +772,7 @@ impl JobEngine {
                             if *hb_rx.borrow() { break; }
                         }
                         _ = ticker.tick() => {
-                            if let Ok(Some(cur)) = hb_store.get(hb_job_id).await
-                                && cur.status == JobStatus::Running
-                            {
-                                let _ = hb_store
-                                    .update_progress(hb_job_id, cur.progress_pct, &cur.progress_message)
-                                    .await;
-                            }
+                            let _ = hb_store.touch_lease(hb_job_id).await;
                         }
                     }
                 }
@@ -1035,6 +1048,21 @@ impl JobStore for SeaOrmJobStore {
             .execute_raw(stmt)
             .await
             .map_err(|e| AppError::Database(format!("update job progress failed: {e}")))?;
+        Ok(())
+    }
+
+    async fn touch_lease(&self, id: Uuid) -> AppResult<()> {
+        let backend = self.db.conn().get_database_backend();
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            "UPDATE background_jobs SET updated_at = NOW() WHERE id = $1 AND status = 'running'",
+            [id.into()],
+        );
+        self.db
+            .conn()
+            .execute_raw(stmt)
+            .await
+            .map_err(|e| AppError::Database(format!("touch job lease failed: {e}")))?;
         Ok(())
     }
 
@@ -1422,6 +1450,15 @@ impl JobStore for InMemoryJobStore {
         if let Some(job) = self.jobs.write().await.get_mut(&id) {
             job.progress_pct = pct;
             job.progress_message = message.to_string();
+            job.updated_at = Utc::now();
+        }
+        Ok(())
+    }
+
+    async fn touch_lease(&self, id: Uuid) -> AppResult<()> {
+        if let Some(job) = self.jobs.write().await.get_mut(&id)
+            && job.status == JobStatus::Running
+        {
             job.updated_at = Utc::now();
         }
         Ok(())
@@ -1817,5 +1854,34 @@ mod tests {
         assert_eq!(after_recover.status, JobStatus::Pending);
         assert_eq!(after_recover.attempts, 0);
         assert!(after_recover.next_run_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn touch_lease_refreshes_updated_at_without_clobbering_progress() {
+        let store = Arc::new(InMemoryJobStore::default());
+        let job = store
+            .create(JobSpec {
+                name: "lease-test".into(),
+                kind: "demo.echo".into(),
+                schedule: JobSchedule::Once,
+                payload: serde_json::json!({}),
+                max_attempts: 1,
+            })
+            .await
+            .expect("create");
+        let old_ts = Utc::now() - ChronoDuration::seconds(120);
+        {
+            let mut guard = store.jobs.write().await;
+            let j = guard.get_mut(&job.id).expect("exists");
+            j.status = JobStatus::Running;
+            j.progress_pct = 73;
+            j.progress_message = "almost done".to_string();
+            j.updated_at = old_ts;
+        }
+        store.touch_lease(job.id).await.expect("touch_lease");
+        let after = store.get(job.id).await.expect("get").expect("exists");
+        assert!(after.updated_at > old_ts);
+        assert_eq!(after.progress_pct, 73);
+        assert_eq!(after.progress_message, "almost done");
     }
 }
