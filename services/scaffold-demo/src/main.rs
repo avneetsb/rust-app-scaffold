@@ -2,7 +2,7 @@
 //!
 //! Safely delete this entire service anytime via `./scripts/remove-demo.sh`.
 
-use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
+use app_auth::{AuthMiddlewareState, AuthProvider, SingleOwnerAuth, require_auth_with_revocation};
 use app_cache::{CacheStore, PooledRedisCache, get_json, set_json};
 use app_config::AppConfig;
 use app_core::RequestContext;
@@ -281,6 +281,10 @@ fn build_app(state: DemoState) -> Router {
     );
 
     let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(&state.config));
+    let auth_mw_state = AuthMiddlewareState {
+        auth,
+        revocation_cache: Some(Arc::clone(&state.cache)),
+    };
     let svc_name = state.service_name.clone();
     let timeout = std::time::Duration::from_secs(state.config.http_server_timeout_secs);
     let openapi_json = Arc::new(api);
@@ -297,7 +301,10 @@ fn build_app(state: DemoState) -> Router {
                 }
             }),
         )
-        .layer(middleware::from_fn_with_state(auth, require_auth))
+        .layer(middleware::from_fn_with_state(
+            auth_mw_state,
+            require_auth_with_revocation,
+        ))
         .with_state(state);
 
     app_http::observe_router_with_timeout(app, svc_name, timeout)

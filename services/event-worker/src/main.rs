@@ -627,30 +627,52 @@ async fn main() -> anyhow::Result<()> {
                     Err(batch_err) => {
                         metrics::counter!("event_worker_batch_failures_total").increment(1);
                         tracing::warn!(error = %batch_err, size = batch.len(), "batch insert failed; falling back to per-row insert");
+                        let mut dlq_count = 0_usize;
+                        let mut last_dlq_error = String::new();
                         for ev in batch {
                             match insert_telemetry_batch(&db, std::slice::from_ref(&ev.row)).await {
                                 Ok(_) => {
                                     let _ = ev.msg.ack().await;
                                 }
                                 Err(row_err) => {
+                                    let is_validation = matches!(row_err, AppError::Validation(_));
+                                    let delivered =
+                                        ev.msg.info().map(|info| info.delivered).unwrap_or(1);
+                                    if !is_validation && delivered < 5 {
+                                        tracing::warn!(
+                                            error = %row_err,
+                                            subject = %ev.msg.subject,
+                                            delivered,
+                                            "transient DB error during event insert; scheduling JetStream redelivery"
+                                        );
+                                        let _ = ev
+                                            .msg
+                                            .ack_with(
+                                                app_pools::async_nats::jetstream::AckKind::Nak(
+                                                    Some(Duration::from_secs(5)),
+                                                ),
+                                            )
+                                            .await;
+                                        continue;
+                                    }
                                     let dlq_subject = subjects::dead_letter(&ev.msg.subject);
                                     metrics::counter!("event_worker_dlq_total", "subject" => ev.msg.subject.to_string()).increment(1);
-                                    tracing::error!(error = %row_err, subject = %ev.msg.subject, "poison-pill event failed DB insert; moving to DLQ");
+                                    tracing::error!(
+                                        error = %row_err,
+                                        subject = %ev.msg.subject,
+                                        delivered,
+                                        "poison-pill or exhausted event failed DB insert; moving to DLQ"
+                                    );
                                     if dlq
                                         .publish_raw(&dlq_subject, ev.msg.payload.to_vec())
                                         .await
                                         .is_ok()
                                     {
-                                        let _ = notifier
-                                            .send(&Notification {
-                                                title: "Event routed to DLQ".to_string(),
-                                                message: format!(
-                                                    "Failed DB insert on '{}': {row_err}",
-                                                    ev.msg.subject
-                                                ),
-                                                severity: NotifySeverity::Warning,
-                                            })
-                                            .await;
+                                        dlq_count += 1;
+                                        last_dlq_error = format!(
+                                            "Failed DB insert on '{}': {row_err}",
+                                            ev.msg.subject
+                                        );
                                         let _ = ev.msg.ack().await;
                                     } else {
                                         let _ = ev
@@ -664,6 +686,15 @@ async fn main() -> anyhow::Result<()> {
                                     }
                                 }
                             }
+                        }
+                        if dlq_count > 0 {
+                            let _ = notifier
+                                .send(&Notification {
+                                    title: format!("{dlq_count} event(s) routed to DLQ"),
+                                    message: last_dlq_error,
+                                    severity: NotifySeverity::Warning,
+                                })
+                                .await;
                         }
                         Ok(())
                     }

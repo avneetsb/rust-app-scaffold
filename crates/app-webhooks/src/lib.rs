@@ -116,6 +116,15 @@ pub trait WebhookDispatcher: Send + Sync {
     ) -> AppResult<WebhookDeliveryReport>;
 }
 
+/// Maximum per-host circuit breakers cached by [`PooledWebhookDispatcher`].
+pub const MAX_HOST_BREAKERS: usize = 512;
+
+/// Returns `true` when an HTTP status code should be retried (5xx, 408, or 429).
+#[must_use]
+pub const fn is_retryable_webhook_status(status_code: u16) -> bool {
+    status_code >= 500 || status_code == 408 || status_code == 429
+}
+
 /// Retrying, per-host circuit-broken outbound webhook dispatcher backed by [`HttpClientPool`].
 #[derive(Clone)]
 pub struct PooledWebhookDispatcher {
@@ -159,6 +168,11 @@ impl PooledWebhookDispatcher {
         let mut guard = self.breakers.lock().await;
         if let Some(existing) = guard.get(host_key) {
             return existing.clone();
+        }
+        if guard.len() >= MAX_HOST_BREAKERS
+            && let Some(victim) = guard.keys().next().cloned()
+        {
+            guard.remove(&victim);
         }
         let cloned = self.template_breaker.clone_fresh();
         guard.insert(host_key.to_string(), cloned.clone());
@@ -207,6 +221,7 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
 
         for attempt in 1..=max_attempts {
             attempts_done = attempt;
+            let mut retry_after_hint: Option<u64> = None;
             let mut req = client
                 .post(parsed.clone())
                 .header("Content-Type", "application/json")
@@ -227,10 +242,16 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
                 }
                 Ok(resp) => {
                     let code = resp.status().as_u16();
+                    retry_after_hint = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .map(|secs| secs.clamp(1, 10));
                     last_status = Some(code);
                     last_error = Some(format!("target returned HTTP {code}"));
-                    // Never retry client errors (4xx) and never poison circuit breaker for them.
-                    if resp.status().is_client_error() {
+                    // Never retry non-transient 4xx errors and never poison circuit breaker for them.
+                    if resp.status().is_client_error() && !is_retryable_webhook_status(code) {
                         is_client_error = true;
                         break;
                     }
@@ -241,7 +262,10 @@ impl WebhookDispatcher for PooledWebhookDispatcher {
             }
             if attempt < max_attempts {
                 let shift = (attempt - 1).min(5);
-                let delay_ms = self.cfg.initial_backoff_ms.saturating_mul(1_u64 << shift);
+                let delay_ms = retry_after_hint.take().map_or_else(
+                    || self.cfg.initial_backoff_ms.saturating_mul(1_u64 << shift),
+                    |secs| secs.saturating_mul(1000),
+                );
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
         }
@@ -343,5 +367,14 @@ mod tests {
             .expect("dispatch ok");
         assert!(report.delivered);
         assert_eq!(fake.deliveries.lock().await.len(), 1);
+    }
+
+    #[test]
+    fn retries_429_and_408_and_5xx_but_not_400() {
+        assert!(is_retryable_webhook_status(429));
+        assert!(is_retryable_webhook_status(408));
+        assert!(is_retryable_webhook_status(502));
+        assert!(!is_retryable_webhook_status(400));
+        assert!(!is_retryable_webhook_status(404));
     }
 }

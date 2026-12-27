@@ -1,9 +1,10 @@
 //! `ml-service`: dedicated OpenAPI 3.1 microservice for pure-Rust ML embedding & similarity flows.
 
-use app_auth::{AuthProvider, SingleOwnerAuth, require_auth};
+use app_auth::{AuthMiddlewareState, AuthProvider, SingleOwnerAuth, require_auth_with_revocation};
+use app_cache::{CacheStore, PooledRedisCache};
 use app_http::{ApiError, ErrorBody, HealthStatus, hydrate_and_validate_config, render_metrics};
 use app_ml::{MlFlowRequest, ModelRegistry, cosine_similarity};
-use app_pools::AsyncTaskPool;
+use app_pools::{AsyncTaskPool, RedisPool};
 use axum::{Json, Router, extract::State, middleware, response::IntoResponse, routing::get};
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::{Deserialize, Serialize};
@@ -69,7 +70,11 @@ struct SimilarityResponse {
 )]
 struct MlApiDoc;
 
-fn build_app(state: MlState, config: &app_config::AppConfig) -> Router {
+fn build_app(
+    state: MlState,
+    config: &app_config::AppConfig,
+    revocation_cache: Option<Arc<dyn CacheStore>>,
+) -> Router {
     let (router, mut api) = OpenApiRouter::with_openapi(MlApiDoc::openapi())
         .routes(routes!(list_models))
         .routes(routes!(embed_text))
@@ -78,6 +83,10 @@ fn build_app(state: MlState, config: &app_config::AppConfig) -> Router {
     api.info.title = format!("{} — {}", config.project_name, state.service_name);
 
     let auth: Arc<dyn AuthProvider> = Arc::new(SingleOwnerAuth::from_config(config));
+    let auth_mw_state = AuthMiddlewareState {
+        auth,
+        revocation_cache,
+    };
     let openapi_json = Arc::new(api);
     let app: Router = router
         .route("/healthz", get(healthz))
@@ -92,7 +101,10 @@ fn build_app(state: MlState, config: &app_config::AppConfig) -> Router {
                 }
             }),
         )
-        .layer(middleware::from_fn_with_state(auth, require_auth))
+        .layer(middleware::from_fn_with_state(
+            auth_mw_state,
+            require_auth_with_revocation,
+        ))
         .with_state(state);
     app_http::observe_router_with_timeout(
         app,
@@ -118,6 +130,17 @@ async fn main() -> anyhow::Result<()> {
     let _log_guard = app_telemetry::init(&service_name, &config)?;
     let config = Arc::new(config);
 
+    if config.ml_embedding_dim != 16 {
+        tracing::warn!(
+            ml_embedding_dim = config.ml_embedding_dim,
+            "ML_EMBEDDING_DIM differs from built-in migration m0003 vector(16); ensure schema matches"
+        );
+    }
+
+    let redis = RedisPool::connect(&config)?;
+    let revocation_cache: Arc<dyn CacheStore> =
+        Arc::new(PooledRedisCache::new(redis, service_name.clone()));
+
     let registry = Arc::new(ModelRegistry::with_baseline(
         config.ml_model_default.clone(),
         config.ml_embedding_dim,
@@ -131,7 +154,7 @@ async fn main() -> anyhow::Result<()> {
         metrics: _log_guard.metrics.clone(),
     };
 
-    let app = build_app(state, &config);
+    let app = build_app(state, &config, Some(revocation_cache));
 
     let listener = TcpListener::bind(&config.ml_service_bind).await?;
     tracing::info!(bind = %config.ml_service_bind, "ml-service listening");
@@ -178,14 +201,16 @@ async fn embed_text(
     Json(req): Json<EmbedRequest>,
 ) -> Result<Json<EmbedResponse>, ApiError> {
     let model = req.model.unwrap_or_else(|| state.default_model.clone());
+    let text = req.text;
     let registry = Arc::clone(&state.registry);
     let out = state
         .async_pool
         .run_bounded(async move {
-            registry.run(&MlFlowRequest {
-                model,
-                text: req.text,
-            })
+            tokio::task::spawn_blocking(move || registry.run(&MlFlowRequest { model, text }))
+                .await
+                .map_err(|e| {
+                    app_core::AppError::Internal(format!("ml inference task failed: {e}"))
+                })?
         })
         .await??;
     Ok(Json(EmbedResponse {
@@ -236,7 +261,14 @@ mod tests {
             async_pool: AsyncTaskPool::new(4),
             metrics: handle,
         };
-        (build_app(state, &cfg), cfg)
+        (
+            build_app(
+                state,
+                &cfg,
+                Some(Arc::new(app_cache::InMemoryCache::default())),
+            ),
+            cfg,
+        )
     }
 
     async fn read_json(resp: axum::response::Response) -> serde_json::Value {

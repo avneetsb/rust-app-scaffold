@@ -1017,6 +1017,16 @@ async fn create_job(
 ) -> Result<(StatusCode, Json<JobDto>), ApiError> {
     let name = validate_non_empty("name", &req.name, 255)?;
     let kind = validate_non_empty("kind", &req.kind, 128)?;
+    let extra_kinds: &[&str] = &[
+        // FACTORY_ANCHOR:gateway_job_kinds
+    ];
+    if !app_jobs::BUILTIN_SYSTEM_JOB_KINDS.contains(&kind.as_str())
+        && !extra_kinds.contains(&kind.as_str())
+    {
+        return Err(ApiError::new(AppError::Validation(format!(
+            "unknown background job kind '{kind}'"
+        ))));
+    }
     let schedule = app_jobs::parse_job_schedule(
         Some(req.schedule_type.as_str()),
         req.interval_secs,
@@ -1364,6 +1374,14 @@ async fn restore_trash_entry(
         .and_then(|s| Uuid::parse_str(s).ok())
         .or_else(|| Uuid::parse_str(&entry.entity_id).ok())
         .unwrap_or_else(Uuid::now_v7);
+    if ItemRepository::find_by_id_with_conn(&tx, original_id)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::new(AppError::Conflict(format!(
+            "item {original_id} already exists"
+        ))));
+    }
     let name = entry
         .snapshot
         .get("name")
@@ -1398,6 +1416,9 @@ async fn restore_trash_entry(
     tx.commit()
         .await
         .map_err(|e| AppError::Database(format!("commit restore tx failed: {e}")))?;
+    if let Err(err) = state.cache.del(&format!("item:{}", created.id)).await {
+        tracing::warn!(error = %err, item_id = %created.id, "cache invalidation failed after trash restore");
+    }
     Ok(Json(RestoreTrashResponse {
         restored: true,
         trash_id: id,
@@ -1751,6 +1772,24 @@ mod tests {
     async fn jobs_crud_cancel_runs_and_validation() {
         let ctx = test_app();
         let api_key = ctx.cfg.owner_api_key.expose().to_string();
+
+        let bad_kind = ctx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs")
+                    .header("x-api-key", &api_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"typo","kind":"sys.does_not_exist","schedule_type":"once"}"#,
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(bad_kind.status(), StatusCode::BAD_REQUEST);
 
         let created = ctx
             .app

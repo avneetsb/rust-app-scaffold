@@ -190,6 +190,7 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -323,6 +324,7 @@ dependencies = [
  "app-pools",
  "app-resilience",
  "async-trait",
+ "futures",
  "metrics",
  "serde",
  "serde_json",
@@ -2790,7 +2792,9 @@ version = "1.1.0"
 dependencies = [
  "anyhow",
  "app-auth",
+ "app-cache",
  "app-config",
+ "app-core",
  "app-http",
  "app-ml",
  "app-pools",

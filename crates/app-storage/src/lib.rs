@@ -14,6 +14,9 @@ use uuid::Uuid;
 /// Maximum number of blob keys returned in a single `list()` call.
 pub const MAX_LIST_KEYS: usize = 10_000;
 
+/// Default maximum blob payload size accepted or read by [`LocalFsBlobStore`] (16 MiB).
+pub const DEFAULT_MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
+
 fn validate_blob_key(key: &str) -> AppResult<PathBuf> {
     let rel = Path::new(key);
     if rel.is_absolute() || key.trim().is_empty() {
@@ -53,13 +56,24 @@ pub trait BlobStore: Send + Sync {
 #[derive(Clone)]
 pub struct LocalFsBlobStore {
     root: PathBuf,
+    max_blob_bytes: usize,
 }
 
 impl LocalFsBlobStore {
     /// Create a blob store rooted at `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            max_blob_bytes: DEFAULT_MAX_BLOB_BYTES,
+        }
+    }
+
+    /// Override the maximum single-blob size (in bytes) enforced on `put` and `get`.
+    #[must_use]
+    pub const fn with_max_blob_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_blob_bytes = max_bytes;
+        self
     }
 
     fn safe_path(&self, key: &str) -> AppResult<PathBuf> {
@@ -93,16 +107,20 @@ impl LocalFsBlobStore {
             }
             return Ok(target_canon);
         }
-        if let Some(parent) = path.parent()
-            && tokio::fs::try_exists(parent).await.unwrap_or(false)
-        {
-            let parent_canon = tokio::fs::canonicalize(parent)
-                .await
-                .map_err(|e| AppError::Internal(format!("blob dir canonicalize failed: {e}")))?;
-            if !parent_canon.starts_with(&root_canon) {
-                return Err(AppError::Validation(
-                    "blob directory escapes storage root".to_string(),
-                ));
+        for ancestor in path.ancestors() {
+            if tokio::fs::try_exists(ancestor).await.unwrap_or(false) {
+                let anc_canon = tokio::fs::canonicalize(ancestor).await.map_err(|e| {
+                    AppError::Internal(format!("blob dir canonicalize failed: {e}"))
+                })?;
+                if !anc_canon.starts_with(&root_canon) {
+                    return Err(AppError::Validation(
+                        "blob directory escapes storage root".to_string(),
+                    ));
+                }
+                break;
+            }
+            if ancestor == self.root {
+                break;
             }
         }
         Ok(path)
@@ -112,6 +130,12 @@ impl LocalFsBlobStore {
 #[async_trait]
 impl BlobStore for LocalFsBlobStore {
     async fn put(&self, key: &str, data: Vec<u8>) -> AppResult<()> {
+        if data.len() > self.max_blob_bytes {
+            return Err(AppError::Validation(format!(
+                "blob payload exceeds {} byte limit",
+                self.max_blob_bytes
+            )));
+        }
         tokio::fs::create_dir_all(&self.root)
             .await
             .map_err(|e| AppError::Internal(format!("blob root create failed: {e}")))?;
@@ -138,6 +162,17 @@ impl BlobStore for LocalFsBlobStore {
 
     async fn get(&self, key: &str) -> AppResult<Option<Vec<u8>>> {
         let path = self.canonical_checked(key, true).await?;
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) if meta.len() > self.max_blob_bytes as u64 => {
+                return Err(AppError::Validation(format!(
+                    "blob exceeds {} byte read limit",
+                    self.max_blob_bytes
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(AppError::Internal(format!("blob stat failed: {err}"))),
+        }
         match tokio::fs::read(&path).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -272,5 +307,28 @@ mod tests {
             Some(vec!["notes/hello.txt".to_string()])
         );
         assert_eq!(mem.delete("notes/hello.txt").await.ok(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn enforces_max_blob_bytes_and_rejects_nested_symlink_ancestor() {
+        let base = std::env::temp_dir().join(format!("blob-test-{}", Uuid::now_v7()));
+        let outside = std::env::temp_dir().join(format!("blob-out-{}", Uuid::now_v7()));
+        let _ = std::fs::create_dir_all(&base);
+        let _ = std::fs::create_dir_all(&outside);
+
+        let store = LocalFsBlobStore::new(&base).with_max_blob_bytes(8);
+        assert!(store.put("small.bin", vec![1; 8]).await.is_ok());
+        assert!(store.put("big.bin", vec![1; 9]).await.is_err());
+
+        #[cfg(unix)]
+        {
+            let link = base.join("escape");
+            let _ = std::os::unix::fs::symlink(&outside, &link);
+            let res = store.put("escape/newdir/file.bin", vec![1; 4]).await;
+            assert!(res.is_err(), "expected symlink ancestor escape to fail");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

@@ -9,7 +9,9 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 app-auth.workspace = true
+app-cache.workspace = true
 app-config.workspace = true
+app-core.workspace = true
 app-http.workspace = true
 app-ml.workspace = true
 app-pools.workspace = true

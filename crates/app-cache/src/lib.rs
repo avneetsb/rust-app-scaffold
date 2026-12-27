@@ -91,6 +91,54 @@ pub async fn set_json<T: Serialize + Sync>(
     cache.set_raw(key, &raw, ttl_secs).await
 }
 
+/// Maximum per-key locks tracked by [`SingleFlightGroup`].
+pub const MAX_SINGLE_FLIGHT_LOCKS: usize = 1024;
+
+/// Bounded per-key lock table coalescing concurrent cache misses onto one source load.
+#[derive(Clone, Default)]
+pub struct SingleFlightGroup {
+    locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl SingleFlightGroup {
+    /// Acquire (or create) the per-key lock while pruning idle entries when near capacity.
+    pub async fn lock_for(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self.locks.lock().await;
+        if map.len() >= MAX_SINGLE_FLIGHT_LOCKS && !map.contains_key(key) {
+            map.retain(|_, v| Arc::strong_count(v) > 1);
+            if map.len() >= MAX_SINGLE_FLIGHT_LOCKS
+                && let Some(victim) = map.keys().next().cloned()
+            {
+                map.remove(&victim);
+            }
+        }
+        map.entry(key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+}
+
+/// Cache-aside helper with single-flight coalescing across concurrent misses.
+pub async fn single_flight_get_or_load_json<T, F, Fut>(
+    cache: &dyn CacheStore,
+    group: &SingleFlightGroup,
+    key: &str,
+    base_ttl_secs: u64,
+    loader: F,
+) -> AppResult<T>
+where
+    T: Serialize + DeserializeOwned + Sync,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<T>>,
+{
+    if let Ok(Some(hit)) = get_json::<T>(cache, key).await {
+        return Ok(hit);
+    }
+    let key_lock = group.lock_for(key).await;
+    let _flight = key_lock.lock().await;
+    get_or_load_json(cache, key, base_ttl_secs, loader).await
+}
+
 /// Cache-aside helper with metrics, graceful read/write degradation, and stampede-safe jittered TTL.
 pub async fn get_or_load_json<T, F, Fut>(
     cache: &dyn CacheStore,
@@ -309,6 +357,17 @@ impl CacheStore for InMemoryCache {
         {
             return Ok(false);
         }
+        if guard.len() >= DEFAULT_IN_MEMORY_MAX_ENTRIES && !guard.contains_key(key) {
+            guard.retain(|_, (_, exp)| *exp > now);
+            if guard.len() >= DEFAULT_IN_MEMORY_MAX_ENTRIES
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, (_, exp))| *exp)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
         guard.insert(key.to_string(), (value.to_string(), expires_at));
         Ok(true)
     }
@@ -429,5 +488,45 @@ mod tests {
         .expect("corrupt cache falls back to loader");
         assert_eq!(recovered.id, 7);
         assert_eq!(recovered.label, "recovered");
+    }
+
+    #[tokio::test]
+    async fn set_nx_enforces_max_entries_and_single_flight_coalesces() {
+        let cache = InMemoryCache::default();
+        for i in 0..(DEFAULT_IN_MEMORY_MAX_ENTRIES + 5) {
+            assert!(
+                cache
+                    .set_nx(&format!("k-{i}"), "1", 60)
+                    .await
+                    .expect("set_nx")
+            );
+        }
+        assert!(cache.data.read().await.len() <= DEFAULT_IN_MEMORY_MAX_ENTRIES);
+
+        let group = SingleFlightGroup::default();
+        let cache_shared = Arc::new(InMemoryCache::default());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = Arc::clone(&cache_shared);
+            let g = group.clone();
+            let l = Arc::clone(&loads);
+            handles.push(tokio::spawn(async move {
+                single_flight_get_or_load_json(c.as_ref(), &g, "sf:1", 60, || async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    l.fetch_add(1, Ordering::SeqCst);
+                    Ok(Sample {
+                        id: 42,
+                        label: "coalesced".to_string(),
+                    })
+                })
+                .await
+                .expect("load ok")
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.expect("join").id, 42);
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
 }
