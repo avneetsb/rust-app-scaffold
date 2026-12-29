@@ -137,11 +137,10 @@ gh api -X PUT "repos/${REPO}/actions/permissions/workflow" --input - <<< "${ACTI
   || echo "[BOOTSTRAP WARN] Actions workflow permissions API skipped (requires admin token)"
 
 echo "Syncing GitHub Rulesets on ${REPO}..."
-EXISTING_JSON="$(gh api "repos/${REPO}/rulesets")"
-
-for rs in "${RULESETS[@]}"; do
-  name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "${rs}")"
-  existing_id="$(python3 - "${EXISTING_JSON}" "${name}" <<'PY'
+if EXISTING_JSON="$(gh api "repos/${REPO}/rulesets" 2>/dev/null)"; then
+  for rs in "${RULESETS[@]}"; do
+    name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "${rs}")"
+    existing_id="$(python3 - "${EXISTING_JSON}" "${name}" <<'PY'
 import json, sys
 items = json.loads(sys.argv[1])
 target = sys.argv[2]
@@ -151,14 +150,17 @@ for item in items:
         break
 PY
 )"
-  if [[ -n "${existing_id}" ]]; then
-    echo "Updating ruleset '${name}' (id=${existing_id})..."
-    gh api -X PUT "repos/${REPO}/rulesets/${existing_id}" --input "${rs}" >/dev/null
-  else
-    echo "Creating ruleset '${name}'..."
-    gh api -X POST "repos/${REPO}/rulesets" --input "${rs}" >/dev/null
-  fi
-done
-
-echo "[BOOTSTRAP OK] Repository settings, labels, security posture, Actions permissions, and rulesets synced on ${REPO}."
-gh api "repos/${REPO}/rulesets" --jq '.[] | {id, name, target, enforcement, bypass_actors}'
+    if [[ -n "${existing_id}" ]]; then
+      echo "Updating ruleset '${name}' (id=${existing_id})..."
+      gh api -X PUT "repos/${REPO}/rulesets/${existing_id}" --input "${rs}" >/dev/null
+    else
+      echo "Creating ruleset '${name}'..."
+      gh api -X POST "repos/${REPO}/rulesets" --input "${rs}" >/dev/null
+    fi
+  done
+  echo "[BOOTSTRAP OK] Repository settings, labels, security posture, Actions permissions, and rulesets synced on ${REPO}."
+  gh api "repos/${REPO}/rulesets" --jq '.[] | {id, name, target, enforcement, bypass_actors}'
+else
+  echo "[BOOTSTRAP WARN] GitHub Rulesets API unavailable for ${REPO} (private repositories on GitHub Free require GitHub Pro or public visibility). Continuing with labels, settings, and local hooks."
+  echo "[BOOTSTRAP OK] Supported repository settings, labels, security posture, and Actions permissions synced on ${REPO}."
+fi

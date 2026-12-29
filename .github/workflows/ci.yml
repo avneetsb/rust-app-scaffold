@@ -82,6 +82,10 @@ jobs:
 
       - name: Remove-Demo Smoke Check
         run: |
+          if [ ! -d "services/scaffold-demo" ]; then
+            echo "[CI INFO] services/scaffold-demo already removed; skipping remove-demo smoke check."
+            exit 0
+          fi
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "${tmp_dir}"' EXIT
           tar --exclude='./target' --exclude='./ui/node_modules' --exclude='./ui/dist' --exclude='./.git' -cf - . | tar -xf - -C "${tmp_dir}"
@@ -91,6 +95,7 @@ jobs:
             docker compose -f compose.yaml -f compose.ghcr.yaml config --quiet
             ./scripts/check-docs.sh
             CARGO_TARGET_DIR="${PWD}/../nodemo-target" cargo check --workspace
+            CARGO_TARGET_DIR="${PWD}/../nodemo-target" cargo test -p arch-tests
           )
           rm -rf "${tmp_dir}/../nodemo-target"
 
@@ -151,7 +156,11 @@ jobs:
           npm run build
 
       - name: Build UI Container Image
-        run: docker build -t "${{ github.event.repository.name }}/ui:ci" ./ui
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          REPO_LC="$(printf '%s' "${REPO_NAME}" | tr '[:upper:]' '[:lower:]')"
+          docker build -t "${REPO_LC}/ui:ci" ./ui
 
   docker-build:
     name: Container Build Verification
@@ -197,6 +206,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Compute lowercase Docker repo name
+        id: meta
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: echo "repo_lc=$(printf '%s' "${REPO_NAME}" | tr '[:upper:]' '[:lower:]')" >> "${GITHUB_OUTPUT}"
+
       - name: Build ${{ matrix.service }} image
         uses: docker/build-push-action@v7
         with:
@@ -206,7 +221,7 @@ jobs:
           load: false
           build-args: |
             BIN_NAME=${{ matrix.bin_name }}
-          tags: ${{ github.event.repository.name }}/${{ matrix.service }}:ci
+          tags: ${{ steps.meta.outputs.repo_lc }}/${{ matrix.service }}:ci
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 

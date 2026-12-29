@@ -654,6 +654,12 @@ mod tests {
                 if field_name == "service_name" {
                     continue;
                 }
+                // SCAFFOLD_DEMO_NAME is stripped from .env.example by scripts/remove-demo.sh --apply.
+                if field_name == "scaffold_demo_name"
+                    && !root.join("services/scaffold-demo").is_dir()
+                {
+                    continue;
+                }
                 let env_key = field_name.to_ascii_uppercase();
                 let active_pat = format!("{env_key}=");
                 let present = env_example.lines().any(|l| {
@@ -1330,7 +1336,10 @@ mod tests {
                 .expect("read repo-settings.json"),
         )
         .expect("valid repo-settings.json");
-        assert_eq!(settings["is_template"], true);
+        assert!(
+            settings["is_template"].is_boolean(),
+            "infra/github/repo-settings.json must explicitly set boolean is_template"
+        );
         assert_eq!(settings["allow_auto_merge"], true);
         assert_eq!(settings["allow_squash_merge"], true);
         assert_eq!(settings["allow_merge_commit"], false);
@@ -1380,6 +1389,8 @@ mod tests {
             "ghcr-cleanup.yml must not hardcode rust-app-scaffold/ image names"
         );
 
+        let has_demo = root.join("services/scaffold-demo").is_dir();
+
         let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
             .expect("read release.yml");
         assert!(
@@ -1387,26 +1398,29 @@ mod tests {
                 && release.contains("types: [published]")
                 && release.contains("RELEASE_NOTES_TEMPLATE.md")
                 && release.contains("OCI_SOURCE=https://github.com/")
-                && release.contains("ubuntu-24.04-arm")
-                && release.contains("DEMO_BEGIN")
-                && release.contains("scaffold-demo"),
-            "release.yml must trigger on tag+release, enforce template notes, set dynamic OCI_SOURCE, build native arm64, and publish scaffold-demo inside DEMO markers"
+                && release.contains("ubuntu-24.04-arm"),
+            "release.yml must trigger on tag+release, enforce template notes, set dynamic OCI_SOURCE, and build native arm64"
         );
-
-        let ghcr_compose =
-            fs::read_to_string(root.join("compose.ghcr.yaml")).expect("read compose.ghcr.yaml");
-        assert!(
-            ghcr_compose.contains("DEMO_BEGIN")
-                && ghcr_compose.contains("DEMO_END")
-                && ghcr_compose.contains("scaffold-demo"),
-            "compose.ghcr.yaml must include scaffold-demo inside DEMO markers"
-        );
-        assert!(
-            cleanup.contains("DEMO_BEGIN")
-                && cleanup.contains("DEMO_END")
-                && cleanup.contains("scaffold-demo"),
-            "ghcr-cleanup.yml must include scaffold-demo inside DEMO markers"
-        );
+        if has_demo {
+            assert!(
+                release.contains("DEMO_BEGIN") && release.contains("scaffold-demo"),
+                "release.yml must publish scaffold-demo inside DEMO markers while services/scaffold-demo exists"
+            );
+            let ghcr_compose =
+                fs::read_to_string(root.join("compose.ghcr.yaml")).expect("read compose.ghcr.yaml");
+            assert!(
+                ghcr_compose.contains("DEMO_BEGIN")
+                    && ghcr_compose.contains("DEMO_END")
+                    && ghcr_compose.contains("scaffold-demo"),
+                "compose.ghcr.yaml must include scaffold-demo inside DEMO markers"
+            );
+            assert!(
+                cleanup.contains("DEMO_BEGIN")
+                    && cleanup.contains("DEMO_END")
+                    && cleanup.contains("scaffold-demo"),
+                "ghcr-cleanup.yml must include scaffold-demo inside DEMO markers"
+            );
+        }
         let remove_demo =
             fs::read_to_string(root.join("scripts/remove-demo.sh")).expect("read remove-demo.sh");
         assert!(
