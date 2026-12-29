@@ -199,22 +199,66 @@ replace_in_file() {
   [[ -f "${file}" ]] || return 0
   local tmp
   tmp="$(mktemp)"
-  awk -v o="${old}" -v n="${new}" '{ gsub(o, n); print }' "${file}" > "${tmp}" && mv "${tmp}" "${file}"
+  awk -v o="${old}" -v n="${new}" '
+    {
+      out = ""
+      rest = $0
+      olen = length(o)
+      while ((pos = index(rest, o)) > 0) {
+        out = out substr(rest, 1, pos - 1) n
+        rest = substr(rest, pos + olen)
+      }
+      print out rest
+    }
+  ' "${file}" > "${tmp}" && mv "${tmp}" "${file}"
 }
 
 if [[ -f compose.test.yaml ]]; then
   replace_in_file compose.test.yaml "name: rust-app-scaffold-test" "name: ${PROJECT_NAME}-test"
 fi
 
+for f in \
+  compose.yaml \
+  compose.prod.yaml \
+  compose.llm.yaml \
+  compose.studio.yaml \
+  compose.backup.yaml \
+  crates/xtask/src/compiler.rs \
+  scripts/deploy-solo.sh \
+  scripts/restore.sh \
+  scripts/backup.sh \
+  scripts/init-openbao-prod.sh \
+  scripts/agent-loop.sh; do
+  replace_in_file "${f}" '${PROJECT_NAME:-rust-app-scaffold}' "\${PROJECT_NAME:-${PROJECT_NAME}}"
+  replace_in_file "${f}" '${TS_HOSTNAME:-rust-app-scaffold}' "\${TS_HOSTNAME:-${PROJECT_NAME}}"
+done
+
+replace_in_file crates/app-config/src/lib.rs '"rust-app-scaffold"' "\"${PROJECT_NAME}\""
+replace_in_file ui/src/App.tsx 'meta?.project_name ?? "rust-app-scaffold"' "meta?.project_name ?? \"${PROJECT_NAME}\""
+replace_in_file ui/index.html "<title>Enterprise Rust Platform Console</title>" "<title>${PROJECT_NAME} Console</title>"
+replace_in_file ui/index.html "Self-hosted pure-Rust Software Factory and single-owner application console." "${PROJECT_NAME} application console."
+
 if [[ -n "${GH_OWNER}" && -n "${GH_REPO}" ]]; then
   upsert_env .env "GHCR_OWNER" "${GHCR_OWNER}"
   upsert_env .env "GHCR_REPO" "${GHCR_REPO}"
   upsert_env .env.example "GHCR_OWNER" "${GHCR_OWNER}"
   upsert_env .env.example "GHCR_REPO" "${GHCR_REPO}"
+  replace_in_file compose.ghcr.yaml '${GHCR_OWNER:-avneetsb}' "\${GHCR_OWNER:-${GHCR_OWNER}}"
+  replace_in_file compose.ghcr.yaml '${GHCR_REPO:-rust-app-scaffold}' "\${GHCR_REPO:-${GHCR_REPO}}"
+  replace_in_file scripts/deploy-solo.sh '${GHCR_OWNER:-avneetsb}' "\${GHCR_OWNER:-${GHCR_OWNER}}"
+  replace_in_file scripts/deploy-solo.sh '${GHCR_REPO:-rust-app-scaffold}' "\${GHCR_REPO:-${GHCR_REPO}}"
   replace_in_file .github/CODEOWNERS "@avneetsb" "@${GH_OWNER}"
   replace_in_file .github/ISSUE_TEMPLATE/config.yml "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GH_OWNER}/${GH_REPO}"
+  replace_in_file CITATION.cff "Enterprise Pure-Rust Application Scaffold" "${PROJECT_NAME}"
+  replace_in_file CITATION.cff "https://github.com/example/rust-app-scaffold" "https://github.com/${GH_OWNER}/${GH_REPO}"
   for df in infra/docker/Dockerfile.rust infra/docker/Dockerfile.tools infra/db/Dockerfile ui/Dockerfile; do
     replace_in_file "${df}" "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GH_OWNER}/${GH_REPO}"
+  done
+  for doc in docs/wiki/*.md docs/runbooks/*.md; do
+    [[ -f "${doc}" ]] || continue
+    replace_in_file "${doc}" "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GH_OWNER}/${GH_REPO}"
+    replace_in_file "${doc}" "ghcr.io/avneetsb/rust-app-scaffold" "ghcr.io/${GHCR_OWNER}/${GHCR_REPO}"
+    replace_in_file "${doc}" "avneetsb/rust-app-scaffold" "${GH_OWNER}/${GH_REPO}"
   done
 fi
 
@@ -227,12 +271,13 @@ if [[ -f ui/public/manifest.webmanifest ]]; then
   awk -v proj="${PROJECT_NAME}" '
     /"name":/ { print "  \"name\": \"" proj "\","; next }
     /"short_name":/ { print "  \"short_name\": \"" substr(proj, 1, 12) "\","; next }
+    /"description":/ { print "  \"description\": \"" proj " application console.\","; next }
     { print }
   ' ui/public/manifest.webmanifest > "${tmp}" && mv "${tmp}" ui/public/manifest.webmanifest
 fi
 
 if [[ -f .beads/config.yaml ]]; then
-  prefix="$(printf '%s' "${PROJECT_NAME}" | awk -F'-' '{ p=""; for (i=1; i<=NF && length(p)<4; i++) if (length($i)>0) p=p substr($i,1,1); print (p=="" ? "app" : p) }')"
+  prefix="$(printf '%s' "${PROJECT_NAME}" | awk -F'-' '{ if (NF == 1) { p = substr($1, 1, 2) } else { p=""; for (i=1; i<=NF && length(p)<4; i++) if (length($i)>0) p=p substr($i,1,1) } print (p=="" ? "app" : p) }')"
   tmp="$(mktemp)"
   awk -v proj="${PROJECT_NAME}" -v pref="${prefix}" '
     /^project:/ { print "project: " proj; next }

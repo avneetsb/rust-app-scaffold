@@ -91,8 +91,9 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "[DRY-RUN] Repository: ${REPO}"
   echo "[DRY-RUN] Would PATCH /repos/${REPO} from ${SETTINGS_FILE} (homepage=${HOMEPAGE})"
   echo "[DRY-RUN] Would PUT /repos/${REPO}/topics"
-  echo "[DRY-RUN] Would enable vulnerability alerts, automated security fixes, private vulnerability reporting, and CodeQL default setup"
+  echo "[DRY-RUN] Would enable vulnerability alerts, automated security fixes, private vulnerability reporting, secret scanning, push protection, and CodeQL default setup"
   echo "[DRY-RUN] Would configure Actions default_workflow_permissions=read"
+  echo "[DRY-RUN] Would apply classic branch protection on main"
   for rs in "${RULESETS[@]}"; do
     name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "${rs}")"
     echo "[DRY-RUN] Would upsert ruleset '${name}' from ${rs}"
@@ -130,11 +131,45 @@ echo "Configuring security features & Actions permissions on ${REPO}..."
 gh api -X PUT "repos/${REPO}/vulnerability-alerts" >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] vulnerability-alerts API skipped"
 gh api -X PUT "repos/${REPO}/automated-security-fixes" >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] automated-security-fixes API skipped"
 gh api -X PUT "repos/${REPO}/private-vulnerability-reporting" >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] private-vulnerability-reporting API skipped"
+gh api -X PATCH "repos/${REPO}" --input - >/dev/null 2>&1 <<'JSON' || echo "[BOOTSTRAP WARN] secret_scanning API skipped (requires public repo or GHAS)"
+{
+  "security_and_analysis": {
+    "secret_scanning": { "status": "enabled" },
+    "secret_scanning_push_protection": { "status": "enabled" }
+  }
+}
+JSON
 gh api -X PATCH "repos/${REPO}/code-scanning/default-setup" -f state=configured -f query_suite=default >/dev/null 2>&1 || echo "[BOOTSTRAP WARN] code-scanning default-setup API skipped"
 
 ACTIONS_PAYLOAD="$(python3 -c 'import json; d=json.load(open("infra/github/repo-settings.json"))["actions_workflow_permissions"]; print(json.dumps(d))')"
 gh api -X PUT "repos/${REPO}/actions/permissions/workflow" --input - <<< "${ACTIONS_PAYLOAD}" >/dev/null \
   || echo "[BOOTSTRAP WARN] Actions workflow permissions API skipped (requires admin token)"
+
+echo "Syncing classic branch protection on ${REPO} (main)..."
+gh api -X PUT "repos/${REPO}/branches/main/protection" --input - >/dev/null 2>&1 <<'JSON' || echo "[BOOTSTRAP WARN] classic branch protection skipped (requires public repo or GitHub Pro)"
+{
+  "required_status_checks": {
+    "strict": true,
+    "contexts": [
+      "CI Gate",
+      "Dependency, Secret & Posture Audit",
+      "PR Hygiene & Guardrail Check"
+    ]
+  },
+  "enforce_admins": true,
+  "required_pull_request_reviews": {
+    "dismiss_stale_reviews": false,
+    "require_code_owner_reviews": false,
+    "required_approving_review_count": 0
+  },
+  "restrictions": null,
+  "required_linear_history": true,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "block_creations": false,
+  "required_conversation_resolution": true
+}
+JSON
 
 echo "Syncing GitHub Rulesets on ${REPO}..."
 if EXISTING_JSON="$(gh api "repos/${REPO}/rulesets" 2>/dev/null)"; then

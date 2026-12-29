@@ -25,6 +25,7 @@ PATHS_TO_DELETE=(
   "ui/src/components/ScaffoldDemoView.tsx"
   "contracts/openapi/scaffold-demo.json"
   "ui/src/generated/scaffold-demo.d.ts"
+  "docs/SCAFFOLD_DEMO.md"
 )
 
 if [[ "${APPLY}" -eq 0 ]]; then
@@ -86,6 +87,16 @@ fi
 if [[ -f .env.example ]]; then
   tmp="$(mktemp)"
   grep -v '^SCAFFOLD_DEMO_NAME=' .env.example > "${tmp}" && mv "${tmp}" .env.example
+fi
+for buildfile in Makefile justfile; do
+  if [[ -f "${buildfile}" ]]; then
+    tmp="$(mktemp)"
+    sed 's/ --profile demo//g' "${buildfile}" > "${tmp}" && mv "${tmp}" "${buildfile}"
+  fi
+done
+if [[ -f docs/README.md ]]; then
+  tmp="$(mktemp)"
+  grep -v 'SCAFFOLD_DEMO.md' docs/README.md > "${tmp}" && mv "${tmp}" docs/README.md
 fi
 
 for target in \
