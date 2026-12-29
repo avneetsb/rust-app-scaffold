@@ -34,7 +34,9 @@
   "security_and_analysis": {
     "vulnerability_alerts": true,
     "automated_security_fixes": true,
-    "private_vulnerability_reporting": true
+    "private_vulnerability_reporting": true,
+    "secret_scanning": true,
+    "secret_scanning_push_protection": true
   },
   "actions_workflow_permissions": {
     "default_workflow_permissions": "read",
