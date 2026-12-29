@@ -9,8 +9,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 PROJECT_NAME=""
+GH_OWNER=""
+GH_REPO=""
 GHCR_OWNER=""
 GHCR_REPO=""
+KEEP_TEMPLATE=0
 BOOTSTRAP_GITHUB=0
 API_GATEWAY_NAME="api-gateway"
 EVENT_WORKER_NAME="event-worker"
@@ -27,7 +30,8 @@ Usage: ./scripts/init-project.sh --project <slug> [options]
 Options:
   --project <slug>     Monorepo/project name (lowercase letters, digits, hyphens)
   --owner <handle>     GitHub owner/org for GHCR_OWNER, CODEOWNERS & links (optional)
-  --repo <slug>        GitHub repository name for GHCR_REPO & links (defaults to --project)
+  --repo <name>        GitHub repository name for links & lowercase GHCR_REPO (defaults to --project)
+  --keep-template      Keep infra/github/repo-settings.json is_template=true (default sets false for derived apps)
   --bootstrap-github   Run ./scripts/bootstrap-github-repo.sh after updating files
   --api <slug>         API gateway microservice name (default: api-gateway)
   --worker <slug>      Event worker microservice name (default: event-worker)
@@ -45,6 +49,15 @@ validate_slug() {
   local val="$2"
   if [[ ! "${val}" =~ ^[a-z][a-z0-9-]{1,40}$ ]]; then
     echo "[ERROR] Invalid ${label} '${val}'. Use 2-41 chars: lowercase letter, digits, hyphens." >&2
+    exit 1
+  fi
+}
+
+validate_github_name() {
+  local label="$1"
+  local val="$2"
+  if [[ ! "${val}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]; then
+    echo "[ERROR] Invalid GitHub ${label} '${val}'. Use letters, digits, dots, underscores, or hyphens." >&2
     exit 1
   fi
 }
@@ -88,8 +101,9 @@ sync_missing_env() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) PROJECT_NAME="${2:-}"; shift 2 ;;
-    --owner) GHCR_OWNER="${2:-}"; shift 2 ;;
-    --repo) GHCR_REPO="${2:-}"; shift 2 ;;
+    --owner) GH_OWNER="${2:-}"; shift 2 ;;
+    --repo) GH_REPO="${2:-}"; shift 2 ;;
+    --keep-template) KEEP_TEMPLATE=1; shift ;;
     --bootstrap-github) BOOTSTRAP_GITHUB=1; shift ;;
     --api) API_GATEWAY_NAME="${2:-}"; shift 2 ;;
     --worker) EVENT_WORKER_NAME="${2:-}"; shift 2 ;;
@@ -109,13 +123,13 @@ if [[ -z "${PROJECT_NAME}" ]]; then
   exit 1
 fi
 
-if [[ -n "${GHCR_OWNER}" && -z "${GHCR_REPO}" ]]; then
-  GHCR_REPO="${PROJECT_NAME}"
+if [[ -n "${GH_OWNER}" && -z "${GH_REPO}" ]]; then
+  GH_REPO="${PROJECT_NAME}"
 fi
 
 validate_slug "project" "${PROJECT_NAME}"
-[[ -n "${GHCR_OWNER}" ]] && validate_slug "owner" "${GHCR_OWNER}"
-[[ -n "${GHCR_REPO}" ]] && validate_slug "repo" "${GHCR_REPO}"
+[[ -n "${GH_OWNER}" ]] && validate_github_name "owner" "${GH_OWNER}"
+[[ -n "${GH_REPO}" ]] && validate_github_name "repo" "${GH_REPO}"
 validate_slug "api" "${API_GATEWAY_NAME}"
 validate_slug "worker" "${EVENT_WORKER_NAME}"
 validate_slug "ml" "${ML_SERVICE_NAME}"
@@ -123,11 +137,19 @@ validate_slug "migrator" "${MIGRATOR_NAME}"
 validate_slug "ui" "${UI_NAME}"
 validate_slug "demo" "${SCAFFOLD_DEMO_NAME}"
 
+if [[ -n "${GH_OWNER}" ]]; then
+  GHCR_OWNER="$(printf '%s' "${GH_OWNER}" | tr '[:upper:]' '[:lower:]')"
+fi
+if [[ -n "${GH_REPO}" ]]; then
+  GHCR_REPO="$(printf '%s' "${GH_REPO}" | tr '[:upper:]' '[:lower:]')"
+fi
+
 cat <<EOF
 Project Naming Configuration:
   PROJECT_NAME       = ${PROJECT_NAME}
-  GHCR_OWNER         = ${GHCR_OWNER:-<unchanged>}
-  GHCR_REPO          = ${GHCR_REPO:-<unchanged>}
+  GH_OWNER / REPO    = ${GH_OWNER:-<unchanged>}/${GH_REPO:-<unchanged>}
+  GHCR_OWNER / REPO  = ${GHCR_OWNER:-<unchanged>}/${GHCR_REPO:-<unchanged>}
+  KEEP_TEMPLATE      = ${KEEP_TEMPLATE}
   BOOTSTRAP_GITHUB   = ${BOOTSTRAP_GITHUB}
   API_GATEWAY_NAME   = ${API_GATEWAY_NAME}
   EVENT_WORKER_NAME  = ${EVENT_WORKER_NAME}
@@ -156,14 +178,19 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
 fi
 
 sync_missing_env
-upsert_env .env "PROJECT_NAME" "${PROJECT_NAME}"
-upsert_env .env "API_GATEWAY_NAME" "${API_GATEWAY_NAME}"
-upsert_env .env "EVENT_WORKER_NAME" "${EVENT_WORKER_NAME}"
-upsert_env .env "ML_SERVICE_NAME" "${ML_SERVICE_NAME}"
-upsert_env .env "MIGRATOR_NAME" "${MIGRATOR_NAME}"
-upsert_env .env "UI_NAME" "${UI_NAME}"
-upsert_env .env "SCAFFOLD_DEMO_NAME" "${SCAFFOLD_DEMO_NAME}"
-upsert_env .env "TS_HOSTNAME" "${PROJECT_NAME}"
+for env_file in .env .env.example; do
+  [[ -f "${env_file}" ]] || continue
+  upsert_env "${env_file}" "PROJECT_NAME" "${PROJECT_NAME}"
+  upsert_env "${env_file}" "API_GATEWAY_NAME" "${API_GATEWAY_NAME}"
+  upsert_env "${env_file}" "EVENT_WORKER_NAME" "${EVENT_WORKER_NAME}"
+  upsert_env "${env_file}" "ML_SERVICE_NAME" "${ML_SERVICE_NAME}"
+  upsert_env "${env_file}" "MIGRATOR_NAME" "${MIGRATOR_NAME}"
+  upsert_env "${env_file}" "UI_NAME" "${UI_NAME}"
+  if grep -q '^SCAFFOLD_DEMO_NAME=' "${env_file}"; then
+    upsert_env "${env_file}" "SCAFFOLD_DEMO_NAME" "${SCAFFOLD_DEMO_NAME}"
+  fi
+  upsert_env "${env_file}" "TS_HOSTNAME" "${PROJECT_NAME}"
+done
 
 replace_in_file() {
   local file="$1"
@@ -179,16 +206,20 @@ if [[ -f compose.test.yaml ]]; then
   replace_in_file compose.test.yaml "name: rust-app-scaffold-test" "name: ${PROJECT_NAME}-test"
 fi
 
-if [[ -n "${GHCR_OWNER}" && -n "${GHCR_REPO}" ]]; then
+if [[ -n "${GH_OWNER}" && -n "${GH_REPO}" ]]; then
   upsert_env .env "GHCR_OWNER" "${GHCR_OWNER}"
   upsert_env .env "GHCR_REPO" "${GHCR_REPO}"
-  replace_in_file .env.example "GHCR_OWNER=avneetsb" "GHCR_OWNER=${GHCR_OWNER}"
-  replace_in_file .env.example "GHCR_REPO=rust-app-scaffold" "GHCR_REPO=${GHCR_REPO}"
-  replace_in_file .github/CODEOWNERS "@avneetsb" "@${GHCR_OWNER}"
-  replace_in_file .github/ISSUE_TEMPLATE/config.yml "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GHCR_OWNER}/${GHCR_REPO}"
+  upsert_env .env.example "GHCR_OWNER" "${GHCR_OWNER}"
+  upsert_env .env.example "GHCR_REPO" "${GHCR_REPO}"
+  replace_in_file .github/CODEOWNERS "@avneetsb" "@${GH_OWNER}"
+  replace_in_file .github/ISSUE_TEMPLATE/config.yml "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GH_OWNER}/${GH_REPO}"
   for df in infra/docker/Dockerfile.rust infra/docker/Dockerfile.tools infra/db/Dockerfile ui/Dockerfile; do
-    replace_in_file "${df}" "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GHCR_OWNER}/${GHCR_REPO}"
+    replace_in_file "${df}" "https://github.com/avneetsb/rust-app-scaffold" "https://github.com/${GH_OWNER}/${GH_REPO}"
   done
+fi
+
+if [[ "${KEEP_TEMPLATE}" -eq 0 && -f infra/github/repo-settings.json ]]; then
+  replace_in_file infra/github/repo-settings.json '"is_template": true' '"is_template": false'
 fi
 
 if [[ -f ui/public/manifest.webmanifest ]]; then

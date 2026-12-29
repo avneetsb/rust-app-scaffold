@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file following [Keep 
 
 ## [Unreleased]
 
+### Fixed (Template Instantiation, Mixed-Case Repos & Post-Remove-Demo Parity)
+- **Mixed-Case GitHub Repositories (`scripts/init-project.sh`, `.github/workflows/{ci,release,rollback,ghcr-cleanup}.yml`):** Allowed mixed-case GitHub `--owner`/`--repo` names (e.g., `TrueFill`) while lowercasing `GHCR_OWNER`/`GHCR_REPO` and all Docker/GHCR image references (`repo_lc`) so OCI tags never fail on uppercase repo names; synced `PROJECT_NAME` and service names into `.env.example` and automatically flipped `infra/github/repo-settings.json` `is_template` to `false` for derived apps (override with `--keep-template`).
+- **Private Repo Bootstrap Resilience (`scripts/bootstrap-github-repo.sh`):** Handled unavailable GitHub Rulesets API responses (`HTTP 403` on private GitHub Free repositories) with a warning instead of aborting before completing supported repo/label/Actions setup.
+- **Post-`remove-demo.sh` Test & CI Parity (`crates/arch-tests/src/lib.rs`, `.github/workflows/ci.yml`):** Guarded `scaffold-demo` assertions in `arch-tests` and the `Remove-Demo Smoke Check` in `ci.yml` on `services/scaffold-demo` existence, and validated `is_template` as a boolean so derived apps pass `cargo test --workspace` after running `init-project.sh` and `remove-demo.sh --apply`.
+
 ## [1.2.3] - 2026-12-27
 
 ### Fixed (v1.2.3 — Alpine 3.23 Security-Patched Nginx UI Runtime)

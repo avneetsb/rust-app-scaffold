@@ -32,17 +32,19 @@ jobs:
         id: acct
         env:
           OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          REPO_NAME: ${{ github.event.repository.name }}
         run: |
           if [[ "${OWNER_TYPE}" == "Organization" ]]; then
             echo "type=organization" >> "${GITHUB_OUTPUT}"
           else
             echo "type=personal" >> "${GITHUB_OUTPUT}"
           fi
+          echo "repo_lc=$(printf '%s' "${REPO_NAME}" | tr '[:upper:]' '[:lower:]')" >> "${GITHUB_OUTPUT}"
 
       - uses: snok/container-retention-policy@v3.1.0
         with:
           account-type: ${{ steps.acct.outputs.type }}
-          image-names: ${{ github.event.repository.name }}/${{ matrix.service }}
+          image-names: ${{ steps.acct.outputs.repo_lc }}/${{ matrix.service }}
           cut-off: 30 days ago
           untagged-only: true
           keep-n-most-recent: 5
